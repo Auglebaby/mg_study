@@ -9,21 +9,29 @@ const plane = `<svg class="desk-plane" viewBox="0 0 168 98" aria-hidden="true">
   <path stroke="#ffc562" stroke-linecap="round" stroke-width="3" d="M59 12v10m-5-5h10m80 29v6m-3-3h6"/>
 </svg>`
 
-function questions(role) {
-  if (role === 'employee') return [['feedback', '查询投诉工单']]
-  if (role === 'student') return [['leave', '我的请假进度'], ['feedback', '查询投诉工单']]
-  return [['leave', '请假列表'], ['feedback', '投诉工单'], ['scores', '成绩查询']]
+function questions({ role, views, compact }) {
+  const student = role === 'student'
+  const prompts = student
+    ? [['leave', '我的请假进度'], ['feedback', '查询投诉工单'], ['scores', '我的成绩']]
+    : [['leave', '请假列表'], ['feedback', '投诉工单'], ['scores', '成绩查询']]
+  return prompts.filter(([kind]) => Object.hasOwn(views,kind) && !(student && compact && kind === 'scores'))
+}
+
+function messageText(message, views) {
+  const text = esc(message.text)
+  if (message.source !== 'dify') return text
+  return text.replace(/\[打开表单\]\(\/wechat_app\/h5\/\?view=(leave|feedback|scores)\)/g,
+    (_, view) => Object.hasOwn(views, view) ? '<a href="/wechat_app/h5/?view=' + view + '">打开表单</a>' : '')
 }
 
 export function chat(s) {
-  const prompts = questions(s.role)
-  if (s.role === 'student' && !s.compact) prompts.push(['scores', '我的成绩'])
+  const prompts = questions(s)
   const name = esc(s.user.real_name)
   const loading = s.loading ? 'disabled' : ''
   const suggestions = prompts.map(([glyph, q]) => action('question',
     (s.compact ? '' : icon(glyph, 17)) + q, 'soft', `data-value="${q}" ${loading}`)).join('')
   const dialogue = s.messages.map(m => `<div class="bubble ${m.mine ? 'mine' : ''}">
-    <p>${esc(m.text)}</p>
+    <p>${messageText(m, s.views)}</p>
     ${m.source ? `<small>${m.source === 'dify' ? 'Dify' : '本地引导 · Dify 已降级'}</small>` : ''}
   </div>`).join('') + (s.loading ? '<p class="hint">正在查询…</p>' : '')
   const composer = `<form data-form="chat">

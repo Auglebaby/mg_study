@@ -2,11 +2,34 @@ from app.core.config import settings
 from app.core.security import digest
 
 IDENTITY = """
-SELECT u.id AS user_id,u.real_name,r.role_code,i.id AS student_id,u.phone{extra}
+SELECT u.id AS user_id,u.real_name,r.role_code,i.id AS student_id,u.phone,
+       u.user_type,u.department,i.student_no,i.school,i.major,i.grade,i.abroad_country,
+       teacher.real_name AS class_teacher_name{extra}
 FROM sys_user u JOIN sys_role r ON r.id=u.role_id AND r.status=1
-LEFT JOIN student_info i ON i.user_id=u.id
+LEFT JOIN student_info i ON i.user_id=u.id AND r.role_code='student'
+LEFT JOIN sys_user teacher ON teacher.id=i.class_teacher_id
 """
 ACTIVE = " u.status='normal' AND (r.role_code!='student' OR i.status='active') "
+STUDENT_FIELDS = (
+    "student_no",
+    "school",
+    "major",
+    "grade",
+    "abroad_country",
+    "class_teacher_name",
+)
+
+
+def _account(row):
+    if not row:
+        return None
+    student = {name: row.pop(name) for name in STUDENT_FIELDS}
+    row["basic_profile"] = (
+        student
+        if row["role_code"] == "student"
+        else {"department": row["department"], "user_type": row["user_type"]}
+    )
+    return row
 
 
 def find_account(db, *, phone=None, username=None):
@@ -17,7 +40,7 @@ def find_account(db, *, phone=None, username=None):
         (value,),
     )
     rows = db.fetchall()
-    return rows[0] if len(rows) == 1 else None
+    return _account(rows[0]) if len(rows) == 1 else None
 
 
 def session_user(db, token):
@@ -30,6 +53,20 @@ def session_user(db, token):
         WHERE s.session_token=%s AND s.expire_time>NOW() AND s.revoked=0 AND """
         + ACTIVE,
         (digest(token),),
+    )
+    return _account(db.fetchone())
+
+
+def student_summary(db, student_id):
+    # 只取最新阶段和未来七天未完成的个人及通用节点数。
+    db.execute(
+        """SELECT
+        (SELECT stage FROM application_progress WHERE student_id=%s
+         ORDER BY update_time DESC,id DESC LIMIT 1) AS application_stage,
+        (SELECT COUNT(*) FROM academic_deadline
+         WHERE (student_id=%s OR student_id IS NULL) AND status IN ('pending','reminded')
+         AND deadline BETWEEN NOW() AND NOW()+INTERVAL 7 DAY) AS upcoming_deadline_count""",
+        (student_id, student_id),
     )
     return db.fetchone()
 

@@ -2,6 +2,7 @@ from typing import Annotated
 
 from fastapi import Depends, Header, HTTPException
 
+from app.core.config import settings
 from app.core.db import get_db
 from app.repositories.accounts import session_user
 from app.repositories.clean import clean
@@ -13,12 +14,87 @@ MENUS = {
     "employee": ["feedback_follow", "assistant"],
     "admin": ["enterprise", "integration", "assistant"],
 }
+VISIBLE_MODULES = {
+    "student": ["leave", "feedback", "scores", "chat", "M4"],
+    "employee": ["manage", "chat", "M3"],
+    "team_leader": ["manage", "chat", "M3", "M5"],
+    "manager": ["manage", "chat", "M1", "M3", "M5"],
+    "admin": ["manage", "integration", "chat", "M1", "M2", "M3", "M4", "M5"],
+}
+
+READ = ["leave.view", "feedback.view", "score.view", "assistant.chat"]
+TEACHER = [*READ, "leave.approve", "feedback.follow", "score.create", "score.edit"]
+CAPABILITIES = {
+    "student": [
+        *READ,
+        "leave.create",
+        "leave.cancel",
+        "leave.return",
+        "feedback.create",
+        "feedback.supplement",
+        "feedback.rate",
+    ],
+    "employee": ["feedback.view", "feedback.follow", "assistant.chat"],
+    "team_leader": TEACHER,
+    "manager": [*READ, "feedback.escalated_follow"],
+    "admin": [
+        *TEACHER,
+        "leave.cancel",
+        "leave.return",
+        "feedback.escalated_follow",
+        "feedback.supplement",
+        "feedback.rate",
+        "integration.manage",
+    ],
+}
+IDENTITY_FIELDS = (
+    "user_id",
+    "student_id",
+    "real_name",
+    "role_code",
+    "user_type",
+    "department",
+    "phone",
+)
+ACTION_PERMISSIONS = {
+    "leave_list": {"leave.view"},
+    "leave_create": {"leave.create"},
+    "leave_preview": {"leave.approve"},
+    "leave_cancel": {"leave.cancel"},
+    "leave_return": {"leave.return"},
+    "feedback_list": {"feedback.view"},
+    "feedback_create": {"feedback.create"},
+    "feedback_update": {"feedback.follow", "feedback.escalated_follow"},
+    "feedback_supplement": {"feedback.supplement"},
+    "feedback_rate": {"feedback.rate"},
+    "score_list": {"score.view"},
+    "score_create": {"score.create"},
+    "score_preview": {"score.edit"},
+}
+
+
+def allowed_actions(capabilities):
+    if "assistant.chat" not in capabilities:
+        return []
+    return ["help", "confirm", "cancel"] + [
+        action
+        for action, required in ACTION_PERMISSIONS.items()
+        if not required.isdisjoint(capabilities)
+    ]
 
 
 def profile(user):
     if not user or user["role_code"] not in MENUS:
         raise HTTPException(401, "登录已失效，请重新登录")
-    return {**clean(user), "visible_menus": MENUS[user["role_code"]]}
+    role = user["role_code"]
+    return {
+        **clean({field: user[field] for field in IDENTITY_FIELDS}),
+        "basic_profile": clean(user["basic_profile"]),
+        "visible_menus": MENUS[role],
+        "visible_modules": VISIBLE_MODULES[role],
+        "capabilities": CAPABILITIES[role],
+        "demo_enabled": settings.demo_enabled,
+    }
 
 
 def current_user(

@@ -43,11 +43,43 @@ workflow:
     value: ''
     value_type: string
   - id: bcf1b7cd-2bdf-4c7f-b886-aa1ffca454a4
-    name: pending_query
-    description: 每轮鉴权后覆盖
+    name: basic_profile_json
+    description: 身份切换时重置
     selector:
     - conversation
-    - pending_query
+    - basic_profile_json
+    value: '{}'
+    value_type: string
+  - id: bcf1b7cd-2bdf-4c7f-b886-aa1ffca454a5
+    name: permissions_json
+    description: 身份切换时重置
+    selector:
+    - conversation
+    - permissions_json
+    value: '[]'
+    value_type: string
+  - id: bcf1b7cd-2bdf-4c7f-b886-aa1ffca454a6
+    name: intent_queue
+    description: 身份切换时重置
+    selector:
+    - conversation
+    - intent_queue
+    value: '[]'
+    value_type: string
+  - id: bcf1b7cd-2bdf-4c7f-b886-aa1ffca454a7
+    name: active_slot
+    description: 身份切换时重置
+    selector:
+    - conversation
+    - active_slot
+    value: '{}'
+    value_type: string
+  - id: bcf1b7cd-2bdf-4c7f-b886-aa1ffca454a8
+    name: preview_action
+    description: 身份切换时重置
+    selector:
+    - conversation
+    - preview_action
     value: ''
     value_type: string
   environment_variables: []
@@ -171,7 +203,7 @@ workflow:
       width: 244
       data:
         type: code
-        title: 仅接受有效身份
+        title: 验证身份并隔离会话
         desc: ''
         variables:
         - variable: body
@@ -190,34 +222,49 @@ workflow:
           value_selector:
           - conversation
           - role_code
-        - variable: context
+        - variable: intent_queue
           value_selector:
           - conversation
-          - pending_query
+          - intent_queue
+        - variable: active_slot
+          value_selector:
+          - conversation
+          - active_slot
+        - variable: preview_action
+          value_selector:
+          - conversation
+          - preview_action
         code_language: python3
         code: |
           import json
 
 
-          def main(body, token, prior_token, prior_role, context):
-              empty = dict(user_id="", student_id="", session_token="", role_code="", pending_query="")
+          def main(body, token, prior_token, prior_role, intent_queue, active_slot, preview_action):
+              empty = dict(user_id="", student_id="", session_token="", role_code="", basic_profile_json="{}",
+                           permissions_json="[]", intent_queue="[]", active_slot="{}", preview_action="")
               try:
                   result = json.loads(body)
               except (ValueError, TypeError):
                   return empty
-              if not isinstance(result, dict) or result.get("code") != 0:
+              if not token or not isinstance(result, dict) or result.get("code") != 0:
                   return empty
               data = result.get("data")
-              if not token or not isinstance(data, dict) or data.get("valid") is not True:
+              if not isinstance(data, dict) or data.get("valid") is not True:
                   return empty
               role = data.get("role_code")
               if role not in ("student", "team_leader", "employee", "manager", "admin"):
                   return empty
               if not data.get("user_id") or (role == "student" and not data.get("student_id")):
                   return empty
+              permissions = data.get("capabilities", [])
+              if "assistant.chat" not in permissions:
+                  return empty
               keep = token == prior_token and role == prior_role
               return dict(user_id=str(data["user_id"]), student_id=str(data.get("student_id") or ""),
-                          session_token=token, role_code=role, pending_query=(context or "") if keep else "")
+                          session_token=token, role_code=role,
+                          basic_profile_json=json.dumps(data.get("basic_profile", {}), ensure_ascii=False),
+                          permissions_json=json.dumps(permissions), intent_queue=intent_queue if keep else "[]",
+                          active_slot=active_slot if keep else "{}", preview_action=preview_action if keep else "")
         outputs:
           user_id:
             type: string
@@ -231,7 +278,19 @@ workflow:
           role_code:
             type: string
             children: null
-          pending_query:
+          basic_profile_json:
+            type: string
+            children: null
+          permissions_json:
+            type: string
+            children: null
+          intent_queue:
+            type: string
+            children: null
+          active_slot:
+            type: string
+            children: null
+          preview_action:
             type: string
             children: null
     - id: '1005'
@@ -286,12 +345,48 @@ workflow:
           write_mode: over-write
         - variable_selector:
           - conversation
-          - pending_query
+          - basic_profile_json
           input_type: variable
           operation: over-write
           value:
           - '1004'
-          - pending_query
+          - basic_profile_json
+          write_mode: over-write
+        - variable_selector:
+          - conversation
+          - permissions_json
+          input_type: variable
+          operation: over-write
+          value:
+          - '1004'
+          - permissions_json
+          write_mode: over-write
+        - variable_selector:
+          - conversation
+          - intent_queue
+          input_type: variable
+          operation: over-write
+          value:
+          - '1004'
+          - intent_queue
+          write_mode: over-write
+        - variable_selector:
+          - conversation
+          - active_slot
+          input_type: variable
+          operation: over-write
+          value:
+          - '1004'
+          - active_slot
+          write_mode: over-write
+        - variable_selector:
+          - conversation
+          - preview_action
+          input_type: variable
+          operation: over-write
+          value:
+          - '1004'
+          - preview_action
           write_mode: over-write
     - id: '1006'
       type: custom
@@ -360,7 +455,7 @@ workflow:
       data:
         type: tool
         title: 学生服务
-        desc: 导入后重新绑定工具 junqin_student，保留四个参数映射。
+        desc: 导入后重新绑定工具 junqin_student，保留全部参数映射。
         provider_id: 00000000-0000-4000-8000-000000000002
         provider_name: junqin_student
         provider_type: workflow
@@ -379,21 +474,39 @@ workflow:
             value:
             - conversation
             - role_code
-          pending_query:
-            type: variable
-            value:
-            - conversation
-            - pending_query
           query:
             type: variable
             value:
             - sys
             - query
+          permissions_json:
+            type: variable
+            value:
+            - conversation
+            - permissions_json
+          intent_queue:
+            type: variable
+            value:
+            - conversation
+            - intent_queue
+          active_slot:
+            type: variable
+            value:
+            - conversation
+            - active_slot
+          preview_action:
+            type: variable
+            value:
+            - conversation
+            - preview_action
         params:
           session_token: ''
           role_code: ''
-          pending_query: ''
           query: ''
+          permissions_json: ''
+          intent_queue: ''
+          active_slot: ''
+          preview_action: ''
         paramSchemas:
         - name: session_token
           type: string
@@ -417,17 +530,6 @@ workflow:
             en_US: role_code
             zh_Hans: role_code
           llm_description: role_code
-        - name: pending_query
-          type: string
-          form: llm
-          required: false
-          label:
-            en_US: pending_query
-            zh_Hans: pending_query
-          human_description:
-            en_US: pending_query
-            zh_Hans: pending_query
-          llm_description: pending_query
         - name: query
           type: string
           form: llm
@@ -439,12 +541,60 @@ workflow:
             en_US: query
             zh_Hans: query
           llm_description: query
+        - name: permissions_json
+          type: string
+          form: llm
+          required: true
+          label:
+            en_US: permissions_json
+            zh_Hans: permissions_json
+          human_description:
+            en_US: permissions_json
+            zh_Hans: permissions_json
+          llm_description: permissions_json
+        - name: intent_queue
+          type: string
+          form: llm
+          required: false
+          label:
+            en_US: intent_queue
+            zh_Hans: intent_queue
+          human_description:
+            en_US: intent_queue
+            zh_Hans: intent_queue
+          llm_description: intent_queue
+        - name: active_slot
+          type: string
+          form: llm
+          required: false
+          label:
+            en_US: active_slot
+            zh_Hans: active_slot
+          human_description:
+            en_US: active_slot
+            zh_Hans: active_slot
+          llm_description: active_slot
+        - name: preview_action
+          type: string
+          form: llm
+          required: false
+          label:
+            en_US: preview_action
+            zh_Hans: preview_action
+          human_description:
+            en_US: preview_action
+            zh_Hans: preview_action
+          llm_description: preview_action
         output_schema:
           type: object
           properties:
             answer:
               type: string
-            pending_query:
+            intent_queue:
+              type: string
+            active_slot:
+              type: string
+            preview_action:
               type: string
     - id: '1008'
       type: custom
@@ -474,14 +624,21 @@ workflow:
               except (TypeError, ValueError):
                   output = {}
               if not isinstance(output, dict) or not isinstance(output.get("answer"), str):
-                  return {"answer": "未收到有效回执，请先到 [工作台](http://localhost:8000/junqin_web/) 核对办理进度，避免重复提交。", "pending_query": ""}
-              pending = output.get("pending_query")
-              return {"answer": output["answer"], "pending_query": pending if isinstance(pending, str) else ""}
+                  return dict(answer="未收到有效回执，请先到 [工作台](http://localhost:8000/junqin_web/) 核对办理进度，避免重复提交。",
+                              intent_queue="[]", active_slot="{}", preview_action="")
+              return dict(answer=output["answer"], intent_queue=output.get("intent_queue") or "[]",
+                          active_slot=output.get("active_slot") or "{}", preview_action=output.get("preview_action") or "")
         outputs:
           answer:
             type: string
             children: null
-          pending_query:
+          intent_queue:
+            type: string
+            children: null
+          active_slot:
+            type: string
+            children: null
+          preview_action:
             type: string
             children: null
     - id: '1009'
@@ -494,18 +651,36 @@ workflow:
       width: 244
       data:
         type: assigner
-        title: 保留待补充信息
+        title: 保存队列、槽位与待确认动作
         desc: ''
         version: '2'
         items:
         - variable_selector:
           - conversation
-          - pending_query
+          - intent_queue
           input_type: variable
           operation: over-write
           value:
           - '1008'
-          - pending_query
+          - intent_queue
+          write_mode: over-write
+        - variable_selector:
+          - conversation
+          - active_slot
+          input_type: variable
+          operation: over-write
+          value:
+          - '1008'
+          - active_slot
+          write_mode: over-write
+        - variable_selector:
+          - conversation
+          - preview_action
+          input_type: variable
+          operation: over-write
+          value:
+          - '1008'
+          - preview_action
           write_mode: over-write
     - id: '1010'
       type: custom
@@ -532,7 +707,7 @@ workflow:
       data:
         type: tool
         title: 企业综管
-        desc: 导入后重新绑定工具 junqin_enterprise，保留四个参数映射。
+        desc: 导入后重新绑定工具 junqin_enterprise，保留全部参数映射。
         provider_id: 00000000-0000-4000-8000-000000000003
         provider_name: junqin_enterprise
         provider_type: workflow
@@ -551,21 +726,39 @@ workflow:
             value:
             - conversation
             - role_code
-          pending_query:
-            type: variable
-            value:
-            - conversation
-            - pending_query
           query:
             type: variable
             value:
             - sys
             - query
+          permissions_json:
+            type: variable
+            value:
+            - conversation
+            - permissions_json
+          intent_queue:
+            type: variable
+            value:
+            - conversation
+            - intent_queue
+          active_slot:
+            type: variable
+            value:
+            - conversation
+            - active_slot
+          preview_action:
+            type: variable
+            value:
+            - conversation
+            - preview_action
         params:
           session_token: ''
           role_code: ''
-          pending_query: ''
           query: ''
+          permissions_json: ''
+          intent_queue: ''
+          active_slot: ''
+          preview_action: ''
         paramSchemas:
         - name: session_token
           type: string
@@ -589,17 +782,6 @@ workflow:
             en_US: role_code
             zh_Hans: role_code
           llm_description: role_code
-        - name: pending_query
-          type: string
-          form: llm
-          required: false
-          label:
-            en_US: pending_query
-            zh_Hans: pending_query
-          human_description:
-            en_US: pending_query
-            zh_Hans: pending_query
-          llm_description: pending_query
         - name: query
           type: string
           form: llm
@@ -611,12 +793,60 @@ workflow:
             en_US: query
             zh_Hans: query
           llm_description: query
+        - name: permissions_json
+          type: string
+          form: llm
+          required: true
+          label:
+            en_US: permissions_json
+            zh_Hans: permissions_json
+          human_description:
+            en_US: permissions_json
+            zh_Hans: permissions_json
+          llm_description: permissions_json
+        - name: intent_queue
+          type: string
+          form: llm
+          required: false
+          label:
+            en_US: intent_queue
+            zh_Hans: intent_queue
+          human_description:
+            en_US: intent_queue
+            zh_Hans: intent_queue
+          llm_description: intent_queue
+        - name: active_slot
+          type: string
+          form: llm
+          required: false
+          label:
+            en_US: active_slot
+            zh_Hans: active_slot
+          human_description:
+            en_US: active_slot
+            zh_Hans: active_slot
+          llm_description: active_slot
+        - name: preview_action
+          type: string
+          form: llm
+          required: false
+          label:
+            en_US: preview_action
+            zh_Hans: preview_action
+          human_description:
+            en_US: preview_action
+            zh_Hans: preview_action
+          llm_description: preview_action
         output_schema:
           type: object
           properties:
             answer:
               type: string
-            pending_query:
+            intent_queue:
+              type: string
+            active_slot:
+              type: string
+            preview_action:
               type: string
     - id: '1012'
       type: custom
@@ -646,14 +876,21 @@ workflow:
               except (TypeError, ValueError):
                   output = {}
               if not isinstance(output, dict) or not isinstance(output.get("answer"), str):
-                  return {"answer": "未收到有效回执，请先到 [工作台](http://localhost:8000/junqin_web/) 核对办理进度，避免重复提交。", "pending_query": ""}
-              pending = output.get("pending_query")
-              return {"answer": output["answer"], "pending_query": pending if isinstance(pending, str) else ""}
+                  return dict(answer="未收到有效回执，请先到 [工作台](http://localhost:8000/junqin_web/) 核对办理进度，避免重复提交。",
+                              intent_queue="[]", active_slot="{}", preview_action="")
+              return dict(answer=output["answer"], intent_queue=output.get("intent_queue") or "[]",
+                          active_slot=output.get("active_slot") or "{}", preview_action=output.get("preview_action") or "")
         outputs:
           answer:
             type: string
             children: null
-          pending_query:
+          intent_queue:
+            type: string
+            children: null
+          active_slot:
+            type: string
+            children: null
+          preview_action:
             type: string
             children: null
     - id: '1013'
@@ -666,18 +903,36 @@ workflow:
       width: 244
       data:
         type: assigner
-        title: 保留待补充信息
+        title: 保存队列、槽位与待确认动作
         desc: ''
         version: '2'
         items:
         - variable_selector:
           - conversation
-          - pending_query
+          - intent_queue
           input_type: variable
           operation: over-write
           value:
           - '1012'
-          - pending_query
+          - intent_queue
+          write_mode: over-write
+        - variable_selector:
+          - conversation
+          - active_slot
+          input_type: variable
+          operation: over-write
+          value:
+          - '1012'
+          - active_slot
+          write_mode: over-write
+        - variable_selector:
+          - conversation
+          - preview_action
+          input_type: variable
+          operation: over-write
+          value:
+          - '1012'
+          - preview_action
           write_mode: over-write
     - id: '1014'
       type: custom

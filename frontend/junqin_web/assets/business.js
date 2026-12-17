@@ -14,37 +14,48 @@ const range = row => {
   return `${a} 至 ${a.slice(0,10) === b.slice(0,10) ? b.slice(11) : b}`
 }
 const source = code => ({ dify: 'Dify 摘要', local_rule: '本地规则摘要 · 已降级' })[code] || '内容摘要'
-const writable = role => role === 'team_leader' || role === 'admin'
-const addButton = (kind, role) => {
-  const label = kind === 'scores' ? writable(role) && '录入成绩'
-    : role === 'student' && (kind === 'leave' ? '申请请假' : '提交投诉')
-  return label ? action('create', icon('add') + label) : ''
+const resources = { leave: 'leave', feedback: 'feedback', scores: 'score' }
+export function businessViews(user) {
+  const can = permission => user.capabilities.includes(permission)
+  const staff = user.visible_modules.includes('manage')
+  const names = staff ? {
+    leave: can('leave.approve') ? '请假审批' : '请假记录',
+    feedback: can('feedback.follow') || can('feedback.escalated_follow') ? '投诉跟进' : '投诉工单',
+    scores: can('score.create') || can('score.edit') ? '成绩管理' : '课程成绩',
+  } : { leave: '请假中心', feedback: '售后投诉', scores: '我的成绩' }
+  return Object.fromEntries(Object.entries(names).filter(([kind]) =>
+    (staff || user.visible_modules.includes(kind)) && can(resources[kind] + '.view')))
+}
+const addButton = (kind, user) => {
+  if (!user.capabilities.includes(resources[kind] + '.create')) return ''
+  const label = { scores:'录入成绩', leave:'申请请假', feedback:'提交投诉' }[kind]
+  return action('create', icon('add') + label)
 }
 const status = (kind, row) => badge(row.status, filters[kind]?.[row.status])
 const studentName = (row, role) => role === 'student' ? '' : (row.student_name || '学生') + ' · '
 
-function controls(kind, row, role, compact = false) {
+function controls(kind, row, user, compact = false) {
   const link = (name, label, style = 'soft') =>
     action(name, label, style, `data-id="${Number(row.id)}"`)
-  const owner = role === 'student'
+  const can = permission => user.capabilities.includes(permission)
+  const buttons = []
   const pending = row.status === 'pending'
   if (kind === 'leave') {
-    if (owner && pending) return link('cancel', '撤销申请', 'outline')
-    if (owner && row.status === 'approved') return link('return', '销假')
-    if (writable(role) && pending) return link('approve', '审批', 'primary')
+    if (pending && can('leave.approve')) buttons.push(link('approve', '审批', 'primary'))
+    if (pending && can('leave.cancel')) buttons.push(link('cancel', '撤销申请', 'outline'))
+    if (row.status === 'approved' && can('leave.return')) buttons.push(link('return', '销假'))
   }
   if (kind === 'feedback') {
-    if (owner) {
-      if (pending || row.status === 'processing') return link('supplement', '补充材料')
-      if (!row.satisfaction) return link('rate', '评价')
-    } else if (role !== 'manager' || row.escalated_level >= 2) {
-      if (pending) return link('processing', '接单')
-      if (row.status === 'processing') return link('resolved', '回填方案')
-      if (row.status === 'resolved') return link('closed', '结案')
+    if (can('feedback.follow') || (can('feedback.escalated_follow') && row.escalated_level >= 2)) {
+      if (pending) buttons.push(link('processing', '接单'))
+      if (row.status === 'processing') buttons.push(link('resolved', '回填方案'))
+      if (row.status === 'resolved') buttons.push(link('closed', '结案'))
     }
+    if ((pending || row.status === 'processing') && can('feedback.supplement')) buttons.push(link('supplement', '补充材料'))
+    if (['resolved','closed'].includes(row.status) && !row.satisfaction && can('feedback.rate')) buttons.push(link('rate', '评价'))
   }
-  if (kind === 'scores' && writable(role)) return link('edit', '修改成绩')
-  return compact ? link('detail', '查看详情', 'outline') : ''
+  if (kind === 'scores' && can('score.edit')) buttons.push(link('edit', '修改成绩'))
+  return compact ? buttons[0] || link('detail', '查看详情', 'outline') : buttons.join('')
 }
 
 const guides = {
@@ -70,7 +81,7 @@ const countBy = (rows, status) => rows.filter(row => row.status === status).leng
 const recentFirst = (a,b) => (b.create_time || '').localeCompare(a.create_time || '') || b.id - a.id
 const urgentFirst = (a,b) => (priority[a.status] ?? 3) - (priority[b.status] ?? 3) || recentFirst(a,b)
 
-function hero({ user, kind, role, rows }) {
+function hero({ user, kind, rows }) {
   const [title, description] = {
     leave: ['请假中心', '提交请假申请，跟踪审批进度，返校后及时销假。'],
     feedback: ['售后投诉中心', '提交问题、补充材料，随时查看老师的回复。'],
@@ -83,12 +94,12 @@ function hero({ user, kind, role, rows }) {
       <span class="short-summary">待审批 ${pending} 条<br>已通过 ${approved} 条</span>` : description
   return `<section class="hero"><div>
     <h1>${title}</h1><p>${message}</p>
-    ${guides[kind] ? `<div class="hero-actions">${addButton(kind,role)}
+    ${guides[kind] ? `<div class="hero-actions">${addButton(kind,user)}
       ${action('guide', icon('book',17) + guides[kind][0], 'outline')}</div>` : ''}
   </div></section>`
 }
 
-function support({ kind, role, rows }) {
+function support({ kind, user, rows }) {
   const count = countBy(rows,'pending')
   const text = {
     leave: `共 ${rows.length} 条请假记录，${count} 条待审批`,
@@ -98,7 +109,7 @@ function support({ kind, role, rows }) {
   return `<section class="staff-head"><div><h1>学生业务综管</h1>
       <p>${text}</p></div><div class="staff-actions">
       ${action('mailbox',icon('records',17)+'我的待办','outline','data-value="todos"')}
-      ${addButton(kind,role)}</div></section>`
+      ${addButton(kind,user)}</div></section>`
 }
 
 function duration(row) {
@@ -108,7 +119,7 @@ function duration(row) {
   return [days && days+' 天', hours && hours+' 小时', rest && rest+' 分钟'].filter(Boolean).join(' ')
 }
 
-function record(kind, row, role, compact) {
+function record(kind, row, user, compact) {
   const isScore = kind === 'scores', isLeave = kind === 'leave'
   const glyph = isLeave ? row.leave_type : kind
   const type = isLeave ? leaveTypes[row.leave_type] || '请假' : isScore ? row.course_name : row.title || row.category
@@ -123,7 +134,7 @@ function record(kind, row, role, compact) {
     : esc(meta)
   const secondary = summary && summary !== headline ? `<span class="truncate">${esc(summary)}</span>` : ''
   const identifier = Number(row.id)
-  const end = controls(kind,row,role,compact)
+  const end = controls(kind,row,user,compact)
   const tag = isScore ? `<b class="mark">${esc(row.score ?? '—')} 分</b>` : status(kind,row)
   const detailButton = compact ? '' : action('detail',icon('arrow',17),'quiet',
     `aria-label="查看详情 #${identifier}" data-id="${identifier}"`)
@@ -131,7 +142,7 @@ function record(kind, row, role, compact) {
     <button type="button" class="record-body" data-action="detail" data-id="${identifier}">
       <span class="glyph ${esc(glyph)}">${icon(glyph,23)}</span>
       <span class="record-text"><span class="subject">
-        <strong>${esc(studentName(row,role) + headline)}</strong>${tag}
+        <strong>${esc(studentName(row,user.role_code) + headline)}</strong>${tag}
       </span><span class="metadata">${time}</span>${secondary}</span>
     </button>
     <div class="tools">${end}${detailButton}</div></li>`
@@ -189,7 +200,7 @@ function listTools({kind,role,query,sort}) {
 }
 
 export function results(s) {
-  const { kind, role, filter, rows, compact, day } = s
+  const { kind, user, filter, rows, compact, day } = s
   const search = s.query.trim().toLowerCase()
   const list = rows.filter(row => (filter === 'all' || row.status === filter)
     && (kind !== 'leave' || !day || covers(row,day))
@@ -200,7 +211,7 @@ export function results(s) {
   const context = []
   if (day) context.push(action('clear-day',esc(day)+icon('close',13),'soft'))
   if (s.sort === 'time' && kind !== 'scores') context.push(action('sort','按提交时间排序'+icon('close',13),'soft'))
-  const items = list.length ? `<ul>${list.map(row => record(kind,row,role,compact)).join('')}</ul>`
+  const items = list.length ? `<ul>${list.map(row => record(kind,row,user,compact)).join('')}</ul>`
     : `<div class="no-results">${empty(filtered ? '没有符合条件的记录' : '暂无'+titles[kind],kind)}${reset}</div>`
   return {
     count: list.length,
@@ -212,13 +223,13 @@ export function business(s) {
   const { kind,role,filter,compact } = s
   const owner = role === 'student'
   const sidebar = owner && !compact && kind !== 'scores'
-  const add = addButton(kind,role)
+  const add = addButton(kind,s.user)
   const { count,body } = results(s)
   const head = compact ? '' : owner ? hero(s) : support(s)
   const controls = compact ? (add || action('reload',icon('sync',16)+' 刷新','quiet')) : listTools(s)
   const tab = filters[kind] ? tabs(filters[kind],filter,'filter') : ''
   return `${head}
-    ${!owner && role !== 'employee' ? tabs({ leave:'请假审批',feedback:'投诉跟进',scores:'成绩管理' },kind,'kind') : ''}
+    ${!owner && Object.keys(s.views).length > 1 ? tabs(s.views,kind,'kind') : ''}
     <div class="${sidebar ? 'columns' : ''}">
       <section class="panel list">
         <header><h2>${compact ? '' : icon('records',20)}${titles[kind]}<small id="total" aria-live="polite">${count}</small></h2>
@@ -235,7 +246,7 @@ export function summaryCard(summary, category, origin) {
     <p>${esc(summary)}</p></aside>`
 }
 
-export function detail(kind, row, role) {
+export function detail(kind, row, user) {
   const common = [['学生', row.student_name], ['提交时间', row.create_time && date(row.create_time)]]
   let detailHtml = ''
   if (kind === 'leave') {
@@ -255,7 +266,7 @@ export function detail(kind, row, role) {
     detailHtml = info([...common, ['学期',row.semester], ['课程',row.course_name], ['成绩',row.score], ['备注',row.remark]])
   }
   return [`${titles[kind]} #${Number(row.id)}`, `${kind !== 'scores' ? status(kind,row) : ''}
-    ${detailHtml}<footer>${controls(kind,row,role)}</footer>`]
+    ${detailHtml}<footer>${controls(kind,row,user)}</footer>`]
 }
 
 export function creation(kind, students) {

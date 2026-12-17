@@ -52,7 +52,7 @@ export const stamp = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.get
 export const key = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b =>
   b.toString(16).padStart(2, '0')).join('')
 
-export const roles = { student: '学生', team_leader: '班主任', admin: '管理员', employee: '跟进老师', manager: '部门经理' }
+export const roles = { student: '学生', team_leader: '班主任', admin: '管理员', employee: '顾问', manager: '部门经理' }
 export const leaveTypes = { personal: '事假', sick: '病假', emergency: '紧急请假' }
 export const states = {
   pending: '待审批', approved: '已通过', rejected: '已驳回', returned: '已销假', cancelled: '已撤销',

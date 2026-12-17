@@ -1,13 +1,16 @@
 """Dify 仅提供意图与字段。确认、权限与状态仍由业务服务裁决。"""
 
 import re
+from collections import OrderedDict
+from threading import Lock
 
 from fastapi import HTTPException
 from pydantic import PositiveInt, TypeAdapter, ValidationError
 
 from app.clients.dify import invoke
-from app.core.auth import require
+from app.core.auth import allowed_actions, require
 from app.core.config import settings
+from app.core.security import digest
 from app.repositories import preview
 from app.repositories.business import LEAVE, SCORE, TICKET, records, students
 from app.repositories.clean import clean
@@ -27,13 +30,10 @@ UPDATES = {
     "feedback_rate": (schema.Rating, "rate", "评价工单"),
     "feedback_update": (schema.Follow, "follow", "跟进工单"),
 }
-HELP = {
-    "student": "可查询自己的请假、工单或成绩。新申请和补充材料请打开相应表单。",
-    "team_leader": "可查询本班请假、工单和成绩。输入「同意请假 #单号」查看审批预览。",
-    "manager": "可查询部门请假、工单和成绩，在综管页处理升级工单。",
-    "employee": "可查询并跟进分派给你的投诉工单。",
-    "admin": "可查询请假、工单和成绩。输入「同意请假 #单号」查看审批预览。",
-}
+TOPICS = {"工单": "feedback_list", "请假": "leave_list", "成绩": "score_list"}
+# 单进程本地兜底只暂存查询主题，不保留原始令牌、输入文本或待写参数。
+_queues = OrderedDict()
+_queue_lock = Lock()
 STATES = {
     "pending": "待处理",
     "approved": "已通过",
@@ -51,8 +51,20 @@ CHOICES = {
 }
 
 
-def listing(db, user, table):
+def help_text(actions):
+    topics = [name for name, action in TOPICS.items() if action in actions]
+    text = "可查询" + "、".join(topics) + "。" if topics else "请说明要办理的事项。"
+    if "leave_preview" in actions:
+        text += "输入「同意请假 #单号」查看审批预览。"
+    if "feedback_update" in actions:
+        text += "可在综管页跟进负责的工单。"
+    return text
+
+
+def listing(db, user, table, status=None):
     rows = records(db, user, table)
+    if status == "pending" and table != SCORE:
+        rows = [row for row in rows if row["status"] == status]
     lines = (
         [f"共 {len(rows)} 条记录，以下为最近 {min(5, len(rows))} 条。"]
         if rows
@@ -76,6 +88,11 @@ def confirm(db, user, token):
     if not saved["chat"]:
         raise HTTPException(409, "请返回原表单确认")
     action, item_id, params = saved["action"], saved["id"], saved["params"]
+    intent = {"approve": "leave_preview", "correct": "score_preview"}.get(
+        action, action
+    )
+    if intent not in allowed_actions(user["capabilities"]):
+        raise HTTPException(403, "当前身份没有此操作权限")
     if action in ("approve", "correct"):
         table, model = (
             (LEAVE, schema.Approval)
@@ -108,11 +125,16 @@ def draft(db, token, action, item_id, data, title):
 
 
 def execute(db, user, token, action, params, query):
-    role = user["role_code"]
+    actions = allowed_actions(user["capabilities"])
+    if action not in actions:
+        raise HTTPException(403, "当前身份没有此操作权限")
     if action == "help":
-        return HELP[role]
+        return help_text(actions)
     if action in LISTS:
-        return listing(db, user, LISTS[action])
+        return listing(db, user, LISTS[action], params.get("status"))
+    if action == "cancel":
+        preview.cancel_chat(db, token)
+        return "已取消本次操作。"
     if action == "confirm":
         if query != "确认":
             raise HTTPException(422, "请单独回复「确认」")
@@ -150,6 +172,11 @@ def execute(db, user, token, action, params, query):
         return f"请核对 #{item_id} {current['student_name']} 的记录。{text}\n5 分钟内单独回复「确认」后生效。"
     if action == "feedback_update":
         require(user, "team_leader", "employee", "manager", "admin")
+        if (
+            "feedback.follow" not in user["capabilities"]
+            and current["escalated_level"] < 2
+        ):
+            raise HTTPException(403, "只可处理已升级工单")
     else:
         require(user, "student", "admin")
     model, _, title = UPDATES[action]
@@ -163,7 +190,28 @@ def command(*args):
         raise HTTPException(422, "请核对单号、时间、分数和必填信息") from None
 
 
+def local_topics(token, query, actions):
+    key = digest(token)
+    with _queue_lock:
+        queued = _queues.pop(key, [])
+        if query == "继续":
+            topics = queued
+        else:
+            topics = dict.fromkeys(
+                re.findall("工单|请假|成绩", query.replace("投诉", "工单"))
+            )
+        permitted = [name for name in topics if TOPICS[name] in actions]
+        if len(permitted) > 1:
+            _queues[key] = permitted[1:]
+            if len(_queues) > 1024:
+                _queues.popitem(last=False)
+        return permitted
+
+
 def chat(db, user, token, body):
+    actions = allowed_actions(user["capabilities"])
+    if not actions:
+        raise HTTPException(403, "当前身份没有此操作权限")
     params = {
         "inputs": {"session_token": token},
         "user": f"uid_{user['user_id']}",
@@ -173,21 +221,22 @@ def chat(db, user, token, body):
         params["conversation_id"] = body.conversation_id
     result = invoke("chat-messages", settings.dify_chat_api_key, params)
     if isinstance(result.get("answer"), str) and result["answer"].strip():
+        local_topics(token, "", actions)
         return {
             "source": "dify",
             "answer": clean(result["answer"]),
             "conversation_id": result.get("conversation_id"),
         }
-    query = body.query
-    role = user["role_code"]
-    answer = HELP[role]
+    query = body.query.strip()
+    answer = help_text(actions)
     # 远端可能已完成写入但回执丢失。仅未配置 Dify 时启用本地确认。
     local = not settings.dify_chat_api_key
     followups = []
     approval = re.fullmatch(
         r"同意(?:编号为)?\s*#?(\d+)\s*(?:的)?请假|同意请假\s*#?(\d+)", query
     )
-    if local and role in ("team_leader", "admin") and approval:
+    if local and "leave_preview" in actions and approval:
+        local_topics(token, "", actions)
         answer = command(
             db,
             user,
@@ -198,17 +247,22 @@ def chat(db, user, token, body):
         )
     elif local and query == "确认":
         answer = command(db, user, token, "confirm", {}, query)
+    elif query == "取消":
+        local_topics(token, "", actions)
+        answer = command(db, user, token, "cancel", {}, query)
     else:
-        topics = {"工单": TICKET, "请假": LEAVE, "成绩": SCORE}
-        matches = re.findall("工单|请假|成绩", query.replace("投诉", "工单"))
-        intents = [
-            k for k in dict.fromkeys(matches) if role != "employee" or k == "工单"
-        ]
+        intents = local_topics(token, query, actions)
         if intents:
-            answer = listing(db, user, topics[intents[0]]) + "\n" + answer
+            preview.cancel_chat(db, token)
+            status = "pending" if query in ("待审请假", "待处理工单") else None
+            answer = command(
+                db, user, token, TOPICS[intents[0]], {"status": status}, query
+            )
             followups = intents[1:]
             if followups:
-                answer += "\n还可继续查询，请回复「" + "」或「".join(followups) + "」。"
+                answer += "\n回复「继续」即可办理下一项：" + followups[0] + "。"
+        elif query == "继续":
+            answer = "暂无待继续的事项。"
     return {
         "source": "local_rule",
         "answer": "Dify 暂不可用，已切换本地服务。\n" + answer,

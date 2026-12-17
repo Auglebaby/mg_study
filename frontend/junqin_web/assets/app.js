@@ -1,6 +1,6 @@
 import { $, esc, icon, action, empty, key, info } from './ui.js'
-import { endpoints, business, detail, edits, change, creation, mutation, summaryCard, reviewConfirm, guide, results } from './business.js'
-import { home, welcome, signin, webLayout, mpLayout, account, mailbox, noticeTarget,
+import { endpoints, businessViews, business, detail, edits, change, creation, mutation, summaryCard, reviewConfirm, guide, results } from './business.js'
+import { visibleModules, welcome, signin, webLayout, mpLayout, account, mailbox, noticeTarget,
   inbox, chat, integrations, logTable, reserved } from './panels.js'
 
 const mode = document.body.dataset.mode
@@ -33,6 +33,7 @@ function toast(text) {
 function close() {
   if (dialog.contains($('#toast'))) $('#shell').append($('#toast'))
   dialog.close()
+  dialog.replaceChildren()
 }
 function open(title, body) {
   close()
@@ -82,9 +83,15 @@ function logout() {
 }
 async function enter(user, fresh = true) {
   close()
+  revision++
+  if (s.user) $('#app').replaceChildren()
   s.user = user
   s.token = user.session_token || s.token
   s.role = user.role_code
+  s.views = businessViews(user)
+  s.modules = visibleModules(user,s.views)
+  s.demoEnabled = user.demo_enabled
+  s.hideMore = false
   sessionStorage.setItem(storage, s.token)
   s.messages = []
   s.conversation = ''
@@ -98,30 +105,22 @@ async function enter(user, fresh = true) {
   const target = initialTarget || (!fresh && location.hash.slice(1))
   initialTarget = ''
   history.replaceState(null,'',location.pathname)
-  await navigate(target || (compact ? 'inbox' : home(s.role)))
-}
-
-function resolveRoute(page) {
-  const owner = s.role === 'student'
-  let kind = page
-  if (page === 'integration' && s.role !== 'admin') page = kind = home(s.role)
-  if (page === 'manage' && owner) page = kind = 'leave'
-  if (page === 'manage') kind = 'leave'
-  if (!owner && Object.hasOwn(endpoints, page)) page = 'manage'
-  if (s.role === 'employee' && kind !== 'feedback' && page === 'manage') kind = 'feedback'
-  s.page = page
-  s.kind = kind
+  await navigate(target)
 }
 
 async function navigate(page, id = focusId) {
   if (!s.user) return
   close()
   document.body.classList.remove('nav-open')
-  const allowed = compact ? ['inbox','leave','feedback','scores','chat','manage'] :
-    ['leave','feedback','scores','manage','integration','chat','M1','M2','M3','M4','M5']
-  const next = allowed.includes(page) ? page : (compact ? 'inbox' : home(s.role))
-  history.replaceState(null,'',`#${encodeURIComponent(next)}`)
-  resolveRoute(next)
+  const allowed = Object.hasOwn(s.views,page) || (compact && page === 'inbox')
+    || (s.modules.includes(page) && (!compact || ['manage','chat'].includes(page)))
+  if (!allowed) {
+    page = compact ? 'inbox' : s.modules[0]
+    id = 0
+  }
+  history.replaceState(null,'',`#${page}`)
+  s.page = s.modules.includes('manage') && Object.hasOwn(s.views,page) ? 'manage' : page
+  s.kind = page === 'manage' ? Object.keys(s.views)[0] : page
   resetFilters()
   s.rows = []
   focusId = 0
@@ -153,7 +152,7 @@ function render(html) {
   replaceContent($('#app'), compact ? mpLayout(s,html) : webLayout(s,html))
   if (!compact) {
     const menu = $('.other-services')
-    menu.addEventListener('toggle', () => { if (menu.isConnected) s.hideMore = !menu.open })
+    menu?.addEventListener('toggle', () => { if (menu.isConnected) s.hideMore = !menu.open })
   }
   const flow = $('.messages') || $('.stream')
   if (flow) flow.scrollTop = flow.scrollHeight
@@ -194,8 +193,7 @@ async function load(id) {
     render(html)
     if (id) {
       const row = record(id)
-      if (row) open(...detail(s.kind,row,s.role))
-      else toast('记录不可见，请确认登录身份。')
+      if (row) open(...detail(s.kind,row,s.user))
     }
   } catch (e) {
     if (ticket === revision && s.user) render(`<section class="panel placeholder">
@@ -294,14 +292,8 @@ async function click(button) {
   }
   if (name === 'note' || name === 'todo') {
     const list = name === 'todo' ? s.todos : s.notes
-    const target = noticeTarget(list.find(n => n.id === Number(id)))
-    const page = s.role === 'student' || compact ? target.view : 'manage'
-    resolveRoute(page)
-    s.kind = target.view
-    close()
-    resetFilters()
-    history.replaceState(null,'',`#${page}`)
-    return load(target.id)
+    const target = noticeTarget(list.find(n => n.id === Number(id)),s.views)
+    return navigate(target?.view,target?.id)
   }
   if (name === 'reload') return load()
   if (name === 'question') return ask(value)
@@ -311,11 +303,7 @@ async function click(button) {
     return render(chat(s))
   }
   if (['sync','scan','reconcile'].includes(name)) return platform(name,value)
-  if (name === 'kind') {
-    s.kind = value
-    resetFilters()
-    return load()
-  }
+  if (name === 'kind') return navigate(value)
   if (name === 'clear-filters') { resetFilters(); return renderList() }
   if (name === 'sort') {
     s.sort = s.sort === 'priority' ? 'time' : 'priority'
@@ -348,7 +336,7 @@ async function click(button) {
     const r = await api('/feedback/preview',{ content })
     if (field.isConnected && field.value.trim() === content) $('#summary').innerHTML = summaryCard(r.summary,r.category,r.summary_source)
   }
-  if (name === 'detail') return open(...detail(s.kind,record(id),s.role))
+  if (name === 'detail') return open(...detail(s.kind,record(id),s.user))
   if (edits.includes(name)) return open(...change(name,record(id),s.kind))
 }
 
@@ -474,8 +462,10 @@ window.addEventListener('focus', async () => {
 
 async function start() {
   try {
-    if (s.token) await enter(await api('/auth/me'),false)
-    else await enter(await api('/demo/switch-role',{ role_code:'student' }),false)
+    if (s.token) return await enter(await api('/auth/me'),false)
+    s.demoEnabled = (await api('/auth/options')).demo_enabled
+    if (s.demoEnabled) await enter(await api('/demo/switch-role',{ role_code:'student' }),false)
+    else logout()
   } catch (e) {
     logout()
     toast(e.message)

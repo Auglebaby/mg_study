@@ -25,8 +25,13 @@ class Login(BaseModel):
 
 
 class Switch(BaseModel):
-    role_code: Literal["student", "team_leader", "manager", "admin"]
+    role_code: Literal["student", "employee", "team_leader", "manager", "admin"]
 
 
 class Verify(BaseModel):
     session_token: str = Field(max_length=256, default="")
+
+
+class VerifyContext(Verify):
+    required_permission: str | None = None
+    include_profile: bool = True

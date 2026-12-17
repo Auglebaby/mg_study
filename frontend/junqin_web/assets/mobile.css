@@ -70,7 +70,7 @@ body:not([data-mode=web]) #app {
 .mp-nav button:hover, .mp-nav a:hover { background: #ededed }
 .mp-nav > div > div {
   position: absolute; inset: auto 4px calc(100% + 8px); border-radius: 5px;
-  box-shadow: 0 2px 14px #0001; background: white; overflow: hidden
+  box-shadow: 0 2px 14px #0001; background: white; max-height: 72dvh; overflow-y: auto
 }
 .mp-nav > div > div > * { border-top: 1px solid #eee; font-size: 14px }
 .mp-nav > div > div > :first-child { border-top: 0 }

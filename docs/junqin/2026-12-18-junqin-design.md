@@ -32,7 +32,7 @@
 | 决策维度 | 最终选定方案 |
 | :--- | :--- |
 | **1. Git 历史与分支** | 以 `origin/dev`（`902bd11`）为共同祖先新建 **`feat/junqin`** 分支，干净移植专属代码；原本地分支保留为 `backup/local-junqin-v1`。 |
-| **2. 公共文件与个人隔离** | 公共 `AGENTS.md`、`.gitignore`、`.env.example`、`docs/db_init.sql`、`docs/db_seed.sql` **绝对零修改**；个人规范放在 `AGENTS.local.md` + `.agent/`；`.codex/` 与测试产物写入本机 `.git/info/exclude`；设计文档归入 `docs/junqin/`。 |
+| **2. 公共文件与个人隔离** | 公共 `AGENTS.md`、`.gitignore`、`.env.example`、`docs/db_init.sql`、`docs/db_seed.sql` **绝对零修改**（除经团队同步推送到 `dev` 的公共鉴权契约文档补充）；个人规范放在 `AGENTS.local.md` + `.agent/`；`.codex/` 与测试产物写入本机 `.git/info/exclude`；设计文档归入 `docs/junqin/`。 |
 | **3. 网关、端口与接口契约** | 新建 `backend/gateway/`（端口 **`8000`**）；`backend/junqin_service/`（端口 **`8001`**）新增顶层 `main.py` 与 `GET /health`，全接口彻底重构为 **`/api/junqin/*`** + **`{"code": 0, "message": "ok", "data": ...}`**（错误码 `4001`/`4003`/`5000`），移除 `/api/v1/*`。 |
 | **4. 数据库与跨组 Mock** | 基于团队 35 表 `docs/db_init.sql` + `docs/db_seed.sql`，复用 **张明宇 / 林班主任 / 张经理 / 系统管理员** 统一测试账号；移除自定义 `mock_audit_ai_log` 改对齐正式 **`ai_audit_log`**；跨组审计/通知受根目录 `.env` 的 `MOCK_BASE_SERVICES` 控制。 |
 | **5. 微信端目录与 Dify 命名** | 公众号模拟器与移动 H5 迁入 **`frontend/wechat_app/`**（预留 `wenhao`/`lvqing` 客服渠道占位）；`dify/junqin/` 按 `<card_id>_<slug>.yml` 重命名为 `M0-05_pre_auth_router.yml`、`M4-01_student_workflow.yml`、`M3-08_enterprise_workflow.yml`、`M4-03_complaint_summary_workflow.yml`。 |
@@ -120,6 +120,26 @@ EducationServiceSystem/
   - **跨组调用开关 `MOCK_BASE_SERVICES`**：
     - `false`（联调模式）：写前审计调 `POST http://127.0.0.1:8005/api/junjie/audit/check`，通知发送调 `POST http://127.0.0.1:8004/api/wenhao/notify/send`（不越权直写 `ai_audit_log` / `notification_log` / `todo_item`）。
     - `true`（单兵演示模式）：打印 `[MOCK]` 日志，执行本地规则审计（可选 `AUDIT_MOCK_USE_DIFY`）并写入 `ai_audit_log`；通知写 `notification_log` 并桥接 `M0-05` 微信/短信通道；定时扫库幂等写/更新 `todo_item`。
+
+### 4.4 统一身份上下文、Dify 多意图/循环优化与前端显隐（全队复用升级）
+
+1. **统一身份与上下文接口（`POST /api/junqin/auth/verify-context` + `backend/shared/auth_client.py`）**：
+   - 输入：`session_token`（或 Header `X-Session-Token`）、`required_permission`（可选动作码）、`include_profile`（默认 `true`）。
+   - 输出三段脱敏结构（`{code: 0, message: "ok", data: ...}`）：
+     - `identity`：`valid`、`authorized`、`user_id`、`student_id`、`real_name`、`role_code`、`user_type`、`department`、掩码 `phone`；
+     - `basic_profile`：学生含 `student_no`、`school`、`major`、`grade`、`abroad_country`、`class_teacher_name`；员工含 `department`、`user_type`；
+     - `profile_summary`（按需开关，严格遵守双不可见）：学生仅返回 `application_progress` 当前阶段与近期 `academic_deadline` 统计，**绝不查询或暴露 `student_psych_alert`、`student_psych_profile` 或销售侧 `customer_profile` 评分**；员工返回安全部门角色摘要。
+   - 同时下发 `visible_modules`（后端驱动的侧边栏与模块列表）、`visible_menus`（兼容旧字段）、`capabilities`（动作级权限列表，如 `leave.approve`、`score.edit`）及 `demo_enabled`。
+   - **全队复用底座**：`backend/shared/auth_client.py` 提供 `verify_context` 与 FastAPI 依赖 `require_context`，支持 `MOCK_BASE_SERVICES=true` 降级；`dify/junqin/M0-05_auth_verify_tool.yml` 可直接发布为全队复用的 Dify 鉴权工具 `junqin_auth_verify`。
+
+2. **Dify 单意图 / 多意图队列 / 槽位循环熔断优化（`dify/junqin/`）**：
+   - **规则快通道前置**：在调 LLM 前先用 Code 节点匹配确定性输入（`确认`、`取消`、`继续` 及高频查询指令），零延迟命中并省 Token。
+   - **权限裁剪意图与置信度门槛**：从 `permissions_json` 动态拼装当前用户允许的动作清单注入 LLM 提示词，隐藏无权意图；要求 LLM 输出 `confidence (0~1)`，写操作低于 `0.75` 时先澄清不触发预览/落库。
+   - **结构化副意图队列（`intent_queue`）**：将同轮中次要合法意图写入会话变量 `intent_queue`，主意图执行后提示用户“回复「继续」即可办理下一项”。
+   - **槽位状态机（`active_slot`）+ 3 轮熔断**：增量追踪 `{"action", "filled", "missing", "rounds"}`；取消或切换话题自动清空；连续追问满 `3` 轮仍缺必填参数时自动熔断并下发对应 H5 表单直达链接（`/wechat_app/h5/?view=...`）。
+
+3. **后端驱动的前端显隐（“用户察觉不到功能缺失”）**：
+   - 侧边栏、`更多模块`（`M1`–`M5` 占位）及页面内操作按钮全部按后端下发的 `visible_modules` 与 `capabilities` 渲染；无权条目不入 DOM（不置灰、不弹 403），越权路由静默重定向回当前身份默认首页；演示切换条严格受 `demo_enabled` 控制。
 
 ---
 

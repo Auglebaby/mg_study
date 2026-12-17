@@ -2,17 +2,50 @@ import secrets
 
 from fastapi import HTTPException
 
-from app.core.auth import profile
+from app.core.auth import IDENTITY_FIELDS, MENUS, profile
 from app.core.config import settings
 from app.core.security import matches
 from app.repositories import accounts
 
 ACCOUNTS = {
     "student": "stu_zhangmingyu",
+    "employee": "sales_chen",
     "team_leader": "teacher_lin",
     "manager": "manager_zhang",
     "admin": "admin",
 }
+
+
+def verify_context(db, token, required_permission, include_profile):
+    user = accounts.session_user(db, token)
+    if not user or user["role_code"] not in MENUS:
+        return {
+            "valid": False,
+            "authorized": False,
+            "identity": None,
+            "basic_profile": {},
+            "profile_summary": {},
+            "visible_modules": [],
+            "visible_menus": [],
+            "capabilities": [],
+        }
+
+    context = profile(user)
+    identity = {key: context.pop(key) for key in IDENTITY_FIELDS}
+    summary = {}
+    if include_profile:
+        if identity["role_code"] == "student":
+            summary = accounts.student_summary(db, identity["student_id"])
+        else:
+            summary = {k: identity[k] for k in ("department", "role_code")}
+    return {
+        "valid": True,
+        "authorized": required_permission is None
+        or required_permission in context["capabilities"],
+        "identity": identity,
+        "profile_summary": summary,
+        **context,
+    }
 
 
 def issue(db, user, channel):

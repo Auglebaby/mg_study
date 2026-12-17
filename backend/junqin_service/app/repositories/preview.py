@@ -27,6 +27,14 @@ def save(db, session, action, item_id, data, chat=False):
     return token
 
 
+def cancel_chat(db, session):
+    db.execute(
+        """UPDATE sys_auth_session SET pending_action=NULL,preview_expires=NULL
+           WHERE session_token=%s AND pending_action->>'$.chat'='true'""",
+        (digest(session),),
+    )
+
+
 def pending(db, session):
     db.execute(
         """SELECT pending_action FROM sys_auth_session WHERE session_token=%s

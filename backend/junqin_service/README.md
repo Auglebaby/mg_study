@@ -23,7 +23,9 @@ python -m venv .venv
 
 - 初始化空库依次执行 `docs/db_init.sql`、`docs/db_seed.sql`、`sql/01_junqin_patch.sql`、`sql/02_junqin_seed.sql`。已有完整基线且有用户时仅执行增量。脚本需要 DDL、创建过程及读写权限。设置了 `DEMO_PASSWORD` 会同步七个团队演示账号的密码哈希。仅用于本地开发，`--rebuild` 会清空本机 `education_service`，执行前请备份。
 - 35 张团队表加 4 张本地表。独立重放两份增量 SQL 会保留业务进度、密码和通道配置。测试使用随机创建的 `jq_test_*` 临时库，结束后移除。
-- 快捷身份为张明宇 `stu_zhangmingyu`、林班主任 `teacher_lin`、张经理 `manager_zhang`、系统管理员 `admin`。另可用 `sales_chen`、`stu_lixinyi`、`stu_wanghaoyu` 登录。验证码 5 分钟内一次有效，业务请求使用 `X-Session-Token`。
+- 快捷身份为张明宇 `stu_zhangmingyu`、陈顾问 `sales_chen`、林班主任 `teacher_lin`、张经理 `manager_zhang`、系统管理员 `admin`。另可用 `stu_lixinyi`、`stu_wanghaoyu` 登录。验证码 5 分钟内一次有效，业务请求使用 `X-Session-Token`。
+- `GET /api/junqin/auth/options` 仅公开演示开关。`POST /api/junqin/auth/verify-context` 供[共享客户端](../shared/README.md)校验身份与动作。学生摘要仅含最近更新的申请阶段和未来七天未完成的个人及通用截止事项数。`include_profile=false` 可跳过摘要查询。
+- 本地助手按登录会话暂存后续查询主题，回复「继续」查询下一项，回复「取消」清除本地队列和聊天预览。队列存于单进程内存，重启后清空。
 - `GET /health` 检查本服务，网关同路径聚合六个上游。业务路径为 `/api/junqin/*`，JSON 返回 `{code,message,data}`，成功码 0，输入或状态错误 4001，鉴权或审计驳回 4003，服务异常 5000。微信验签和回执按平台协议返回纯文本，OAuth 成功后重定向。
 
 ## 答辩演示顺序
