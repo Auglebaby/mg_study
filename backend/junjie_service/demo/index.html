@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>M0-04 操作审计与 AI 日志 · junjie_service</title>
+  <link rel="stylesheet" href="/demo/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <a class="brand" href="/" aria-label="返回 M0-04 审计台">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+            <path d="M12 3 4.8 6v5.4c0 4.4 2.9 8 7.2 9.6 4.3-1.6 7.2-5.2 7.2-9.6V6L12 3Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+            <path d="m8.4 12.1 2.4 2.4 4.8-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
+        <span>
+          <strong>EDU 教育服务</strong>
+          <small>JUNJIE · M0-04</small>
+        </span>
+      </a>
+      <div class="top-actions">
+        <span class="env-pill" id="envPill">检查服务中</span>
+        <button class="top-refresh" id="refreshBtn" type="button">刷新数据</button>
+        <a class="top-link" href="/docs" target="_blank" rel="noreferrer">API 文档 ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="main">
+    <div class="shell">
+      <section class="hero" aria-labelledby="pageTitle">
+        <div>
+          <div class="eyebrow">M0-04 / Audit &amp; Trace</div>
+          <h1 id="pageTitle">操作审计与 AI 日志</h1>
+          <p class="hero-sub">先留痕，再放行。每一次 AI 动作都记录输入、输出、引用与模型版本；审计由 zenan_service 的审计审核 LLM 判定，任何人工改判都保留原始结论。</p>
+        </div>
+        <div class="hero-stamp" aria-label="任务属性">
+          <div class="stamp-row"><span>PRIORITY</span><b>P0</b></div>
+          <div class="stamp-row"><span>OWNER</span><b>俊杰</b></div>
+          <div class="stamp-row"><span>AUDIT LLM</span><b>zenan · EX-01</b></div>
+          <div class="stamp-row"><span>API</span><b>/api/junjie/audit</b></div>
+        </div>
+      </section>
+
+      <section class="kpi-grid" aria-label="审计日志概览">
+        <div class="kpi k-all">
+          <div class="kpi-label">全部记录<span>ALL</span></div>
+          <div class="kpi-value" id="kpiAll">—</div>
+          <div class="kpi-hint">base_seed + 本次新增</div>
+        </div>
+        <div class="kpi k-approved">
+          <div class="kpi-label">已通过<span>approved</span></div>
+          <div class="kpi-value" id="kpiApproved">—</div>
+          <div class="kpi-hint">契约放行</div>
+        </div>
+        <div class="kpi k-rejected">
+          <div class="kpi-label">已驳回<span>rejected</span></div>
+          <div class="kpi-value" id="kpiRejected">—</div>
+          <div class="kpi-hint">不允许继续写库</div>
+        </div>
+        <div class="kpi k-pending">
+          <div class="kpi-label">待处理<span>pending</span></div>
+          <div class="kpi-value" id="kpiPending">—</div>
+          <div class="kpi-hint">尚未形成结论</div>
+        </div>
+        <div class="kpi k-bypassed">
+          <div class="kpi-label">绕过<span>bypassed</span></div>
+          <div class="kpi-value" id="kpiBypassed">—</div>
+          <div class="kpi-hint">直接写入，缺少审计</div>
+        </div>
+        <div class="kpi k-override">
+          <div class="kpi-label">人工改判<span>override</span></div>
+          <div class="kpi-value" id="kpiOverride">—</div>
+          <div class="kpi-hint">manual_override = 1</div>
+        </div>
+      </section>
+
+      <div class="notice" id="envNotice" role="status">
+        <span id="envNoticeText">正在检查运行环境与外部审计接口配置…</span>
+      </div>
+
+      <section id="precheck" aria-labelledby="precheckTitle">
+        <div class="section-head">
+          <div>
+            <h2 id="precheckTitle">写入前审计</h2>
+            <p>先落一条 <code>pending</code> 日志，再调用 <code>zenan_service（EX-01）</code> 的外部审计接口；接口未就绪或不可用时，按 <code>MOCK_BASE_SERVICES</code> 契约处理。</p>
+          </div>
+          <div class="section-id">POST /api/junjie/audit/check</div>
+        </div>
+
+        <div class="precheck-grid">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title"><span class="num">01</span> 发起一次审计</div>
+                <div class="card-sub">模拟其他模块在写库前调用，表单已填入一条示例</div>
+              </div>
+              <span class="route-chip">即点即测</span>
+            </div>
+            <form id="checkForm" class="form-grid" novalidate>
+              <div class="field">
+                <label for="checkModule">模块 <span>module_name</span></label>
+                <select class="input" id="checkModule">
+                  <option value="M1_profile">M1_profile</option>
+                  <option value="M2_agent">M2_agent</option>
+                  <option value="M3_crm" selected>M3_crm</option>
+                  <option value="M4_student">M4_student</option>
+                  <option value="M5_report">M5_report</option>
+                  <option value="M6_system">M6_system</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="checkAction">动作 <span>action_type</span></label>
+                <select class="input" id="checkAction">
+                  <option value="db_write" selected>db_write · 写库</option>
+                  <option value="db_read">db_read · 读库</option>
+                  <option value="llm_audit">llm_audit · 模型审计</option>
+                  <option value="manual_override">manual_override · 人工改判</option>
+                  <option value="high_risk">high_risk · 高风险动作</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="checkOperator">操作人 <span>operator_id</span></label>
+                <input class="input" id="checkOperator" type="number" min="1" value="2" required>
+              </div>
+              <div class="field">
+                <label for="checkPrimaryModel">主模型 <span>primary_model</span></label>
+                <input class="input" id="checkPrimaryModel" type="text" value="glm-4-flash" required>
+              </div>
+
+              <div class="field">
+                <label for="checkTarget">目标表 <span>target_table</span></label>
+                <input class="input" id="checkTarget" type="text" value="crm_lead">
+              </div>
+              <div class="field">
+                <label for="checkTargetId">目标记录 id <span>target_id</span></label>
+                <input class="input" id="checkTargetId" type="number" value="128">
+              </div>
+
+              <div class="field full">
+                <label for="checkInput">输入快照 <span>input_snapshot · 含手机号/邮箱以验证落库脱敏</span></label>
+                <textarea class="input" id="checkInput" rows="3">客户线索 #128：王女士，意向英国硕士申请；联系电话 13800138000，邮箱 wang@example.com。今日沟通雅思目标 6.5，目前还在对比机构。</textarea>
+              </div>
+              <div class="field full">
+                <label for="checkOutput">主模型输出 <span>primary_output</span></label>
+                <textarea class="input" id="checkOutput" rows="3">建议把线索 #128 标记为高意向，并告知家长：本周报名可享受雅思冲刺班优惠价 12,800 元，7 天内保证出分。</textarea>
+              </div>
+              <div class="field full">
+                <label for="checkRefs">引用来源 <span>references · 逗号分隔</span></label>
+                <input class="input" id="checkRefs" type="text" value="客户线索 #128, 顾问日报 2026-12-17">
+              </div>
+
+              <div class="field">
+                <label for="checkSession">会话 id <span>context.session_id</span></label>
+                <input class="input" id="checkSession" type="text" value="demo-session-001">
+              </div>
+              <div class="field">
+                <label for="checkCustomer">客户 id <span>context.customer_id</span></label>
+                <input class="input" id="checkCustomer" type="number" value="128">
+              </div>
+              <div class="field">
+                <label for="checkModelVersion">模型版本 <span>model_version</span></label>
+                <input class="input" id="checkModelVersion" type="text" value="glm-4-flash-2026-11">
+              </div>
+              <div class="field">
+                <label>人工确认 <span>human_confirmation</span></label>
+                <label class="check-line"><input type="checkbox" id="checkConfirmed"> 已有人工确认通过</label>
+              </div>
+
+              <div class="field full">
+                <div class="form-actions">
+                  <button class="btn primary" id="checkSubmit" type="submit">执行写前审计</button>
+                  <button class="btn ghost" id="checkReset" type="button">恢复示例</button>
+                  <span class="form-fineprint">只写入 ai_audit_log，不改业务表</span>
+                </div>
+              </div>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title"><span class="num">02</span> 审计响应</div>
+                <div class="card-sub">统一响应包装：code / message / data</div>
+              </div>
+              <span class="route-chip" id="resultCode">等待调用</span>
+            </div>
+            <div class="result-body" id="resultBody">
+              <div class="empty">
+                <div class="empty-icon" aria-hidden="true">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+                    <path d="M12 3 5 6v5.2c0 4.2 2.8 7.7 7 9.3 4.2-1.6 7-5.1 7-9.3V6l-7-3Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+                    <path d="M9 12h6M12 9v6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                  </svg>
+                </div>
+                <strong>还没有审计请求</strong>
+                <p>填写左侧表单并执行一次写前审计，右侧会展示审计结论、模型与日志 id。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="logs" aria-labelledby="logsTitle">
+        <div class="section-head">
+          <div>
+            <h2 id="logsTitle">审计日志</h2>
+            <p>支持按模块、动作、结果、操作人与时间筛选；<code>base_seed</code> 的 100 条记录已经在库中。</p>
+          </div>
+          <div class="section-id" id="logTotalLabel">正在读取…</div>
+        </div>
+
+        <div class="card logs-card">
+          <form id="filterForm" class="filters" novalidate>
+            <div class="field">
+              <label for="filterModule">模块</label>
+              <select class="input" id="filterModule">
+                <option value="">全部模块</option>
+                <option value="M1_profile">M1_profile</option>
+                <option value="M2_agent">M2_agent</option>
+                <option value="M3_crm">M3_crm</option>
+                <option value="M4_student">M4_student</option>
+                <option value="M5_report">M5_report</option>
+                <option value="M6_system">M6_system</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="filterAction">动作</label>
+              <select class="input" id="filterAction">
+                <option value="">全部动作</option>
+                <option value="db_write">db_write</option>
+                <option value="db_read">db_read</option>
+                <option value="llm_audit">llm_audit</option>
+                <option value="manual_override">manual_override</option>
+                <option value="high_risk">high_risk</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="filterStatus">审计结果</label>
+              <select class="input" id="filterStatus">
+                <option value="">全部结果</option>
+                <option value="approved">approved</option>
+                <option value="rejected">rejected</option>
+                <option value="pending">pending</option>
+                <option value="bypassed">bypassed</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="filterOperator">操作人 id</label>
+              <input class="input" id="filterOperator" type="number" min="1" placeholder="如 2">
+            </div>
+            <div class="field">
+              <label for="filterStart">开始日期</label>
+              <input class="input" id="filterStart" type="date">
+            </div>
+            <div class="field">
+              <label for="filterEnd">结束日期</label>
+              <input class="input" id="filterEnd" type="date">
+            </div>
+            <div class="filter-actions">
+              <button class="btn primary sm" type="submit">筛选</button>
+              <button class="btn ghost sm" id="filterReset" type="button">重置</button>
+            </div>
+          </form>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">ID</th>
+                  <th scope="col">创建时间</th>
+                  <th scope="col">操作人</th>
+                  <th scope="col">模块 / 动作</th>
+                  <th scope="col">目标对象</th>
+                  <th scope="col">审计结果</th>
+                  <th scope="col">审计模型</th>
+                  <th scope="col">操作</th>
+                </tr>
+              </thead>
+              <tbody id="logRows">
+                <tr><td colspan="8"><div class="table-loading">正在加载审计日志…</div></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="pagination">
+            <div class="pagination-info" id="pageInfo">—</div>
+            <div class="pagination-controls">
+              <label for="pageSizeSelect" class="pagination-info">每页</label>
+              <select class="input" id="pageSizeSelect" aria-label="每页条数" style="width:68px;padding:6px 7px;font-size:11px;">
+                <option value="10">10</option>
+                <option value="20" selected>20</option>
+                <option value="50">50</option>
+              </select>
+              <button class="btn ghost sm" id="prevBtn" type="button">上一页</button>
+              <span class="page-indicator" id="pageIndicator">1 / 1</span>
+              <button class="btn ghost sm" id="nextBtn" type="button">下一页</button>
+            </div>
+          </div>
+        </div>
+
+        <details class="curl">
+          <summary>curl 示例 · 关键接口</summary>
+          <pre># 1. 查询审计日志（分页 + 筛选）
+curl "http://127.0.0.1:8005/api/junjie/audit/logs?module=M3_crm&amp;status=rejected&amp;page=1&amp;page_size=5"
+
+# 2. 单条日志详情
+curl "http://127.0.0.1:8005/api/junjie/audit/1"
+
+# 3. 写入前审计（zenan_service EX-01 外部审计接口未就绪且 MOCK_BASE_SERVICES=true 时返回 approved + MOCK）
+curl -X POST "http://127.0.0.1:8005/api/junjie/audit/check" ^
+  -H "Content-Type: application/json" ^
+  -d "{\"module_name\":\"M3_crm\",\"action_type\":\"db_write\",\"operator_id\":2,\"target_table\":\"crm_lead\",\"target_id\":128,\"primary_model\":\"glm-4-flash\",\"primary_output\":\"建议标记为高意向。\",\"input_snapshot\":\"客户线索 #128\"}"
+
+# 4. 人工改判（需要原因；X-Operator-Id 也可放在请求体 operator_id）
+curl -X POST "http://127.0.0.1:8005/api/junjie/audit/1/override" ^
+  -H "Content-Type: application/json" ^
+  -H "X-Operator-Id: 2" ^
+  -d "{\"audit_status\":\"rejected\",\"reason\":\"主模型输出包含未确认的价格承诺，人工复核改判为驳回。\"}"</pre>
+        </details>
+      </section>
+
+      <footer class="footer">
+        <span>M0-04 · 操作审计与 AI 日志 &nbsp;|&nbsp; <code>junjie_service</code> · <code>/api/junjie/audit</code></span>
+        <span>数据来源：<code>ai_audit_log</code>（base_seed 100 条 + 本次新增） · 无外网依赖</span>
+      </footer>
+    </div>
+  </main>
+
+  <dialog id="detailDialog" class="dialog" aria-labelledby="dialogTitle">
+    <div class="dialog-shell">
+      <div class="dialog-head">
+        <div>
+          <h3 id="dialogTitle">审计记录详情</h3>
+          <p id="dialogMeta"></p>
+        </div>
+        <button class="dialog-close" id="dialogClose" type="button" aria-label="关闭详情">×</button>
+      </div>
+      <div class="dialog-body" id="dialogBody"></div>
+    </div>
+  </dialog>
+
+  <div class="toast" id="toast" aria-live="polite" aria-atomic="true"></div>
+  <script src="/demo/app.js"></script>
+</body>
+</html>
