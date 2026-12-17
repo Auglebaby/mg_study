@@ -1,0 +1,1123 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-immersive-translate-page-theme="light"><head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>功能任务卡 · 认领板 | 教育 AI 智能体平台</title>
+<style>
+:root{
+  --bg:#f4f6fb; --panel:#ffffff; --ink:#172033; --muted:#64748b; --line:#e2e8f0;
+  --navy:#172033; --blue:#1d4ed8; --blue-soft:#eff6ff; --green:#15803d; --green-soft:#f0fdf4;
+  --amber:#b45309; --amber-soft:#fffbeb; --red:#b91c1c; --red-soft:#fef2f2; --violet:#6d28d9;
+  --radius:16px; --shadow:0 10px 30px rgba(15,23,42,.08);
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html{scroll-behavior:smooth}
+body{
+  margin:0;background:var(--bg);color:var(--ink);
+  font-family:"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans SC",system-ui,-apple-system,sans-serif;
+  line-height:1.55;font-size:14px;
+}
+button,input,select,textarea{font:inherit}
+button{cursor:pointer}
+a{color:var(--blue)}
+.top{
+  position:sticky;top:0;z-index:20;background:linear-gradient(135deg,#111827,#1e3a8a);
+  color:#fff;padding:16px 28px;display:flex;gap:18px;align-items:center;justify-content:space-between;
+  box-shadow:0 6px 24px rgba(15,23,42,.18);
+}
+.brand{display:flex;align-items:center;gap:14px;min-width:0}
+.logo{
+  width:46px;height:46px;border-radius:14px;background:#fff;color:#1e3a8a;display:grid;place-items:center;
+  font-weight:800;font-size:22px;flex:0 0 auto;box-shadow:0 6px 16px rgba(0,0,0,.18);
+}
+.top h1{margin:0;font-size:20px;letter-spacing:.01em}
+.top p{margin:4px 0 0;font-size:12px;color:#c7d2fe;line-height:1.4}
+.top-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:flex-end}
+.save-state{font-size:11px;color:#bbf7d0;padding:0 4px}
+.btn{
+  border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:10px;padding:8px 12px;
+  font-size:12px;font-weight:600;line-height:1.2;transition:.15s;text-decoration:none;display:inline-flex;align-items:center;gap:5px;
+}
+.btn:hover{transform:translateY(-1px);box-shadow:0 4px 10px rgba(15,23,42,.12)}
+.btn.primary{background:var(--blue);border-color:var(--blue);color:#fff}
+.btn.danger{color:var(--red);border-color:#fecaca;background:#fff}
+.btn.small{padding:6px 9px;font-size:11px;border-radius:8px}
+.btn.tiny{padding:4px 8px;font-size:11px;border-radius:7px}
+.top .btn{background:rgba(255,255,255,.12);color:#fff;border-color:rgba(255,255,255,.28)}
+.top .btn:hover{background:rgba(255,255,255,.2)}
+.top .btn.primary{background:#fff;color:#1e3a8a;border-color:#fff}
+.top .btn.danger{background:rgba(239,68,68,.18);border-color:rgba(254,202,202,.45);color:#fecaca}
+.warn-banner{
+  padding:10px 28px;font-size:12px;font-weight:600;
+  background:#fef3c7;color:#92400e;border-bottom:1px solid #fcd34d;
+}
+.warn-banner.red{background:#fee2e2;color:#991b1b;border-color:#fca5a5}
+.legend-bar{
+  display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:10px 28px;background:#fff;border-bottom:1px solid var(--line);
+  font-size:11.5px;color:#475569;
+}
+.legend-item{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.seg-dot{width:10px;height:10px;border-radius:3px;display:inline-block}
+.seg-dot.orig{background:#16a34a}.seg-dot.exp{background:#d97706}.seg-dot.mix{background:linear-gradient(90deg,#16a34a 50%,#d97706 50%)}
+.legend-note{margin-left:auto;color:#64748b}
+.wrap{max-width:1480px;margin:0 auto;padding:20px 28px 56px}
+.hero{
+  display:flex;gap:20px;align-items:stretch;justify-content:space-between;background:#fff;
+  border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px;box-shadow:var(--shadow);
+}
+.hero h2{margin:0;font-size:17px}
+.hero .lead{margin:6px 0 0;color:#475569;font-size:12.5px;max-width:760px}
+.hero-stats{display:grid;grid-template-columns:repeat(4,minmax(112px,1fr));gap:10px;min-width:480px}
+.stat{background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:10px 12px}
+.stat b{display:block;font-size:22px;line-height:1.1;color:#0f172a}
+.stat span{display:block;font-size:11px;color:#64748b;margin-top:4px}
+.stat.green b{color:var(--green)}.stat.orange b{color:var(--amber)}.stat.blue b{color:var(--blue)}
+.callout{
+  margin:14px 0;padding:11px 14px;border:1px solid #bfdbfe;background:#eff6ff;color:#1e3a8a;
+  border-radius:12px;font-size:12.5px;
+}
+.callout strong{font-weight:700}
+.control-panel{
+  background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;margin-top:14px;
+  box-shadow:var(--shadow);
+}
+.name-row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.name-row label{font-size:12px;font-weight:700;color:#334155;display:inline-flex;align-items:center;gap:8px}
+.name-row input{
+  border:1px solid #cbd5e1;border-radius:9px;padding:8px 10px;min-width:230px;font-weight:600;color:#0f172a;
+}
+.hint{font-size:11px;color:#64748b}
+.btn-add{margin-left:auto}
+.add-form{
+  display:grid;grid-template-columns:1fr 180px 130px;gap:10px;margin-top:12px;padding-top:12px;border-top:1px dashed #cbd5e1;
+}
+.add-form .full{grid-column:1/-1}
+.add-form label{display:block;font-size:11px;font-weight:700;color:#475569;margin-bottom:4px}
+.add-form input,.add-form select,.add-form textarea{
+  width:100%;border:1px solid #cbd5e1;border-radius:9px;padding:8px 10px;background:#fff;color:#0f172a;
+}
+.add-form textarea{min-height:76px;resize:vertical}
+.add-form .form-actions{grid-column:1/-1;display:flex;gap:8px;justify-content:flex-end}
+.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;margin:16px 0 4px}
+.chips{display:flex;flex-wrap:wrap;gap:7px}
+.chip{
+  border:1px solid #cbd5e1;background:#fff;border-radius:999px;padding:6px 11px;font-size:11.5px;color:#334155;
+  display:inline-flex;align-items:center;gap:6px;
+}
+.chip b{font-size:11px;color:#64748b;background:#f1f5f9;border-radius:999px;padding:1px 6px}
+.chip.on{background:#1e3a8a;border-color:#1e3a8a;color:#fff}
+.chip.on b{background:rgba(255,255,255,.18);color:#fff}
+.filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.filters input[type=search],.filters select{
+  border:1px solid #cbd5e1;border-radius:9px;padding:7px 9px;background:#fff;font-size:12px;color:#172033;
+}
+.filters input[type=search]{min-width:230px}
+.check{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:#475569;white-space:nowrap}
+.result-line{font-size:11.5px;color:#64748b;margin:4px 0 0}
+.module-section{margin-top:20px}
+.module-head{
+  display:flex;gap:14px;justify-content:space-between;align-items:flex-start;background:#fff;border:1px solid var(--line);
+  border-radius:14px;padding:13px 16px;box-shadow:0 4px 18px rgba(15,23,42,.04);
+}
+.module-head h2{margin:0;font-size:15px;display:flex;align-items:center;gap:9px}
+.module-head .mod-code{
+  display:inline-flex;align-items:center;justify-content:center;min-width:38px;height:25px;border-radius:8px;
+  background:#dbeafe;color:#1e40af;font-size:11px;font-weight:800;letter-spacing:.04em;
+}
+.module-head p{margin:5px 0 0;color:#64748b;font-size:11.5px;max-width:980px}
+.module-meta{display:flex;flex-direction:column;align-items:flex-end;gap:4px;font-size:11px;color:#64748b;white-space:nowrap}
+.module-meta .role{color:#1e40af;font-weight:600}
+.task-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:12px}
+.task-card{
+  background:#fff;border:1px solid var(--line);border-radius:15px;padding:14px;display:flex;flex-direction:column;
+  box-shadow:0 5px 18px rgba(15,23,42,.045);border-top:4px solid #94a3b8;
+}
+.task-card.p0{border-top-color:#dc2626}
+.task-card.p1{border-top-color:#d97706}
+.task-card.p2{border-top-color:#2563eb}
+.task-card.p-tbd{border-top-color:#64748b}
+.task-card.deleted-card{background:#f8fafc;border-style:dashed;opacity:.8}
+.card-head{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px}
+.rid{font-family:Consolas,monospace;font-size:11px;font-weight:700;color:#475569;background:#f1f5f9;border-radius:6px;padding:2px 6px}
+.badge{font-size:10.5px;font-weight:700;border-radius:999px;padding:2px 7px;white-space:nowrap}
+.badge.pri-p0{background:#fee2e2;color:#991b1b}
+.badge.pri-p1{background:#fef3c7;color:#92400e}
+.badge.pri-p2{background:#dbeafe;color:#1e40af}
+.badge.pri-tbd{background:#e2e8f0;color:#475569}
+.badge.src-original{background:#dcfce7;color:#166534}
+.badge.src-expansion{background:#ffedd5;color:#9a3412}
+.badge.src-mixed{background:#ede9fe;color:#5b21b6}
+.badge.added{background:#e0e7ff;color:#3730a3}
+.badge.deleted{background:#f1f5f9;color:#64748b}
+.pri-note{font-size:10.5px;color:#64748b;line-height:1.3}
+.card-title{margin:0 0 8px;font-size:14.5px;line-height:1.4;color:#0f172a}
+.card-lock{font-size:11px;color:#64748b;margin:-4px 0 8px}
+.seg{border-radius:10px;padding:9px 10px;margin-bottom:8px;border:1px solid}
+.seg-original{background:#f0fdf4;border-color:#bbf7d0;border-left:4px solid #16a34a}
+.seg-expansion{background:#fffbeb;border-color:#fde68a;border-left:4px solid #d97706}
+.seg-label{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:10.5px;font-weight:800;color:#475569;margin-bottom:4px}
+.seg-original .seg-label{color:#166534}
+.seg-expansion .seg-label{color:#92400e}
+.seg-label .lock{font-size:11px}
+.seg-text{font-size:12.5px;color:#1f2937;white-space:pre-wrap;word-break:break-word}
+.seg-text code{background:#fff;border:1px solid #e2e8f0;border-radius:4px;padding:0 3px;font-family:Consolas,monospace;font-size:11.5px}
+.seg-actions{display:inline-flex;gap:4px;margin-left:auto}
+.seg textarea{width:100%;border:1px solid #f59e0b;border-radius:8px;padding:7px 8px;min-height:80px;resize:vertical;background:#fff}
+.seg-edit-actions{display:flex;gap:6px;justify-content:flex-end;margin-top:6px}
+.seg-add-wrap{margin-top:2px}
+.newseg-edit{border:1px dashed #f59e0b;background:#fff7ed;border-radius:10px;padding:9px;margin-top:4px}
+.newseg-edit textarea{width:100%;min-height:70px;border:1px solid #f59e0b;border-radius:8px;padding:7px 8px;resize:vertical;background:#fff}
+.card-foot{margin-top:auto;padding-top:10px;border-top:1px dashed #e2e8f0;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.card-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.claim-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%;margin-top:2px}
+.claim-owner{font-size:11.5px;color:#334155}
+.claim-owner strong{color:#0f172a}
+.status-badge{font-size:10.5px;font-weight:700;border-radius:999px;padding:2px 7px;white-space:nowrap}
+.st-unclaimed{background:#f1f5f9;color:#64748b}
+.st-claimed{background:#dbeafe;color:#1e40af}
+.st-inprogress{background:#fef3c7;color:#92400e}
+.st-done{background:#dcfce7;color:#166534}
+.claim-status-select{border:1px solid #cbd5e1;border-radius:8px;padding:5px 7px;font-size:11px;background:#fff}
+.seg-count{font-size:10.5px;color:#94a3b8;margin-left:auto}
+.edit-form{border:1px dashed #cbd5e1;border-radius:10px;padding:9px;margin-bottom:8px;background:#f8fafc}
+.edit-form label{display:block;font-size:10.5px;font-weight:700;color:#475569;margin:4px 0 3px}
+.edit-form input,.edit-form select{width:100%;border:1px solid #cbd5e1;border-radius:8px;padding:6px 8px;background:#fff}
+.edit-form .row{display:grid;grid-template-columns:1fr 120px;gap:8px}
+.edit-form .form-actions{display:flex;justify-content:flex-end;gap:6px;margin-top:8px}
+.empty{padding:34px 20px;text-align:center;background:#fff;border:1px dashed #cbd5e1;border-radius:14px;color:#64748b;margin-top:18px}
+.foot-note{margin-top:26px;padding-top:14px;border-top:1px solid #e2e8f0;color:#64748b;font-size:11.5px}
+.toast{
+  position:fixed;right:22px;bottom:22px;z-index:50;background:#0f172a;color:#fff;padding:10px 14px;border-radius:10px;
+  font-size:12px;box-shadow:0 10px 24px rgba(15,23,42,.28);opacity:0;transform:translateY(8px);pointer-events:none;transition:.2s;max-width:min(420px,calc(100vw - 40px));
+}
+.toast.on{opacity:1;transform:translateY(0)}
+body.snapshot .top-actions, body.snapshot .add-only, body.snapshot .name-row, body.snapshot .no-snapshot{display:none!important}
+body.snapshot .control-panel{padding:10px 16px}
+body.snapshot .top{background:linear-gradient(135deg,#111827,#334155)}
+@media (max-width:1150px){
+  .task-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .hero{flex-direction:column}
+  .hero-stats{min-width:0;width:100%}
+}
+@media (max-width:760px){
+  .top{padding:14px 16px;flex-direction:column;align-items:flex-start}
+  .wrap{padding:16px}
+  .legend-bar{padding:10px 16px}
+  .warn-banner{padding:10px 16px}
+  .task-grid{grid-template-columns:1fr}
+  .hero-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .add-form{grid-template-columns:1fr}
+  .module-head{flex-direction:column}
+  .module-meta{align-items:flex-start}
+  .module-meta{white-space:normal}
+  .legend-note{margin-left:0}
+}
+@media print{
+  .top,.legend-bar,.control-panel,.toolbar,.warn-banner,.toast,.card-actions,.claim-row,.seg-actions,.seg-add-wrap{display:none!important}
+  body{background:#fff}
+  .wrap{max-width:none;padding:0}
+  .task-grid{grid-template-columns:repeat(2,1fr)}
+  .task-card{break-inside:avoid;box-shadow:none}
+}
+</style>
+</head>
+<body>
+<div id="snapshotBanner" class="warn-banner">最终快照（只读） · 导出于 2026/12/16 17:20:32 · 认领与扩充修改请回到可编辑版 task-cards.html</div>
+<div id="storageWarn" class="warn-banner red" hidden="">当前浏览器不允许本地保存：认领和扩充修改只保存在本页内存里，刷新会丢失。请用“导出 JSON”备份，或换一个浏览器打开。</div>
+
+<header class="top">
+  <div class="brand">
+    <div class="logo">卡</div>
+    <div>
+      <h1>功能任务卡 · 认领板</h1>
+      <p id="subTitle">65 条功能 · 含原需求 37（原+扩充 27）· 纯扩充 28 · 可认领 / 可增删改扩充</p>
+    </div>
+  </div>
+  <div class="top-actions">
+    <span id="saveState" class="save-state">只读快照</span>
+    <button class="btn" id="btnExportJson" type="button">导出 JSON</button>
+    <button class="btn primary" id="btnExportSnapshot" type="button">导出最终 HTML</button>
+    <label class="btn" for="fileImport">导入 JSON</label>
+    <input id="fileImport" type="file" accept="application/json,.json" hidden="">
+    <button class="btn danger" id="btnReset" type="button">重置</button>
+  </div>
+</header>
+
+<div class="legend-bar">
+  <span class="legend-item"><span class="seg-dot orig"></span>原需求：锁定，不可改、不可删</span>
+  <span class="legend-item"><span class="seg-dot exp"></span>扩充需求：可增 / 删 / 改</span>
+  <span class="legend-item"><span class="seg-dot mix"></span>原+扩充：同一张卡分段显示</span>
+  <span class="legend-note">认领结果保存在本机浏览器；点“导出最终 HTML”生成只读快照发给全员。</span>
+</div>
+
+<main class="wrap">
+  <section class="hero">
+    <div>
+      <h2>把 64 条功能拆成任务卡，谁认领谁负责。</h2>
+      <p class="lead">每张卡保留原需求与扩充需求的分段标注。原需求锁定；扩充需求可编辑、删除或新增。认领后把状态从“已认领”推进到“进行中 / 已完成”。</p>
+    </div>
+    <div class="hero-stats" id="heroStats"></div>
+  </section>
+
+  <div class="callout">
+    <strong>给组长：</strong>先在顶部填“我的名字”，再认领任务卡。认领与修改会自动保存到本机；要发给全组时，点“导出最终 HTML”，得到的文件是只读快照，可以直接丢群里或打印。
+  </div>
+
+  <section class="control-panel">
+    <div class="name-row">
+      <label>我的名字 <input id="myName" type="text" maxlength="30" placeholder="填名字后再认领" autocomplete="off"></label>
+      <span class="hint">认领、改认领人、添加扩充时使用；只存在本机</span>
+      <button class="btn primary btn-add add-only" id="btnAddExpansion" type="button">＋ 新增扩充需求</button>
+    </div>
+    <div class="add-form" id="addForm" hidden="">
+      <div>
+        <label for="addTitle">扩充需求标题</label>
+        <input id="addTitle" type="text" maxlength="120" placeholder="例如：学生端支持请假撤销">
+      </div>
+      <div>
+        <label for="addModule">所属模块</label>
+        <select id="addModule"><option value="M0">M0 基础平台与数据底座</option><option value="M1">M1 客户研判</option><option value="M2">M2 客服 Agent</option><option value="M3">M3 企业智能助手</option><option value="M4">M4 学生智能助手</option><option value="M5">M5 智能报告</option></select>
+      </div>
+      <div>
+        <label for="addPriority">优先级</label>
+        <select id="addPriority">
+          <option value="P0">P0</option>
+          <option value="P1" selected="">P1</option>
+          <option value="P2">P2</option>
+          <option value="待定">待定</option>
+        </select>
+      </div>
+      <div class="full">
+        <label for="addDesc">扩充需求说明</label>
+        <textarea id="addDesc" placeholder="写清楚要增加的内容；原需求不在这里改。"></textarea>
+      </div>
+      <div class="form-actions">
+        <button class="btn" type="button" id="btnAddCancel">取消</button>
+        <button class="btn primary" type="button" id="btnAddSave">添加为扩充需求</button>
+      </div>
+    </div>
+  </section>
+
+  <div class="toolbar">
+    <div class="chips" id="modChips"><button type="button" class="chip on" data-module="all">全部 <b>65</b></button><button type="button" class="chip " data-module="M0">M0 基础平台与数据底座 <b>11</b></button><button type="button" class="chip " data-module="M1">M1 客户研判 <b>10</b></button><button type="button" class="chip " data-module="M2">M2 客服 Agent <b>14</b></button><button type="button" class="chip " data-module="M3">M3 企业智能助手 <b>12</b></button><button type="button" class="chip " data-module="M4">M4 学生智能助手 <b>10</b></button><button type="button" class="chip " data-module="M5">M5 智能报告 <b>8</b></button></div>
+  </div>
+  <div class="toolbar">
+    <div class="filters">
+      <input type="search" id="search" placeholder="搜索编号、标题、需求内容…" autocomplete="off">
+      <select id="sourceFilter" aria-label="需求来源筛选">
+        <option value="all">全部来源</option>
+        <option value="pure-original">纯原需求</option>
+        <option value="mixed">原+扩充</option>
+        <option value="expansion">纯扩充</option>
+      </select>
+      <select id="priorityFilter" aria-label="优先级筛选">
+        <option value="all">全部优先级</option>
+        <option value="P0">P0</option>
+        <option value="P1">P1</option>
+        <option value="P2">P2</option>
+        <option value="待定">待定</option>
+      </select>
+      <select id="statusFilter" aria-label="认领状态筛选">
+        <option value="all">全部状态</option>
+        <option value="unclaimed">未认领</option>
+        <option value="claimed">已认领</option>
+        <option value="inprogress">进行中</option>
+        <option value="done">已完成</option>
+      </select>
+      <label class="check"><input type="checkbox" id="onlyMine">只看我认领</label>
+      <label class="check"><input type="checkbox" id="showDeleted">显示已删除</label>
+    </div>
+    <div class="result-line" id="stats"></div>
+  </div>
+
+  <div id="taskList"></div>
+
+  <div class="foot-note">
+    数据来源：<code>requirements-breakdown.md</code>（64 条功能）与 <code>D:\教育服务\客户需求表.xlsx</code>；分段标注用 <code>scripts/requirement_segments.json</code> 维护。工程 WBS 仍以 <code>development-plan.md</code> 为准。
+  </div>
+</main>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script id="bootstrap" type="application/json">{"snapshot":true,"state":{"myName":"吕庆","claims":{"M1-01":{"owner":"杨泽楠","status":"已认领","claimedAt":"2026-12-16T03:46:14.945Z","updatedAt":"2026-12-16T03:46:14.945Z"},"M1-02":{"owner":"杨泽楠","status":"已认领","claimedAt":"2026-12-16T03:46:19.808Z","updatedAt":"2026-12-16T03:46:19.808Z"},"M1-03":{"owner":"杨泽楠","status":"已认领","claimedAt":"2026-12-16T03:46:24.680Z","updatedAt":"2026-12-16T03:46:24.680Z"},"M1-04":{"owner":"杨泽楠","status":"已认领","claimedAt":"2026-12-16T03:46:28.712Z","updatedAt":"2026-12-16T03:46:28.712Z"},"M1-05":{"owner":"杨泽楠","status":"已认领","claimedAt":"2026-12-16T03:47:26.547Z","updatedAt":"2026-12-16T03:47:26.547Z"},"M1-06":{"owner":"杨泽楠","status":"已认领","claimedAt":"2026-12-16T03:47:44.748Z","updatedAt":"2026-12-16T03:47:44.748Z"},"M1-07":{"owner":"杨泽楠","status":"已认领","claimedAt":"2026-12-16T03:47:57.084Z","updatedAt":"2026-12-16T03:47:57.084Z"},"M1-08":{"owner":"杨泽楠","status":"已认领","claimedAt":"2026-12-16T03:49:20.503Z","updatedAt":"2026-12-16T03:49:20.503Z"},"M1-09":{"owner":"杨泽楠","status":"已认领","claimedAt":"2026-12-16T03:51:00.083Z","updatedAt":"2026-12-16T03:51:00.083Z"},"M1-10":{"owner":"杨泽楠","status":"已认领","claimedAt":"2026-12-16T03:52:27.150Z","updatedAt":"2026-12-16T03:52:27.150Z"},"M2-01":{"owner":"吕庆","status":"已认领","claimedAt":"2026-12-16T04:17:53.390Z","updatedAt":"2026-12-16T04:17:53.390Z"},"M2-02":{"owner":"文浩","status":"已认领","claimedAt":"2026-12-16T04:38:09.829Z","updatedAt":"2026-12-16T04:38:09.829Z"},"M2-04":{"owner":"吕庆","status":"已认领","claimedAt":"2026-12-16T04:22:06.136Z","updatedAt":"2026-12-16T04:22:06.136Z"},"M2-05":{"owner":"吕庆","status":"已认领","claimedAt":"2026-12-16T04:29:16.761Z","updatedAt":"2026-12-16T04:29:16.761Z"},"M2-06":{"owner":"吕庆","status":"已认领","claimedAt":"2026-12-16T04:30:27.085Z","updatedAt":"2026-12-16T04:30:27.085Z"},"M2-07":{"owner":"文浩","status":"已认领","claimedAt":"2026-12-16T04:37:51.468Z","updatedAt":"2026-12-16T04:37:51.468Z"},"M2-08":{"owner":"文浩","status":"已认领","claimedAt":"2026-12-16T04:37:52.084Z","updatedAt":"2026-12-16T04:37:52.084Z"},"M2-09":{"owner":"吕庆","status":"已认领","claimedAt":"2026-12-16T04:39:48.705Z","updatedAt":"2026-12-16T04:39:48.705Z"},"M2-10":{"owner":"吕庆","status":"已认领","claimedAt":"2026-12-16T04:40:57.436Z","updatedAt":"2026-12-16T04:40:57.436Z"},"M2-11":{"owner":"吕庆","status":"已认领","claimedAt":"2026-12-16T04:42:24.704Z","updatedAt":"2026-12-16T04:42:24.704Z"},"M2-13":{"owner":"文浩吕庆","status":"已认领","claimedAt":"2026-12-16T04:43:52.338Z","updatedAt":"2026-12-16T04:43:52.338Z"},"M2-14":{"owner":"吕庆","status":"已认领","claimedAt":"2026-12-16T04:44:30.540Z","updatedAt":"2026-12-16T04:44:30.540Z"},"M2-03":{"owner":"按需分配，随场景分配自动归属","status":"已认领","claimedAt":"2026-12-16T04:46:13.072Z","updatedAt":"2026-12-16T04:46:13.072Z"},"M2-12":{"owner":"文浩","status":"已认领","claimedAt":"2026-12-16T04:46:41.160Z","updatedAt":"2026-12-16T04:46:41.160Z"},"M3-01":{"owner":"泽楠","status":"已认领","claimedAt":"2026-12-16T07:25:21.517Z","updatedAt":"2026-12-16T07:25:21.517Z"},"M3-02":{"owner":"泽楠","status":"已认领","claimedAt":"2026-12-16T07:25:22.318Z","updatedAt":"2026-12-16T07:25:22.318Z"},"M3-03":{"owner":"泽楠","status":"已认领","claimedAt":"2026-12-16T07:25:23.165Z","updatedAt":"2026-12-16T07:25:23.165Z"},"M3-04":{"owner":"俊杰","status":"已认领","claimedAt":"2026-12-16T07:38:10.018Z","updatedAt":"2026-12-16T07:38:10.018Z"},"M3-05":{"owner":"俊杰","status":"已认领","claimedAt":"2026-12-16T07:38:10.723Z","updatedAt":"2026-12-16T07:38:10.723Z"},"M3-06":{"owner":"俊杰","status":"已认领","claimedAt":"2026-12-16T07:38:11.466Z","updatedAt":"2026-12-16T07:38:11.466Z"},"M3-07":{"owner":"俊杰","status":"已认领","claimedAt":"2026-12-16T07:38:12.962Z","updatedAt":"2026-12-16T07:38:12.962Z"},"M3-08":{"owner":"俊钦","status":"已认领","claimedAt":"2026-12-16T07:50:32.478Z","updatedAt":"2026-12-16T07:50:32.478Z"},"M3-09":{"owner":"按需分配，随场景分配自动归属","status":"已认领","claimedAt":"2026-12-16T07:52:19.467Z","updatedAt":"2026-12-16T07:52:19.467Z"},"M3-10":{"owner":"文浩","status":"已认领","claimedAt":"2026-12-16T07:57:01.549Z","updatedAt":"2026-12-16T07:57:01.549Z"},"M3-11":{"owner":"按需分配，随场景分配自动归属","status":"已认领","claimedAt":"2026-12-16T08:01:35.919Z","updatedAt":"2026-12-16T08:01:35.919Z"},"EX-01":{"owner":"泽楠","status":"已认领","claimedAt":"2026-12-16T08:02:48.066Z","updatedAt":"2026-12-16T08:02:48.066Z"},"M3-12":{"owner":"泽楠","status":"已认领","claimedAt":"2026-12-16T08:03:36.972Z","updatedAt":"2026-12-16T08:03:36.972Z"},"M4-01":{"owner":"俊钦","status":"已认领","claimedAt":"2026-12-16T08:23:46.642Z","updatedAt":"2026-12-16T08:23:46.642Z"},"M4-02":{"owner":"齐镁","status":"已认领","claimedAt":"2026-12-16T08:23:54.371Z","updatedAt":"2026-12-16T08:23:54.371Z"},"M4-03":{"owner":"俊钦","status":"已认领","claimedAt":"2026-12-16T08:24:05.763Z","updatedAt":"2026-12-16T08:24:05.763Z"},"M4-04":{"owner":"齐镁","status":"已认领","claimedAt":"2026-12-16T08:24:10.987Z","updatedAt":"2026-12-16T08:24:10.987Z"},"M4-05":{"owner":"齐镁","status":"已认领","claimedAt":"2026-12-16T08:24:12.443Z","updatedAt":"2026-12-16T08:24:12.443Z"},"M4-06":{"owner":"齐镁","status":"已认领","claimedAt":"2026-12-16T08:24:13.611Z","updatedAt":"2026-12-16T08:24:13.611Z"},"M4-07":{"owner":"齐镁","status":"已认领","claimedAt":"2026-12-16T08:24:16.067Z","updatedAt":"2026-12-16T08:24:16.067Z"},"M4-08":{"owner":"齐镁","status":"已认领","claimedAt":"2026-12-16T08:24:25.819Z","updatedAt":"2026-12-16T08:24:25.819Z"},"M4-09":{"owner":"齐镁","status":"已认领","claimedAt":"2026-12-16T08:24:47.444Z","updatedAt":"2026-12-16T08:24:47.444Z"},"M4-10":{"owner":"齐镁","status":"已认领","claimedAt":"2026-12-16T08:24:53.980Z","updatedAt":"2026-12-16T08:24:53.980Z"},"M5-01":{"owner":"俊杰","status":"已认领","claimedAt":"2026-12-16T08:26:34.880Z","updatedAt":"2026-12-16T08:26:34.880Z"},"M5-02":{"owner":"俊杰","status":"已认领","claimedAt":"2026-12-16T08:26:35.456Z","updatedAt":"2026-12-16T08:26:35.456Z"},"M5-03":{"owner":"俊杰","status":"已认领","claimedAt":"2026-12-16T08:26:36.040Z","updatedAt":"2026-12-16T08:26:36.040Z"},"M5-06":{"owner":"俊杰","status":"已认领","claimedAt":"2026-12-16T08:26:37.176Z","updatedAt":"2026-12-16T08:26:37.176Z"},"M5-05":{"owner":"俊杰","status":"已认领","claimedAt":"2026-12-16T08:26:38.616Z","updatedAt":"2026-12-16T08:26:38.616Z"},"M5-04":{"owner":"俊杰","status":"已认领","claimedAt":"2026-12-16T08:26:39.425Z","updatedAt":"2026-12-16T08:26:39.425Z"},"M5-07":{"owner":"俊杰","status":"已认领","claimedAt":"2026-12-16T08:26:40.848Z","updatedAt":"2026-12-16T08:26:40.848Z"},"M5-08":{"owner":"俊杰","status":"已认领","claimedAt":"2026-12-16T08:26:41.584Z","updatedAt":"2026-12-16T08:26:41.584Z"},"M0-08":{"owner":"文浩","status":"已认领","claimedAt":"2026-12-16T08:43:11.286Z","updatedAt":"2026-12-16T08:43:11.286Z"},"M0-04":{"owner":"俊杰","status":"已认领","claimedAt":"2026-12-16T08:46:40.862Z","updatedAt":"2026-12-16T08:46:40.862Z"},"EX-02":{"owner":"按需分配，随场景分配自动归属","status":"已认领","claimedAt":"2026-12-16T09:12:18.059Z","updatedAt":"2026-12-16T09:12:18.059Z"},"M0-05":{"owner":"俊钦","status":"已认领","claimedAt":"2026-12-16T08:47:32.960Z","updatedAt":"2026-12-16T08:47:32.960Z"},"M0-06":{"owner":"吕庆","status":"已认领","claimedAt":"2026-12-16T09:19:07.720Z","updatedAt":"2026-12-16T09:19:07.720Z"},"M0-10":{"owner":"吕庆","status":"已认领","claimedAt":"2026-12-16T09:19:09.145Z","updatedAt":"2026-12-16T09:19:09.145Z"}},"expansions":{"M1-03":[{"id":"seg-u5vo2o0o22","text":"可以根据客户转化率自行调整用户画像的维度权重"}],"M2-02":[{"id":"seg-tjizhlf9ex","text":"两个途径修改：更新由llm和人工，字段线上或者线上"}],"M2-03":[],"M2-07":[{"id":"seg-lt7akxuck4","text":"按需分配，随场景分配自动归属"}],"M2-08":[{"id":"seg-6oi1ykzq6m","text":"有独立的表，采取在大RAG前做的一个字段的命中"}],"M3-05":[{"id":"M3-05-e1","text":"按日/周、人员/部门查看日报；AI 提取核心进展、关键产出、风险；支持搜索与导出；管理层权限范围内查看；未提交名单提示（建议）。"},{"id":"seg-a7kry2hben","text":"个人也要能够查阅和汇总自己的日报"}],"M3-10":[{"id":"M3-10-e1","text":"待审批请假、待跟进投诉、临期事项等；推送频率与免打扰可配置；推送与处理记录可查。"},{"id":"seg-18eg9e30sd","text":"可以通用的，做一个基类，提供不同标题和内容，分对象进行推送"}],"M3-11":[{"id":"M3-11-e1","text":"权限校验 → 生成操作预览 → 人工确认 → 回执；幂等、冲突校验、失败重试与审计。"},{"id":"seg-ivkhgvb8kz","text":"NL2API"}],"M3-12":[{"id":"M3-12-e1","text":"统一确认、幂等键、状态机校验、操作日志、越权拦截、回滚/补偿策略；高风险操作（审批、状态变更、成绩修改）必须人工确认。"},{"id":"seg-ppzbise9g9","text":"二次确认加审计LLM"}],"M0-04":[{"id":"M0-04-e1","text":"记录谁在何时对哪条数据做了什么；保存 AI 输入、输出、引用来源、模型版本、人工确认/改判；支持按会话/客户/操作人追溯。"},{"id":"seg-vay855nwwi","text":"在写入数据库前做一步写入日志的操作"}]},"cardEdits":{},"deleted":{"M0-09":true},"added":[{"id":"EX-01","module":"M0","title":"审计审核LLM","priority":"P1","segments":[{"id":"seg-q1wkwpk632","text":"用于其他LLM接入做审计审核，带着关键字上下文走审核流程，做最终确认\n该LLM本身应使用和他完全不同的模型，应严格用提示词（SKILL）遵守其身份和定位"}],"createdAt":"2026-12-16T02:30:55.694Z","updatedAt":"2026-12-16T02:30:55.694Z","author":""},{"id":"EX-02","module":"M0","title":"读取数据库时的校验","priority":"P1","segments":[{"id":"seg-umaiftrhxc","text":"在读取数据后需要做一步数据刷洗，进行数据及字段的合法性校验"}],"createdAt":"2026-12-16T08:40:32.640Z","updatedAt":"2026-12-16T09:09:45.220Z","author":"俊钦"}],"nextAdded":3}}</script>
+<script>
+(function(){
+  'use strict';
+  const DATA = {"meta":{"title":"教育 AI 智能体平台 · 功能任务卡","generatedAt":"2026-12-16 09:55","total":64,"modules":6,"sourceCounts":{"扩充":27,"原+扩充":23,"原":14},"priorityCounts":{"P0":34,"P1":27,"待定":1,"P2":2},"segmentCounts":{"expansion":50,"original":37},"withOriginal":37,"onlyExpansion":27,"mixed":23},"modules":[{"id":"M0","title":"基础平台与数据底座","intro":"原表只在各模块提到\"建表\"，未列公共能力；以下为支撑四个 Agent 落地所必需的扩充。","requirements":[{"id":"M0-01","title":"统一知识库平台","desc":"支持上传 PDF/Word/Excel/Markdown/TXT/网页；自动解析、结构化切片、向量化；支持元数据（所属产品、国家/地区、生效日期、版本、来源）；增量更新、失效下架、重建索引；提供检索测试与命中预览。客服问答、新人指引、生活支持、学生助手共用。","priority":"P0","source":"扩充","priorityNote":"","segments":[{"id":"M0-01-e1","type":"expansion","text":"支持上传 PDF/Word/Excel/Markdown/TXT/网页；自动解析、结构化切片、向量化；支持元数据（所属产品、国家/地区、生效日期、版本、来源）；增量更新、失效下架、重建索引；提供检索测试与命中预览。客服问答、新人指引、生活支持、学生助手共用。"}]},{"id":"M0-02","title":"统一主数据与数据模型","desc":"统一客户/线索/学生/员工/课程/活动/工单/请假等主数据与 ID；避免各模块重复建表、口径冲突（原表投诉表在 M3、M4 各建一次）。","priority":"P0","source":"扩充","priorityNote":"","segments":[{"id":"M0-02-e1","type":"expansion","text":"统一客户/线索/学生/员工/课程/活动/工单/请假等主数据与 ID；避免各模块重复建表、口径冲突（原表投诉表在 M3、M4 各建一次）。"}]},{"id":"M0-03","title":"账号、角色与数据范围","desc":"员工/学生/管理员分角色；RBAC + 数据范围（本人/名下/部门/全量）；学生只能访问本人数据；心理数据单独授权。","priority":"P0","source":"扩充","priorityNote":"","segments":[{"id":"M0-03-e1","type":"expansion","text":"员工/学生/管理员分角色；RBAC + 数据范围（本人/名下/部门/全量）；学生只能访问本人数据；心理数据单独授权。"}]},{"id":"M0-04","title":"操作审计与 AI 日志","desc":"记录谁在何时对哪条数据做了什么；保存 AI 输入、输出、引用来源、模型版本、人工确认/改判；支持按会话/客户/操作人追溯。","priority":"P0","source":"扩充","priorityNote":"","segments":[{"id":"M0-04-e1","type":"expansion","text":"记录谁在何时对哪条数据做了什么；保存 AI 输入、输出、引用来源、模型版本、人工确认/改判；支持按会话/客户/操作人追溯。"}]},{"id":"M0-05","title":"系统集成适配层","desc":"对接 CRM、教务、OA/审批、企业微信/钉钉、短信/邮件等；统一字段映射、鉴权、失败重试、幂等、对账；接口状态可监控。","priority":"P0","source":"扩充","priorityNote":"","segments":[{"id":"M0-05-e1","type":"expansion","text":"对接 CRM、教务、OA/审批、企业微信/钉钉、短信/邮件等；统一字段映射、鉴权、失败重试、幂等、对账；接口状态可监控。"}]},{"id":"M0-06","title":"模型接入与配置","desc":"大模型、Embedding、ASR/TTS 可配置更换；按场景配置模型与参数；密钥脱敏；调用限流与成本统计。","priority":"P1","source":"扩充","priorityNote":"","segments":[{"id":"M0-06-e1","type":"expansion","text":"大模型、Embedding、ASR/TTS 可配置更换；按场景配置模型与参数；密钥脱敏；调用限流与成本统计。"}]},{"id":"M0-07","title":"运营后台","desc":"可视化维护知识文档、FAQ、课程/项目、活动、研判规则、提示词、渠道、通知模板；支持版本管理与回滚；更新知识无需发版。","priority":"P1","source":"扩充","priorityNote":"","segments":[{"id":"M0-07-e1","type":"expansion","text":"可视化维护知识文档、FAQ、课程/项目、活动、研判规则、提示词、渠道、通知模板；支持版本管理与回滚；更新知识无需发版。"}]},{"id":"M0-08","title":"通知中心","desc":"站内/企业微信/短信/邮件统一发送；模板变量、发送记录、失败重试、免打扰与频率限制。","priority":"P1","source":"扩充","priorityNote":"","segments":[{"id":"M0-08-e1","type":"expansion","text":"站内/企业微信/短信/邮件统一发送；模板变量、发送记录、失败重试、免打扰与频率限制。"}]},{"id":"M0-09","title":"评测与反馈闭环","desc":"维护评测集与标准答案；采集人工点赞/点踩/改判；badcase 回流；上线前回归测试，避免改一处坏一片。","priority":"P1","source":"扩充","priorityNote":"","segments":[{"id":"M0-09-e1","type":"expansion","text":"维护评测集与标准答案；采集人工点赞/点踩/改判；badcase 回流；上线前回归测试，避免改一处坏一片。"}]},{"id":"M0-10","title":"监控告警与降级","desc":"监控接口成功率/时延、模型超时/限流、任务失败；异常告警；模型不可用时降级到 FAQ/关键词/人工。","priority":"P1","source":"扩充","priorityNote":"","segments":[{"id":"M0-10-e1","type":"expansion","text":"监控接口成功率/时延、模型超时/限流、任务失败；异常告警；模型不可用时降级到 FAQ/关键词/人工。"}]}],"rules":["知识源必须有明确责任人与更新频率；留学政策类文档标注生效日期，检索时优先最新有效版本。","所有 AI 写操作遵循\"最小权限 + 可追溯 + 关键操作人工确认\"。"],"acceptance":[],"role":"后端 A + 数据/知识库","counts":{"total":10,"original":0,"expansion":10,"mixed":0}},{"id":"M1","title":"客户研判","intro":"","requirements":[{"id":"M1-01","title":"多格式输入与预处理","desc":"支持文本、PDF 简历、Excel 表格；支持批量导入与单条粘贴；对 Excel 提供模板与字段校验；扫描件/图片可 OCR（建议支持，需确认）。","priority":"P0","source":"原+扩充","priorityNote":"","segments":[{"id":"M1-01-o1","type":"original","text":"支持文本、PDF 简历、Excel 表格"},{"id":"M1-01-e1","type":"expansion","text":"支持批量导入与单条粘贴；对 Excel 提供模板与字段校验；扫描件/图片可 OCR（建议支持，需确认）。"}]},{"id":"M1-02","title":"信息抽取与标准化","desc":"抽取：姓名/联系方式/学历/院校/专业/GPA/语言成绩/意向国家（地区）/意向专业与学位/预算/时间线/来源渠道等；统一字段口径（如雅思分数），缺失字段标记；每个结论保留原文依据片段与位置。","priority":"P0","source":"原+扩充","priorityNote":"","segments":[{"id":"M1-02-o1","type":"original","text":"对收集到的用户信息进行研判，判断是否符合目标客户画像"},{"id":"M1-02-e1","type":"expansion","text":"抽取姓名/联系方式/学历/院校/专业/GPA/语言成绩/意向国家（地区）/意向专业与学位/预算/时间线/来源渠道等字段；统一字段口径（如雅思分数）；缺失字段标记；每个结论保留原文依据片段与位置。"}]},{"id":"M1-03","title":"画像研判规则引擎","desc":"基于甲方《用户画像研判规则》判断客户是否符合两个产品要求；规则配置化、带版本号；输出\"符合/不符合/待补充/无法判断\"；规则缺失或冲突时不得强行判定，标记人工复核。","priority":"P0","source":"原","priorityNote":"","segments":[{"id":"M1-03-o1","type":"original","text":"基于甲方《用户画像研判规则》判断客户是否符合两个产品要求；规则配置化、带版本号；输出\"符合/不符合/待补充/无法判断\"；规则缺失或冲突时不得强行判定，标记人工复核。"}]},{"id":"M1-04","title":"产品匹配与细分专业推荐","desc":"依据规则和抽取字段，给出匹配产品、细分专业 Top-N 推荐、推荐理由、置信度；低置信度转人工；只推荐规则允许的范围，不编造项目。","priority":"P0","source":"原+扩充","priorityNote":"","segments":[{"id":"M1-04-o1","type":"original","text":"依据规则和抽取字段，给出匹配产品、细分专业推荐"},{"id":"M1-04-e1","type":"expansion","text":"Top-N 推荐、推荐理由、置信度；低置信度转人工；只推荐规则允许的范围，不编造项目。"}]},{"id":"M1-05","title":"人工复核与改判","desc":"顾问可确认、改判、驳回并填写原因；改判记录写入审计；误判样本进入评测集；支持抽样复核比例配置。","priority":"P0","source":"扩充","priorityNote":"","segments":[{"id":"M1-05-e1","type":"expansion","text":"顾问可确认、改判、驳回并填写原因；改判记录写入审计；误判样本进入评测集；支持抽样复核比例配置。"}]},{"id":"M1-06","title":"结果输出与系统回写","desc":"生成单客户研判报告（含命中规则、原文依据、推荐理由）；批量结果导出 Excel；合格客户回写 CRM/线索库并分配跟进人；导出字段口径固定。","priority":"P1","source":"扩充","priorityNote":"","segments":[{"id":"M1-06-e1","type":"expansion","text":"生成单客户研判报告（含命中规则、原文依据、推荐理由）；批量结果导出 Excel；合格客户回写 CRM/线索库并分配跟进人；导出字段口径固定。"}]},{"id":"M1-07","title":"客户查重与归并","desc":"按手机号/邮箱/姓名+院校等识别重复客户；提示疑似重复，由顾问确认合并或新建，保留来源记录。","priority":"P1","source":"扩充","priorityNote":"","segments":[{"id":"M1-07-e1","type":"expansion","text":"按手机号/邮箱/姓名+院校等识别重复客户；提示疑似重复，由顾问确认合并或新建，保留来源记录。"}]},{"id":"M1-08","title":"数据脱敏与合规","desc":"手机号/邮箱等在列表中脱敏展示；按角色控制查看权限；研判原始文件与日志的留存期限可配置；处理目的与授权依据留痕。","priority":"P0","source":"扩充","priorityNote":"","segments":[{"id":"M1-08-e1","type":"expansion","text":"手机号/邮箱等在列表中脱敏展示；按角色控制查看权限；研判原始文件与日志的留存期限可配置；处理目的与授权依据留痕。"}]},{"id":"M1-09","title":"效果统计与规则迭代","desc":"统计处理量、符合率、字段缺失率、人工改判率、各规则触发分布；按周输出 badcase，支持规则调整后回测。","priority":"P1","source":"扩充","priorityNote":"","segments":[{"id":"M1-09-e1","type":"expansion","text":"统计处理量、符合率、字段缺失率、人工改判率、各规则触发分布；按周输出 badcase，支持规则调整后回测。"}]},{"id":"M1-10","title":"批量任务与失败处理","desc":"大批量 Excel/PDF 异步处理，显示进度；单条失败不影响整批；可重试、下载失败清单。","priority":"P1","source":"扩充","priorityNote":"","segments":[{"id":"M1-10-e1","type":"expansion","text":"大批量 Excel/PDF 异步处理，显示进度；单条失败不影响整批；可重试、下载失败清单。"}]}],"rules":["研判结论必须能回答\"依据哪条规则、原文哪句话、哪些字段缺失\"。","只有规则明确命中才输出\"符合\"；字段不足一律\"待补充\"。","产品/专业推荐与规则判定分离：先判定是否合格，再在合格产品内做专业推荐。","人工确认前不自动向客户发送任何结论。"],"acceptance":["以甲方提供的脱敏标注样本评测，字段抽取准确率 ≥ 95%、结论与人工一致率 ≥ 90%（阈值待确认）。","断言测试：规则版本切换可生效；无原文依据时不得输出\"符合\"；人工改判可追溯；权限外的手机号不可见。"],"role":"后端 B + Dify/AI","counts":{"total":10,"original":4,"expansion":6,"mixed":3}},{"id":"M2","title":"客服 Agent","intro":"","requirements":[{"id":"M2-01","title":"核心文档知识库","desc":"接入《公司信息》《公司业务》《留学政策》三份核心文档；结构化切片与向量化；支持文档版本与生效日期；客服回答基于知识库。","priority":"P0","source":"原","priorityNote":"","segments":[{"id":"M2-01-o1","type":"original","text":"接入《公司信息》《公司业务》《留学政策》三份核心文档；结构化切片与向量化；支持文档版本与生效日期；客服回答基于知识库。"}]},{"id":"M2-02","title":"FAQ 库","desc":"梳理申请流程、服务费用、退费政策等高频问题；标准问答对 + 相似问法；标准答案版本管理；精确匹配优先。","priority":"P0","source":"原","priorityNote":"","segments":[{"id":"M2-02-o1","type":"original","text":"梳理申请流程、服务费用、退费政策等高频问题；标准问答对 + 相似问法；标准答案版本管理；精确匹配优先。"}]},{"id":"M2-03","title":"课程/项目与活动数据库","desc":"结构化课程项目表与讲座活动表：名称、对象、国家、时间、地点/线上、名额、报名方式、截止时间、状态等，支撑推荐与报名。","priority":"P0","source":"原","priorityNote":"","segments":[{"id":"M2-03-o1","type":"original","text":"结构化课程项目表与讲座活动表：名称、对象、国家、时间、地点/线上、名额、报名方式、截止时间、状态等，支撑推荐与报名。"}]},{"id":"M2-04","title":"多意图识别与路由","desc":"识别 7 大场景：公司信息咨询、公司业务查询、海外留学政策查询、课程与项目推荐、活动与讲座报名、常见问题自助解答、日常闲聊；支持多意图拆分、指代消解、追问澄清；识别投诉/转人工/敏感意图。","priority":"P0","source":"原+扩充","priorityNote":"","segments":[{"id":"M2-04-o1","type":"original","text":"识别 7 大场景：公司信息咨询、公司业务查询、海外留学政策查询、课程与项目推荐、活动与讲座报名、常见问题自助解答、日常闲聊"},{"id":"M2-04-e1","type":"expansion","text":"支持多意图拆分、指代消解、追问澄清；识别投诉/转人工/敏感意图。"}]},{"id":"M2-05","title":"公司/业务/政策问答","desc":"覆盖品牌背景、发展历程、成功案例、校区分布；留学申请、背景提升、语言培训；签证要求、院校门槛、最新政策；回答附引用来源与更新时间。","priority":"P0","source":"原","priorityNote":"","segments":[{"id":"M2-05-o1","type":"original","text":"覆盖品牌背景、发展历程、成功案例、校区分布；留学申请、背景提升、语言培训；签证要求、院校门槛、最新政策；回答附引用来源与更新时间。"}]},{"id":"M2-06","title":"课程与项目个性化推荐","desc":"根据学历背景、意向国家/专业、预算与时间线推荐；缺关键条件时先追问；推荐结果给出理由；引导进入留资或深度咨询；不夸大承诺。","priority":"P0","source":"原+扩充","priorityNote":"","segments":[{"id":"M2-06-o1","type":"original","text":"根据学历背景、意向国家推荐；引导进入深度咨询"},{"id":"M2-06-e1","type":"expansion","text":"结合意向专业、预算与时间线；缺关键条件时先追问；推荐结果给出理由；引导进入留资；不夸大承诺。"}]},{"id":"M2-07","title":"智能检索问答（RAG）","desc":"混合检索（向量 + 关键词）；严格基于知识库；无命中时明确说明并转人工/留资，不编造；政策类优先最新生效版本；回答简洁、可展开参考来源。","priority":"P0","source":"原","priorityNote":"","segments":[{"id":"M2-07-o1","type":"original","text":"混合检索（向量 + 关键词）；严格基于知识库；无命中时明确说明并转人工/留资，不编造；政策类优先最新生效版本；回答简洁、可展开参考来源。"}]},{"id":"M2-08","title":"FAQ 秒回","desc":"高频问题秒级回复；问法相似匹配；命中低置信度时澄清或转人工。","priority":"P0","source":"原","priorityNote":"","segments":[{"id":"M2-08-o1","type":"original","text":"高频问题秒级回复；问法相似匹配；命中低置信度时澄清或转人工。"}]},{"id":"M2-09","title":"活动与讲座报名闭环","desc":"查询近期线上/线下活动（时间、地点、形式、名额、截止）；对话内填写报名信息；校验字段与重复报名；写入活动报名表；发送确认与提醒；支持取消/候补（建议）。","priority":"P1","source":"原+扩充","priorityNote":"","segments":[{"id":"M2-09-o1","type":"original","text":"查询近期线上/线下活动；对话内填写报名信息；写入活动报名表"},{"id":"M2-09-e1","type":"expansion","text":"时间、地点、形式、名额、截止；校验字段与重复报名；发送确认与提醒；支持取消/候补（建议）。"}]},{"id":"M2-10","title":"年轻化闲聊人设","desc":"针对闲聊场景配置亲切、可爱、符合年轻人语境的提示词，适度使用网络用语与情感表达；红线：不索取隐私、不引导线下单独见面、不承诺录取/签证/退费、不讨论违法违规内容；识别情绪危机转人工。","priority":"P1","source":"原+扩充","priorityNote":"","segments":[{"id":"M2-10-o1","type":"original","text":"针对闲聊场景配置亲切、可爱、符合年轻人语境的提示词，适度使用网络用语与情感表达"},{"id":"M2-10-e1","type":"expansion","text":"红线：不索取隐私、不引导线下单独见面、不承诺录取/签证/退费、不讨论违法违规内容；识别情绪危机转人工。"}]},{"id":"M2-11","title":"转人工与线索沉淀","desc":"低置信、投诉、明确要求人工、高风险时转人工；提供人工在线时间与留言；自动生成会话摘要；留资写入线索库并带来源渠道；分配给对应顾问。","priority":"P0","source":"扩充","priorityNote":"","segments":[{"id":"M2-11-e1","type":"expansion","text":"低置信、投诉、明确要求人工、高风险时转人工；提供人工在线时间与留言；自动生成会话摘要；留资写入线索库并带来源渠道；分配给对应顾问。"}]},{"id":"M2-12","title":"会话管理与质检","desc":"会话历史查询、敏感词告警、人工标注、满意度评价、抽样质检；会话数据保存期限可配置。","priority":"P1","source":"扩充","priorityNote":"","segments":[{"id":"M2-12-e1","type":"expansion","text":"会话历史查询、敏感词告警、人工标注、满意度评价、抽样质检；会话数据保存期限可配置。"}]},{"id":"M2-13","title":"渠道接入","desc":"明确接入渠道及优先级；建议一期 Web/H5，二期微信服务号/企微/小程序，电话语音按需；各渠道共享知识与数据。","priority":"待定","source":"扩充","priorityNote":"","segments":[{"id":"M2-13-e1","type":"expansion","text":"明确接入渠道及优先级；建议一期 Web/H5，二期微信服务号/企微/小程序，电话语音按需；各渠道共享知识与数据。"}]},{"id":"M2-14","title":"服务降级与兜底","desc":"模型超时/不可用时转 FAQ/关键词/留言；7x24 自动接待，人工非在线时段明确告知并留资；避免死循环与重复追问。","priority":"P0","source":"扩充","priorityNote":"","segments":[{"id":"M2-14-e1","type":"expansion","text":"模型超时/不可用时转 FAQ/关键词/留言；7x24 自动接待，人工非在线时段明确告知并留资；避免死循环与重复追问。"}]}],"rules":["不编造政策与费用：无法从知识库确认时必须拒答并引导人工，不允许\"大概\"\"可能\"式承诺。","推荐必须基于客户提供的信息；信息不足时追问，不臆测学历/预算。","活动报名需校验必填项与重复报名；报名结果需可查询。","留资与转人工的会话需带摘要，不能让客户重复描述。"],"acceptance":["7 类意图在测试集上准确率 ≥ 90%；FAQ Top1 命中率 ≥ 85%；关键政策类回答引用正确率 ≥ 95%（阈值待确认）。","对抗测试：知识库外问题不编造；不承诺录取/签证；活动报名端到端成功且后台可见；低置信/投诉能正确转人工。","对话时延：首字 P95 ≤ 2 秒，常规完整回答 P95 ≤ 5 秒（流式）。"],"role":"Dify/AI + 后端 A","counts":{"total":14,"original":10,"expansion":4,"mixed":4}},{"id":"M3","title":"企业智能助手","intro":"","requirements":[{"id":"M3-01","title":"意向客户录入","desc":"员工用语音或文字录入新增意向客户；ASR/文本 → 字段抽取（姓名、联系方式、学历背景、意向国家/项目、来源、跟进人、备注等）→ 预览确认 → 写入客户/线索表；必填校验、重复提醒、录入回执。","priority":"P0","source":"原","priorityNote":"","segments":[{"id":"M3-01-o1","type":"original","text":"员工用语音或文字录入新增意向客户；ASR/文本 → 字段抽取（姓名、联系方式、学历背景、意向国家/项目、来源、跟进人、备注等）→ 预览确认 → 写入客户/线索表；必填校验、重复提醒、录入回执。"}]},{"id":"M3-02","title":"意向客户查询","desc":"支持按姓名/手机号/顾问/状态/意向国家/时间等查询；支持自然语言（如\"张三最近跟进记录\"）；返回详细档案、历史跟进与当前状态；按角色限制可见范围。","priority":"P0","source":"原","priorityNote":"","segments":[{"id":"M3-02-o1","type":"original","text":"支持按姓名/手机号/顾问/状态/意向国家/时间等查询；支持自然语言（如\"张三最近跟进记录\"）；返回详细档案、历史跟进与当前状态；按角色限制可见范围。"}]},{"id":"M3-03","title":"客户状态更新","desc":"一键更新流转状态（如\"已签约\"\"已流失\"等，状态集以甲方口径为准）；变更记录操作人、时间、原因；关键状态变更二次确认；流失原因必填（建议）；与报告统计联动。","priority":"P0","source":"原+扩充","priorityNote":"","segments":[{"id":"M3-03-o1","type":"original","text":"一键更新流转状态（如“已签约”“已流失”等）"},{"id":"M3-03-e1","type":"expansion","text":"状态集以甲方口径为准；变更记录操作人、时间、原因；关键状态变更二次确认；流失原因必填（建议）；与报告统计联动。"}]},{"id":"M3-04","title":"口述日报","desc":"语音口述或文字输入当日工作；ASR 转写；AI 结构化为今日完成/关键进展/问题与风险/明日计划/需协调事项；先生成草稿，员工确认后提交；支持修改与补交；关联客户/项目（建议）。","priority":"P0","source":"原+扩充","priorityNote":"","segments":[{"id":"M3-04-o1","type":"original","text":"语音口述当日工作；AI 自动识别核心内容并转化为结构化日报文本"},{"id":"M3-04-e1","type":"expansion","text":"文字输入；ASR 转写；结构化为今日完成/关键进展/问题与风险/明日计划/需协调事项；先生成草稿，员工确认后提交；支持修改与补交；关联客户/项目（建议）。"}]},{"id":"M3-05","title":"管理日报查阅与汇总","desc":"按日/周、人员/部门查看日报；AI 提取核心进展、关键产出、风险；支持搜索与导出；管理层权限范围内查看；未提交名单提示（建议）。","priority":"P1","source":"原+扩充","priorityNote":"","segments":[{"id":"M3-05-o1","type":"original","text":"管理层快速查询与汇总团队成员日报信息"},{"id":"M3-05-e1","type":"expansion","text":"按日/周、人员/部门查看日报；AI 提取核心进展、关键产出、风险；支持搜索与导出；管理层权限范围内查看；未提交名单提示（建议）。"}]},{"id":"M3-06","title":"组织架构查询","desc":"查询部门职能、岗位、同事工作联系方式；数据来自 HR 或后台维护；仅展示工作信息；更新机制明确。","priority":"P1","source":"原+扩充","priorityNote":"","segments":[{"id":"M3-06-o1","type":"original","text":"查询部门职能、岗位、同事工作联系方式"},{"id":"M3-06-e1","type":"expansion","text":"数据来自 HR 或后台维护；仅展示工作信息；更新机制明确。"}]},{"id":"M3-07","title":"新人入职指引","desc":"入职指南、规章制度、业务流程问答；知识库切片 + RAG；无答案转人工；文档版本更新。","priority":"P1","source":"原+扩充","priorityNote":"","segments":[{"id":"M3-07-o1","type":"original","text":"入职指南、规章制度、业务流程问答；知识库切片 + RAG"},{"id":"M3-07-e1","type":"expansion","text":"无答案转人工；文档版本更新。"}]},{"id":"M3-08","title":"学生业务综管","desc":"成绩录入与查询；请假申请在线审批；学生投诉与反馈跟进；按角色控制操作权限，流程与 M4 打通。","priority":"P1","source":"原","priorityNote":"","segments":[{"id":"M3-08-o1","type":"original","text":"成绩录入与查询；请假申请在线审批；学生投诉与反馈跟进；按角色控制操作权限，流程与 M4 打通。"}]},{"id":"M3-09","title":"NL2SQL 自然语言查询","desc":"对授权数据表实现自然语言转 SQL：仅允许查询白名单表/字段；默认只读；按用户行级权限过滤；SQL 语法与危险操作校验；歧义时先澄清；返回结果并解释查询口径；失败可读提示；写操作不得走 NL2SQL。","priority":"P0","source":"原+扩充","priorityNote":"","segments":[{"id":"M3-09-o1","type":"original","text":"对授权数据表实现自然语言转 SQL"},{"id":"M3-09-e1","type":"expansion","text":"仅允许查询白名单表/字段；默认只读；按用户行级权限过滤；SQL 语法与危险操作校验；歧义时先澄清；返回结果并解释查询口径；失败可读提示；写操作不得走 NL2SQL。"}]},{"id":"M3-10","title":"主动待办推送","desc":"定时任务/触发器扫描待办（待审批请假、待跟进投诉、临期事项等）；主动询问负责人并展示列表；推送频率与免打扰可配置；推送与处理记录可查。","priority":"P1","source":"原+扩充","priorityNote":"","segments":[{"id":"M3-10-o1","type":"original","text":"定时任务/触发器扫描待办；主动询问负责人并展示列表"},{"id":"M3-10-e1","type":"expansion","text":"待审批请假、待跟进投诉、临期事项等；推送频率与免打扰可配置；推送与处理记录可查。"}]},{"id":"M3-11","title":"指令式业务处理","desc":"自然语言指令解析（如\"同意张三同学的请假申请\"\"把李四的投诉状态更新为已跟进\"）；权限校验 → 生成操作预览 → 人工确认 → 调用业务接口 → 回执；幂等、冲突校验、失败重试与审计。","priority":"P1","source":"原+扩充","priorityNote":"","segments":[{"id":"M3-11-o1","type":"original","text":"自然语言指令解析（如“同意张三同学的请假申请”“把李四的投诉状态更新为已跟进”）；自动调用对应接口完成审批或状态更新"},{"id":"M3-11-e1","type":"expansion","text":"权限校验 → 生成操作预览 → 人工确认 → 回执；幂等、冲突校验、失败重试与审计。"}]},{"id":"M3-12","title":"写操作安全机制","desc":"统一确认、幂等键、状态机校验、操作日志、越权拦截、回滚/补偿策略；高风险操作（审批、状态变更、成绩修改）必须人工确认。","priority":"P0","source":"扩充","priorityNote":"","segments":[{"id":"M3-12-e1","type":"expansion","text":"统一确认、幂等键、状态机校验、操作日志、越权拦截、回滚/补偿策略；高风险操作（审批、状态变更、成绩修改）必须人工确认。"}]}],"rules":["语音录入/口述日报允许识别错误，但写入前必须展示结构化预览供确认。","客户状态只能按允许的状态机流转，不能跳步或改到未定义状态；每次状态变化有历史记录。","指令式操作只调用既有业务接口，不直接改库；审批/状态更新前必须校验当前状态（防止重复审批）。","NL2SQL 的权限过滤在服务端强制执行，不能依赖提示词约束。"],"acceptance":["语音/文本录入字段准确率 ≥ 90%（建议）；日报结构化字段完整率 ≥ 90%。","NL2SQL 在支持查询集上执行正确率 ≥ 90%，越权/写操作拦截成功率 100%。","指令式业务：审批/状态更新端到端成功率 ≥ 99%，重复提交不产生重复操作。"],"role":"后端 A","counts":{"total":12,"original":11,"expansion":1,"mixed":8}},{"id":"M4","title":"学生智能助手","intro":"","requirements":[{"id":"M4-01","title":"请假申请与审批闭环","desc":"学生在线提交请假（类型、起止时间、原因，可附证明）；写入学生行政服务/请假表；自动推送班主任；班主任经企业助手在线审批（同意/驳回+理由）；回调通知学生；支持请假记录查询、撤销、销假与超时提醒（建议）。","priority":"P0","source":"原+扩充","priorityNote":"","segments":[{"id":"M4-01-o1","type":"original","text":"学生在线提交请假；写入学生行政服务/请假表；自动推送班主任；班主任经企业助手在线审批；回调通知学生"},{"id":"M4-01-e1","type":"expansion","text":"请假类型、起止时间、原因，可附证明；审批可同意/驳回并填写理由；支持请假记录查询、撤销、销假与超时提醒（建议）。"}]},{"id":"M4-02","title":"心理关怀与情绪监测","desc":"日常情绪闲聊与疏导；AI 实时监测对话状态，输出情绪标签/风险等级；识别高危风险立即触发预警，写入心理预警表并记录原因；通知负责老师，由老师在 M3 中跟进；提供分级干预建议与心理援助资源。红线：不做医学诊断，不替代专业咨询，不承诺保密例外，必须明确告知人工介入与危机处理方式。","priority":"P1","source":"原+扩充","priorityNote":"（前提：SOP、授权与值班到位）","segments":[{"id":"M4-02-o1","type":"original","text":"日常情绪闲聊与疏导；AI 实时监测对话状态，输出情绪标签/风险等级；识别高危风险立即触发预警，写入心理预警表并记录原因；辅助老师通过企业助手跟进"},{"id":"M4-02-e1","type":"expansion","text":"通知负责老师，由老师在 M3 中跟进；提供分级干预建议与心理援助资源；红线：不做医学诊断，不替代专业咨询，不承诺保密例外，必须明确告知人工介入与危机处理方式。"}]},{"id":"M4-03","title":"售后反馈与投诉工单","desc":"学生在线提交投诉/建议；AI 自动摘要并分类，生成工单写入投诉表；可追踪处理进度；老师跟进后可回填结果；处理完毕自动通知学生；支持补充材料、满意度评价、超时催办/升级（建议）。","priority":"P0","source":"原+扩充","priorityNote":"","segments":[{"id":"M4-03-o1","type":"original","text":"在线提交投诉/建议；AI 自动摘要；生成工单写入投诉表；老师跟进处理；处理完毕自动通知学生"},{"id":"M4-03-e1","type":"expansion","text":"AI 自动分类；可追踪处理进度；老师跟进后可回填结果；支持补充材料、满意度评价、超时催办/升级（建议）。"}]},{"id":"M4-04","title":"学业考务","desc":"对接教务数据，查询论文 DDL、考试时间等关键节点；支持设置考前/截止前提醒（提前天数可配置）；节点变更同步；考试/成绩查询（建议）。","priority":"P1","source":"原+扩充","priorityNote":"","segments":[{"id":"M4-04-o1","type":"original","text":"对接教务数据，查询论文 DDL、考试时间等关键节点；设置考前/截止前提醒"},{"id":"M4-04-e1","type":"expansion","text":"提前天数可配置；节点变更同步；考试/成绩查询（建议）。"}]},{"id":"M4-05","title":"进度追踪","desc":"对接 CRM/申请系统，学生自助查询文书审核、院校申请、签证办理等进度；显示最近更新时间与当前节点；异常/卡点提示与顾问联系入口。","priority":"P1","source":"原+扩充","priorityNote":"","segments":[{"id":"M4-05-o1","type":"original","text":"对接 CRM/申请系统，学生自助查询文书审核、院校申请、签证办理等进度"},{"id":"M4-05-e1","type":"expansion","text":"显示最近更新时间与当前节点；异常/卡点提示与顾问联系入口。"}]},{"id":"M4-06","title":"生活支持","desc":"海外生活知识库：医疗、交通、紧急求助、安全常识等；按国家/地区区分；提供当地紧急电话与就医指引；不替代当地法律/医疗意见。","priority":"P1","source":"原+扩充","priorityNote":"","segments":[{"id":"M4-06-o1","type":"original","text":"海外生活知识库：医疗、交通、紧急求助等生活常识问答"},{"id":"M4-06-e1","type":"expansion","text":"安全常识；按国家/地区区分；提供当地紧急电话与就医指引；不替代当地法律/医疗意见。"}]},{"id":"M4-07","title":"增值转化","desc":"识别学生升学/语言/背景提升意向（如硕博咨询），结合画像推荐机构项目；生成个性化话术；需学生同意、可退订；线索写入 CRM；避免高频打扰。","priority":"P2","source":"原+扩充","priorityNote":"","segments":[{"id":"M4-07-o1","type":"original","text":"识别学生升学意向（如硕博咨询）；结合画像推荐机构项目；生成个性化话术"},{"id":"M4-07-e1","type":"expansion","text":"识别语言/背景提升意向；需学生同意、可退订；线索写入 CRM；避免高频打扰。"}]},{"id":"M4-08","title":"学生身份与数据隔离","desc":"学生账号仅能访问本人请假、投诉、进度、对话等数据（不展示心理预警详情）；禁止跨学生查询；家长/监护人访问需单独授权（待确认）。","priority":"P0","source":"扩充","priorityNote":"","segments":[{"id":"M4-08-e1","type":"expansion","text":"学生账号仅能访问本人请假、投诉、进度、对话等数据（不展示心理预警详情）；禁止跨学生查询；家长/监护人访问需单独授权（待确认）。"}]},{"id":"M4-09","title":"通知与消息触达","desc":"审批结果、工单进展、提醒等通过站内/微信/短信/邮件发送（渠道待确认）；模板化；失败重试；未读提醒。","priority":"P1","source":"扩充","priorityNote":"","segments":[{"id":"M4-09-e1","type":"expansion","text":"审批结果、工单进展、提醒等通过站内/微信/短信/邮件发送（渠道待确认）；模板化；失败重试；未读提醒。"}]},{"id":"M4-10","title":"心理预警分级与人工接管","desc":"风险分级（低/中/高，阈值待甲方确认）；高危立即通知责任老师并进入人工干预流程；记录预警处理状态（待跟进/已跟进/已关闭）；误报可标记；定期统计。","priority":"P0","source":"扩充","priorityNote":"（随 M4-02 启用）","segments":[{"id":"M4-10-e1","type":"expansion","text":"风险分级（低/中/高，阈值待甲方确认）；高危立即通知责任老师并进入人工干预流程；记录预警处理状态（待跟进/已跟进/已关闭）；误报可标记；定期统计。"}]}],"rules":["请假全链路：学生提交 → 写入数据表 → 推送班主任 → 在线审批 → 回调通知，每一步有状态与时间戳，任何一步失败可重试。","心理预警以\"人工干预\"为最终动作：AI 只识别和提示，不能只发一条通知就结束；需记录跟进人、跟进结果、关闭时间。","学生只能看自己的数据；心理预警内容不对学生展示，仅授权老师/管理员可见。","投诉工单在 M3 与 M4 共用一张表，避免重复与状态不一致。"],"acceptance":["请假端到端闭环测试：提交→审批→通知，状态一致率 100%，通知送达 ≤ 1 分钟（建议）。","心理：高危样例全部触发预警且通知到责任人（100%），误报率待样本评估；人工跟进记录完整。","投诉：学生在每个节点可查到进度，处理完成自动通知；工单状态与老师端一致。","权限测试：学生 A 无法访问学生 B 的数据，接口与页面均拦截。"],"role":"后端 B + Dify/AI","counts":{"total":10,"original":7,"expansion":3,"mixed":7}},{"id":"M5","title":"智能报告","intro":"","requirements":[{"id":"M5-01","title":"全域客户经营分析报告","desc":"覆盖意向/成交/流失三类客群；意向客户统计新增数量及同环比，特征聚类提炼共性画像；成交客户复盘转化路径与高价值特征；流失客户归因与流失风险预警；输出图表与结论。","priority":"P1","source":"原","priorityNote":"","segments":[{"id":"M5-01-o1","type":"original","text":"覆盖意向/成交/流失三类客群；意向客户统计新增数量及同环比，特征聚类提炼共性画像；成交客户复盘转化路径与高价值特征；流失客户归因与流失风险预警；输出图表与结论。"}]},{"id":"M5-02","title":"员工日报汇总报告（日）","desc":"按日汇总全员/部门日报；AI 提取核心进展、关键产出与潜在风险；生成结构化简报；可查看明细；支持定时推送。","priority":"P0","source":"原","priorityNote":"","segments":[{"id":"M5-02-o1","type":"original","text":"按日汇总全员/部门日报；AI 提取核心进展、关键产出与潜在风险；生成结构化简报；可查看明细；支持定时推送。"}]},{"id":"M5-03","title":"员工日报汇总报告（周）","desc":"周维度趋势、重点事项、跨周风险、人员提交情况；可查看日/周对比（建议）。","priority":"P1","source":"原+扩充","priorityNote":"","segments":[{"id":"M5-03-o1","type":"original","text":"员工日报汇总报告（周）"},{"id":"M5-03-e1","type":"expansion","text":"周维度趋势、重点事项、跨周风险、人员提交情况；可查看日/周对比（建议）。"}]},{"id":"M5-04","title":"学生心理健康周报","desc":"基于情绪打卡、学业压力反馈、跨文化适应等；汇总本周整体态势；识别孤独、学业焦虑、文化冲突等风险群体；结合考试周/假期节点分析波动趋势；给出疏导与社群支持建议；个体名单仅授权人可见。","priority":"P1","source":"原","priorityNote":"","segments":[{"id":"M5-04-o1","type":"original","text":"基于情绪打卡、学业压力反馈、跨文化适应等；汇总本周整体态势；识别孤独、学业焦虑、文化冲突等风险群体；结合考试周/假期节点分析波动趋势；给出疏导与社群支持建议；个体名单仅授权人可见。"}]},{"id":"M5-05","title":"投诉处理周报","desc":"本周投诉总量及同环比；AI 分类（签证办理、院校申请、生活服务等）；跟踪每笔跟进状态、处理时效、满意度；识别长期未决并预警；可视化处理进度与归因。","priority":"P1","source":"原","priorityNote":"","segments":[{"id":"M5-05-o1","type":"original","text":"本周投诉总量及同环比；AI 分类（签证办理、院校申请、生活服务等）；跟踪每笔跟进状态、处理时效、满意度；识别长期未决并预警；可视化处理进度与归因。"}]},{"id":"M5-06","title":"报告通用能力","desc":"定时调度、手动重跑、模板配置、时间范围/数据口径说明、PDF/Excel 导出、订阅推送、权限控制、生成失败告警、版本留痕。","priority":"P0","source":"扩充","priorityNote":"","segments":[{"id":"M5-06-e1","type":"expansion","text":"定时调度、手动重跑、模板配置、时间范围/数据口径说明、PDF/Excel 导出、订阅推送、权限控制、生成失败告警、版本留痕。"}]},{"id":"M5-07","title":"数据准确性与可追溯","desc":"报告中的数字必须直接来自数据库统计，不得由模型\"生成\"；AI 仅负责摘要/分类/洞察；关键结论标明数据口径与计算公式；支持钻取到明细；异常数据校验。","priority":"P0","source":"扩充","priorityNote":"","segments":[{"id":"M5-07-e1","type":"expansion","text":"报告中的数字必须直接来自数据库统计，不得由模型\"生成\"；AI 仅负责摘要/分类/洞察；关键结论标明数据口径与计算公式；支持钻取到明细；异常数据校验。"}]},{"id":"M5-08","title":"报告扩展与看板","desc":"后续可扩展顾问业绩、渠道转化、活动报名转化、课程满班率等报告与自定义看板。","priority":"P2","source":"扩充","priorityNote":"","segments":[{"id":"M5-08-e1","type":"expansion","text":"后续可扩展顾问业绩、渠道转化、活动报名转化、课程满班率等报告与自定义看板。"}]}],"rules":["所有报告生成在权限控制下执行；心理周报的个体名单与心理预警数据仅授权角色可见。","同环比口径、客户状态定义、投诉分类体系先由甲方确认，再写入配置；口径变更需版本记录。","报告推送失败重试；关键报告（心理、投诉未决）支持即时预警而非仅周报。"],"acceptance":["报告数字与数据库查询结果一致率 100%（抽样核对）；按时生成率 ≥ 99%。","每类报告模板可配置；导出 PDF/Excel 可用；权限外用户不可见对应报告。","人工抽检：报告结论有数据支撑，无编造数字。"],"role":"数据/知识库 + Dify/AI","counts":{"total":8,"original":5,"expansion":3,"mixed":1}}]};
+  const BOOT = JSON.parse(document.getElementById('bootstrap').textContent || '{}');
+  let SNAPSHOT = !!BOOT.snapshot;
+  const STORAGE_KEY = 'edu-task-board-v1';
+  const STATUSES = ['已认领', '进行中', '已完成'];
+  const STATUS_LABEL = {unclaimed:'未认领', claimed:'已认领', inprogress:'进行中', done:'已完成'};
+  const PRIORITIES = ['P0', 'P1', 'P2', '待定'];
+  const BASE = [];
+  const BASE_BY_ID = {};
+  DATA.modules.forEach(m => m.requirements.forEach(r => {
+    r.module = m.id; r.moduleTitle = m.title; r.moduleRole = m.role || '';
+    BASE.push(r); BASE_BY_ID[r.id] = r;
+  }));
+  const MODULE_TITLE = {};
+  DATA.modules.forEach(m => { MODULE_TITLE[m.id] = m.title; });
+
+  const $ = (sel) => document.querySelector(sel);
+  const nowISO = () => new Date().toISOString();
+  const esc = (s) => String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+  const md = (s) => esc(s).replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\n/g, '<br>');
+  function uid(prefix){ return prefix + '-' + Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4); }
+  function validModule(id){ return DATA.modules.some(m => m.id === id); }
+  function validPriority(p){ return PRIORITIES.indexOf(p) >= 0; }
+
+  function defaultState(){
+    return {myName:'', claims:{}, expansions:{}, cardEdits:{}, deleted:{}, added:[], nextAdded:1};
+  }
+  function normalizeState(raw){
+    const out = defaultState();
+    if (!raw || typeof raw !== 'object') return out;
+    if (typeof raw.myName === 'string') out.myName = raw.myName.slice(0, 30);
+    if (raw.claims && typeof raw.claims === 'object') {
+      Object.keys(raw.claims).forEach(id => {
+        const c = raw.claims[id];
+        if (c && typeof c.owner === 'string' && c.owner.trim()) {
+          out.claims[id] = {
+            owner: c.owner.trim().slice(0, 30),
+            status: STATUSES.indexOf(c.status) >= 0 ? c.status : '已认领',
+            claimedAt: c.claimedAt || nowISO(),
+            updatedAt: c.updatedAt || nowISO()
+          };
+        }
+      });
+    }
+    if (raw.expansions && typeof raw.expansions === 'object') {
+      Object.keys(raw.expansions).forEach(id => {
+        const arr = raw.expansions[id];
+        if (!Array.isArray(arr)) return;
+        out.expansions[id] = arr.filter(s => s && typeof s.text === 'string').map((s, i) => ({
+          id: (typeof s.id === 'string' && s.id) ? s.id : (id + '-x' + (i + 1)),
+          text: s.text
+        }));
+      });
+    }
+    if (raw.cardEdits && typeof raw.cardEdits === 'object') {
+      Object.keys(raw.cardEdits).forEach(id => {
+        const e = raw.cardEdits[id];
+        if (!e || typeof e !== 'object') return;
+        const clean = {};
+        if (typeof e.title === 'string' && e.title.trim()) clean.title = e.title.trim().slice(0, 120);
+        if (typeof e.priority === 'string' && validPriority(e.priority)) clean.priority = e.priority;
+        if (Object.keys(clean).length) out.cardEdits[id] = clean;
+      });
+    }
+    if (raw.deleted && typeof raw.deleted === 'object') {
+      Object.keys(raw.deleted).forEach(id => { if (raw.deleted[id] === true) out.deleted[id] = true; });
+    }
+    if (Array.isArray(raw.added)) {
+      const used = {};
+      raw.added.forEach(a => {
+        if (!a || typeof a !== 'object') return;
+        let id = (typeof a.id === 'string' && a.id) ? a.id : uid('EX');
+        while (used[id]) id = uid('EX');
+        used[id] = true;
+        const segs = (Array.isArray(a.segments) ? a.segments : []).filter(s => s && typeof s.text === 'string').map((s, i) => ({
+          id: (typeof s.id === 'string' && s.id) ? s.id : (id + '-x' + (i + 1)),
+          text: s.text
+        }));
+        out.added.push({
+          id: id,
+          module: validModule(a.module) ? a.module : 'M0',
+          title: (typeof a.title === 'string' && a.title.trim()) ? a.title.trim().slice(0, 120) : '（未命名扩充需求）',
+          priority: validPriority(a.priority) ? a.priority : 'P1',
+          segments: segs.length ? segs : [{id: uid('seg'), text:'（待补充说明）'}],
+          createdAt: a.createdAt || nowISO(),
+          updatedAt: a.updatedAt || nowISO(),
+          author: typeof a.author === 'string' ? a.author.slice(0, 30) : ''
+        });
+      });
+    }
+    if (typeof raw.nextAdded === 'number' && raw.nextAdded >= 1) out.nextAdded = Math.floor(raw.nextAdded);
+    return out;
+  }
+
+  function probeStorage(){
+    try { localStorage.setItem('__edu_task_board_probe__', '1'); localStorage.removeItem('__edu_task_board_probe__'); return true; }
+    catch (e) { return false; }
+  }
+  let storageOK = false;
+  let state = defaultState();
+
+  function loadState(){
+    if (SNAPSHOT) return normalizeState(BOOT.state || defaultState());
+    if (!storageOK) return defaultState();
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      return raw ? normalizeState(JSON.parse(raw)) : defaultState();
+    } catch (e) { return defaultState(); }
+  }
+  let saveTimer = null;
+  function saveState(){
+    if (SNAPSHOT) return;
+    if (!storageOK) { setSaveLabel('未保存（内存）'); return; }
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      setSaveLabel('已保存 ' + new Date().toLocaleTimeString('zh-CN', {hour12:false}));
+    } catch (e) {
+      storageOK = false;
+      $('#storageWarn').hidden = false;
+      setSaveLabel('未保存（内存）');
+    }
+  }
+  function setSaveLabel(text){ const n = $('#saveState'); if (n) n.textContent = text; }
+  function scheduleSave(){
+    if (SNAPSHOT) return;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveState, 250);
+  }
+
+  let editor = null;
+  let activeModule = 'all';
+  let toastTimer = null;
+  function toast(msg){
+    const n = $('#toast'); if (!n) return;
+    n.textContent = msg; n.classList.add('on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => n.classList.remove('on'), 2600);
+  }
+
+  function claimInfo(id){
+    const c = state.claims[id];
+    if (!c || !c.owner) return {owner:'', status:'unclaimed'};
+    return {owner: c.owner, status: c.status || '已认领'};
+  }
+  function statusClass(st){
+    return st === '已完成' ? 'st-done' : st === '进行中' ? 'st-inprogress' : st === '已认领' ? 'st-claimed' : 'st-unclaimed';
+  }
+  function statusKey(st){
+    return st === '已完成' ? 'done' : st === '进行中' ? 'inprogress' : st === '已认领' ? 'claimed' : 'unclaimed';
+  }
+  function sourceLabel(s){ return s === '原' ? '原需求' : s === '扩充' ? '扩充需求' : '原+扩充'; }
+  function sourceClass(s){ return s === '原' ? 'src-original' : s === '扩充' ? 'src-expansion' : 'src-mixed'; }
+  function priorityClass(p){ return p === 'P0' ? 'pri-p0' : p === 'P1' ? 'pri-p1' : p === 'P2' ? 'pri-p2' : 'pri-tbd'; }
+
+  function effectiveBase(req){
+    const originals = req.segments.filter(s => s.type === 'original').map(s => ({id:s.id, text:s.text}));
+    const baseExpansions = req.segments.filter(s => s.type === 'expansion').map(s => ({id:s.id, text:s.text}));
+    const hasOverride = Object.prototype.hasOwnProperty.call(state.expansions, req.id);
+    const expansions = (hasOverride ? state.expansions[req.id] : baseExpansions).map(s => ({id:s.id, text:s.text}));
+    const baseHasOriginal = originals.length > 0;
+    const edits = (!baseHasOriginal && state.cardEdits[req.id]) ? state.cardEdits[req.id] : {};
+    const title = edits.title || req.title;
+    const priority = edits.priority || req.priority;
+    const source = originals.length && expansions.length ? '原+扩充' : originals.length ? '原' : '扩充';
+    const hasOriginal = originals.length > 0;
+    const hasExpansion = expansions.length > 0;
+    return {
+      id: req.id, title: title, priority: priority, module: req.module, moduleTitle: req.moduleTitle, moduleRole: req.moduleRole,
+      priorityNote: req.priorityNote || '',
+      source: source, hasOriginal: hasOriginal, hasExpansion: hasExpansion,
+      originalSegs: originals, expansionSegs: expansions,
+      deleted: state.deleted[req.id] === true, added: false, base: req
+    };
+  }
+  function effectiveAdded(item){
+    const expansions = (item.segments || []).map(s => ({id:s.id, text:s.text}));
+    return {
+      id: item.id, title: item.title, priority: item.priority, module: item.module, moduleTitle: MODULE_TITLE[item.module] || item.module,
+      priorityNote: '',
+      moduleRole: '', source: '扩充', hasOriginal: false, hasExpansion: expansions.length > 0,
+      originalSegs: [], expansionSegs: expansions, deleted: false, added: true, base: null, item: item
+    };
+  }
+  function allCards(){
+    const out = [];
+    DATA.modules.forEach(m => {
+      m.requirements.forEach(r => out.push(effectiveBase(r)));
+      state.added.filter(a => a.module === m.id).forEach(a => out.push(effectiveAdded(a)));
+    });
+    state.added.filter(a => !validModule(a.module)).forEach(a => out.push(effectiveAdded(a)));
+    return out;
+  }
+  function findCard(id){
+    const base = BASE_BY_ID[id];
+    if (base) return effectiveBase(base);
+    const item = state.added.find(a => a.id === id);
+    return item ? effectiveAdded(item) : null;
+  }
+  function activeCards(){ return allCards().filter(c => !c.deleted); }
+
+  function countsText(cards){
+    const total = cards.length;
+    const withOriginal = cards.filter(c => c.hasOriginal).length;
+    const onlyExpansion = cards.filter(c => !c.hasOriginal).length;
+    const mixed = cards.filter(c => c.hasOriginal && c.hasExpansion).length;
+    const done = cards.filter(c => claimInfo(c.id).status === '已完成').length;
+    const claimed = cards.filter(c => claimInfo(c.id).owner).length;
+    return {total, withOriginal, onlyExpansion, mixed, done, claimed};
+  }
+
+  function renderName(){
+    const n = $('#myName');
+    if (n && document.activeElement !== n) n.value = SNAPSHOT ? '' : state.myName;
+  }
+  function renderSubTitle(){
+    const c = countsText(activeCards());
+    const n = $('#subTitle');
+    if (n) n.textContent = c.total + ' 条功能 · 含原需求 ' + c.withOriginal + '（原+扩充 ' + c.mixed + '）· 纯扩充 ' + c.onlyExpansion + ' · 可认领 / 可增删改扩充';
+  }
+  function renderHero(){
+    const cards = activeCards();
+    const c = countsText(cards);
+    $('#heroStats').innerHTML =
+      '<div class="stat"><b>' + c.total + '</b><span>功能任务卡</span></div>' +
+      '<div class="stat green"><b>' + c.withOriginal + '</b><span>含原需求（原+扩充 ' + c.mixed + ' 条）</span></div>' +
+      '<div class="stat orange"><b>' + c.onlyExpansion + '</b><span>纯扩充（可增删改）</span></div>' +
+      '<div class="stat blue"><b>' + c.claimed + '</b><span>已认领（已完成 ' + c.done + '）</span></div>';
+  }
+  function moduleCounts(){
+    const out = {};
+    activeCards().forEach(c => { out[c.module] = (out[c.module] || 0) + 1; });
+    return out;
+  }
+  function renderModuleChips(){
+    const counts = moduleCounts();
+    const total = Object.keys(counts).reduce((sum, k) => sum + counts[k], 0);
+    let html = '<button type="button" class="chip ' + (activeModule === 'all' ? 'on' : '') + '" data-module="all">全部 <b>' + total + '</b></button>';
+    DATA.modules.forEach(m => {
+      html += '<button type="button" class="chip ' + (activeModule === m.id ? 'on' : '') + '" data-module="' + esc(m.id) + '">' + esc(m.id) + ' ' + esc(m.title) + ' <b>' + (counts[m.id] || 0) + '</b></button>';
+    });
+    $('#modChips').innerHTML = html;
+  }
+  function haystack(c){
+    let s = [c.id, c.title, c.module, c.moduleTitle, c.priority, c.source].join(' ');
+    c.originalSegs.forEach(seg => { s += ' ' + seg.text; });
+    c.expansionSegs.forEach(seg => { s += ' ' + seg.text; });
+    return s.toLowerCase();
+  }
+  function filterCards(cards){
+    const q = ($('#search').value || '').trim().toLowerCase();
+    const src = $('#sourceFilter').value;
+    const pr = $('#priorityFilter').value;
+    const st = $('#statusFilter').value;
+    const onlyMine = $('#onlyMine').checked;
+    const showDeleted = $('#showDeleted').checked;
+    const my = state.myName.trim();
+    return cards.filter(c => {
+      if (c.deleted && !showDeleted) return false;
+      if (activeModule !== 'all' && c.module !== activeModule) return false;
+      if (src === 'pure-original' && c.source !== '原') return false;
+      if (src === 'mixed' && c.source !== '原+扩充') return false;
+      if (src === 'expansion' && c.source !== '扩充') return false;
+      if (pr !== 'all' && c.priority !== pr) return false;
+      const ci = claimInfo(c.id);
+      const sk = statusKey(ci.status);
+      if (st !== 'all' && sk !== st) return false;
+      if (onlyMine && (!my || ci.owner !== my)) return false;
+      if (q && haystack(c).indexOf(q) < 0) return false;
+      return true;
+    });
+  }
+
+  function renderSeg(c, seg, type){
+    const isOrig = type === 'original';
+    let cls = isOrig ? 'seg-original' : 'seg-expansion';
+    let label = isOrig ? '<span class="lock">🔒</span> 原需求 · 不可改' : '扩充需求 · 可改';
+    if (!isOrig && editor && editor.kind === 'seg' && editor.id === c.id && editor.sid === seg.id) {
+      return '<div class="seg ' + cls + '">' +
+        '<div class="seg-label">' + label + '</div>' +
+        '<textarea id="segText">' + esc(seg.text) + '</textarea>' +
+        '<div class="seg-edit-actions">' +
+          '<button class="btn small" type="button" data-action="cancel-edit">取消</button>' +
+          '<button class="btn small primary" type="button" data-action="save-seg" data-id="' + esc(c.id) + '" data-sid="' + esc(seg.id) + '">保存</button>' +
+        '</div></div>';
+    }
+    let actions = '';
+    if (!isOrig && !SNAPSHOT) {
+      actions = '<span class="seg-actions">' +
+        '<button class="btn tiny" type="button" data-action="edit-seg" data-id="' + esc(c.id) + '" data-sid="' + esc(seg.id) + '">编辑</button>' +
+        '<button class="btn tiny" type="button" data-action="del-seg" data-id="' + esc(c.id) + '" data-sid="' + esc(seg.id) + '">删除</button>' +
+      '</span>';
+    }
+    return '<div class="seg ' + cls + '">' +
+      '<div class="seg-label">' + label + actions + '</div>' +
+      '<div class="seg-text">' + md(seg.text) + '</div>' +
+    '</div>';
+  }
+
+  function renderCard(c){
+    const priCls = c.priority === 'P0' ? 'p0' : c.priority === 'P1' ? 'p1' : c.priority === 'P2' ? 'p2' : 'p-tbd';
+    if (c.deleted) {
+      return '<article class="task-card deleted-card" data-card-id="' + esc(c.id) + '">' +
+        '<div class="card-head"><span class="rid">' + esc(c.id) + '</span><span class="badge ' + priorityClass(c.priority) + '">' + esc(c.priority) + '</span><span class="badge ' + sourceClass(c.source) + '">' + sourceLabel(c.source) + '</span><span class="badge deleted">已删除</span></div>' +
+        '<h3 class="card-title">' + esc(c.title) + '</h3>' +
+        '<p class="card-lock">该扩充任务卡已删除；恢复后认领状态与分段修改仍在。</p>' +
+        '<div class="card-foot"><button class="btn small" type="button" data-action="restore" data-id="' + esc(c.id) + '">恢复</button></div>' +
+      '</article>';
+    }
+    const ci = claimInfo(c.id);
+    const sk = statusKey(ci.status);
+    const canEditCard = !c.hasOriginal;
+    const editingCard = editor && editor.kind === 'card' && editor.id === c.id;
+    let titleArea;
+    if (editingCard) {
+      const curTitle = c.title;
+      const curPriority = c.priority;
+      titleArea = '<div class="edit-form">' +
+        '<label>卡片标题（仅扩充卡可改）</label>' +
+        '<input id="editTitle" type="text" maxlength="120" value="' + esc(curTitle) + '">' +
+        '<label>优先级</label>' +
+        '<select id="editPriority">' + PRIORITIES.map(p => '<option value="' + p + '"' + (p === curPriority ? ' selected' : '') + '>' + p + '</option>').join('') + '</select>' +
+        '<div class="form-actions"><button class="btn small" type="button" data-action="cancel-edit">取消</button><button class="btn small primary" type="button" data-action="save-card" data-id="' + esc(c.id) + '">保存</button></div>' +
+      '</div>';
+    } else {
+      titleArea = '<h3 class="card-title">' + esc(c.title) + '</h3>' +
+        (c.hasOriginal && !SNAPSHOT ? '<p class="card-lock">标题与原需求段已锁定；只能编辑/添加扩充部分。</p>' : '');
+    }
+    let segHtml = '';
+    c.originalSegs.forEach(seg => { segHtml += renderSeg(c, seg, 'original'); });
+    c.expansionSegs.forEach(seg => { segHtml += renderSeg(c, seg, 'expansion'); });
+    if (!c.hasOriginal && c.expansionSegs.length === 0 && !c.added) {
+      segHtml += '<div class="seg seg-expansion"><div class="seg-label">扩充需求</div><div class="seg-text">（没有内容，请编辑卡片或删除）</div></div>';
+    }
+    let addSegArea = '';
+    if (!SNAPSHOT) {
+      if (editor && editor.kind === 'newseg' && editor.id === c.id) {
+        addSegArea = '<div class="newseg-edit">' +
+          '<label class="seg-label" for="newSegText">新增扩充需求</label>' +
+          '<textarea id="newSegText" placeholder="写清楚要增加的内容；不要改动原需求。"></textarea>' +
+          '<div class="seg-edit-actions"><button class="btn small" type="button" data-action="cancel-edit">取消</button><button class="btn small primary" type="button" data-action="save-newseg" data-id="' + esc(c.id) + '">保存扩充</button></div>' +
+        '</div>';
+      } else {
+        addSegArea = '<div class="seg-add-wrap"><button class="btn tiny" type="button" data-action="new-seg" data-id="' + esc(c.id) + '">＋ 添加扩充需求</button></div>';
+      }
+    }
+    let cardActions = '';
+    if (!SNAPSHOT) {
+      if (canEditCard) {
+        cardActions += '<button class="btn tiny" type="button" data-action="edit-card" data-id="' + esc(c.id) + '">编辑标题/优先级</button>';
+      }
+      if (!c.hasOriginal) {
+        cardActions += '<button class="btn tiny danger" type="button" data-action="delete-card" data-id="' + esc(c.id) + '">删除卡片</button>';
+      }
+    }
+    let claimArea;
+    if (SNAPSHOT) {
+      claimArea = '<div class="claim-row"><span class="claim-owner">认领人：<strong>' + (ci.owner ? esc(ci.owner) : '未认领') + '</strong></span><span class="status-badge ' + statusClass(ci.status) + '">' + STATUS_LABEL[sk] + '</span></div>';
+    } else {
+      if (!ci.owner) {
+        claimArea = '<div class="claim-row"><button class="btn small primary claim-only" type="button" data-action="claim" data-id="' + esc(c.id) + '">认领</button><span class="status-badge st-unclaimed">未认领</span></div>';
+      } else {
+        claimArea = '<div class="claim-row">' +
+          '<span class="claim-owner">认领人：<strong>' + esc(ci.owner) + '</strong></span>' +
+          '<select class="claim-status-select" data-claim-status="' + esc(c.id) + '" aria-label="认领状态">' +
+            STATUSES.map(s => '<option value="' + s + '"' + (s === ci.status ? ' selected' : '') + '>' + s + '</option>').join('') +
+          '</select>' +
+          '<button class="btn tiny" type="button" data-action="change-owner" data-id="' + esc(c.id) + '">改认领人</button>' +
+          '<button class="btn tiny" type="button" data-action="release" data-id="' + esc(c.id) + '">释放</button>' +
+        '</div>';
+      }
+    }
+    const counts = '<span class="seg-count">' + c.originalSegs.length + ' 原 · ' + c.expansionSegs.length + ' 扩</span>';
+    return '<article class="task-card ' + priCls + '" data-card-id="' + esc(c.id) + '">' +
+      '<div class="card-head"><span class="rid">' + esc(c.id) + '</span><span class="badge ' + priorityClass(c.priority) + '"' + (c.priorityNote ? ' title="' + esc(c.priorityNote) + '"' : '') + '>' + esc(c.priority) + '</span><span class="badge ' + sourceClass(c.source) + '">' + sourceLabel(c.source) + '</span>' + (c.added ? '<span class="badge added">新增</span>' : '') + (c.priorityNote ? '<span class="pri-note">' + esc(c.priorityNote) + '</span>' : '') + '</div>' +
+      titleArea +
+      segHtml +
+      addSegArea +
+      '<div class="card-foot"><div class="card-actions">' + cardActions + '</div>' + counts + claimArea + '</div>' +
+    '</article>';
+  }
+
+  function renderList(){
+    const cards = allCards();
+    const visible = filterCards(cards);
+    const active = cards.filter(c => !c.deleted);
+    const c = countsText(active);
+    const html = [];
+    DATA.modules.forEach(m => {
+      const list = visible.filter(x => x.module === m.id);
+      if (!list.length) return;
+      const modActive = active.filter(x => x.module === m.id);
+      const modClaimed = modActive.filter(x => claimInfo(x.id).owner).length;
+      const modDone = modActive.filter(x => claimInfo(x.id).status === '已完成').length;
+      html.push('<section class="module-section" data-module="' + esc(m.id) + '">' +
+        '<div class="module-head"><div><h2><span class="mod-code">' + esc(m.id) + '</span>' + esc(m.title) + '</h2>' +
+        (m.intro ? '<p>' + esc(m.intro) + '</p>' : '') + '</div>' +
+        '<div class="module-meta"><span class="role">建议主责：' + esc(m.role || '待定') + '</span>' +
+        '<span>显示 ' + list.length + ' / 共 ' + modActive.length + ' 张</span>' +
+        '<span>已认领 ' + modClaimed + ' · 已完成 ' + modDone + '</span></div></div>' +
+        '<div class="task-grid">' + list.map(renderCard).join('') + '</div>' +
+      '</section>');
+    });
+    const extra = visible.filter(x => !DATA.modules.some(m => m.id === x.module));
+    if (extra.length) {
+      html.push('<section class="module-section"><div class="module-head"><div><h2>未归类</h2></div></div><div class="task-grid">' + extra.map(renderCard).join('') + '</div></section>');
+    }
+    const unclaimed = active.filter(x => !claimInfo(x.id).owner).length;
+    const deletedCount = cards.filter(x => x.deleted).length;
+    $('#stats').textContent = '显示 ' + visible.length + ' / 共 ' + active.length + ' 张 · 含原需求 ' + c.withOriginal + ' · 原+扩充 ' + c.mixed + ' · 纯扩充 ' + c.onlyExpansion + ' · 未认领 ' + unclaimed + ' · 已完成 ' + c.done + (deletedCount ? ' · 已删除 ' + deletedCount : '');
+    $('#taskList').innerHTML = html.join('') || '<div class="empty">当前筛选条件下没有任务卡。调整筛选或点“全部”模块。</div>';
+    if (editor) {
+      const target = editor.kind === 'card' ? $('#editTitle') : editor.kind === 'seg' ? $('#segText') : $('#newSegText');
+      if (target) setTimeout(() => target.focus(), 0);
+    }
+  }
+  function renderAll(){
+    renderName();
+    renderSubTitle();
+    renderHero();
+    renderModuleChips();
+    renderList();
+  }
+
+  function setEditor(next){ editor = next; renderAll(); }
+  function clearEditor(){ editor = null; renderAll(); }
+
+  function firstNameCheck(){
+    if (state.myName.trim()) return true;
+    toast('先在顶部填“我的名字”，再操作认领');
+    const n = $('#myName'); if (n) n.focus();
+    return false;
+  }
+  function doClaim(id){
+    if (!firstNameCheck()) return;
+    const c = findCard(id); if (!c) return;
+    const cur = state.claims[id];
+    if (cur && cur.owner && cur.owner !== state.myName.trim()) {
+      if (!confirm('该任务已由 ' + cur.owner + ' 认领，改成由你认领？')) return;
+    }
+    state.claims[id] = {owner: state.myName.trim(), status: '已认领', claimedAt: nowISO(), updatedAt: nowISO()};
+    saveState(); renderAll(); toast('已认领 ' + id);
+  }
+  function doRelease(id){
+    if (!confirm('释放这张任务卡？认领状态会清空，扩充内容保留。')) return;
+    delete state.claims[id];
+    saveState(); renderAll(); toast('已释放 ' + id);
+  }
+  function doChangeOwner(id){
+    const c = state.claims[id];
+    const name = prompt('新的认领人', c ? c.owner : '');
+    if (name === null) return;
+    if (!name.trim()) { toast('名字不能为空'); return; }
+    state.claims[id] = {owner: name.trim().slice(0, 30), status: '已认领', claimedAt: nowISO(), updatedAt: nowISO()};
+    saveState(); renderAll(); toast('已改认领人');
+  }
+  function setClaimStatus(id, status){
+    if (STATUSES.indexOf(status) < 0) return;
+    const c = state.claims[id]; if (!c) return;
+    c.status = status; c.updatedAt = nowISO();
+    saveState(); renderAll();
+  }
+  function editCard(id){
+    if (SNAPSHOT) return;
+    const c = findCard(id); if (!c) return;
+    if (c.hasOriginal) { toast('含原需求的卡片：标题与原需求段锁定，只能改扩充部分'); return; }
+    editor = {kind: 'card', id: id}; renderAll();
+  }
+  function saveCard(id){
+    const c = findCard(id); if (!c || c.hasOriginal) return;
+    const titleEl = $('#editTitle'); const priEl = $('#editPriority');
+    const title = titleEl ? titleEl.value.trim() : '';
+    const priority = priEl ? priEl.value : 'P1';
+    if (!title) { toast('标题不能为空'); if (titleEl) titleEl.focus(); return; }
+    if (c.added) {
+      const item = state.added.find(a => a.id === id);
+      if (!item) return;
+      item.title = title.slice(0, 120);
+      item.priority = validPriority(priority) ? priority : 'P1';
+      item.updatedAt = nowISO();
+    } else {
+      state.cardEdits[id] = {title: title.slice(0, 120), priority: validPriority(priority) ? priority : c.priority};
+    }
+    editor = null; saveState(); renderAll(); toast('卡片已保存');
+  }
+  function deleteCard(id){
+    if (SNAPSHOT) return;
+    const c = findCard(id); if (!c) return;
+    if (c.hasOriginal) { toast('含原需求的卡片不能删除；可以删除扩充段'); return; }
+    if (c.added) {
+      if (!confirm('删除这张新增的扩充任务卡？')) return;
+      state.added = state.added.filter(a => a.id !== id);
+      delete state.claims[id];
+      saveState(); editor = null; renderAll(); toast('已删除新增扩充卡');
+    } else {
+      if (!confirm('删除这张扩充任务卡？可用“显示已删除”恢复。')) return;
+      state.deleted[id] = true;
+      saveState(); editor = null; renderAll(); toast('已删除；勾选“显示已删除”可恢复');
+    }
+  }
+  function restoreCard(id){
+    if (SNAPSHOT) return;
+    delete state.deleted[id];
+    saveState(); renderAll(); toast('已恢复 ' + id);
+  }
+  function editSeg(id, sid){
+    if (SNAPSHOT) return;
+    editor = {kind: 'seg', id: id, sid: sid}; renderAll();
+  }
+  function saveSeg(id, sid){
+    const c = findCard(id); if (!c) return;
+    const ta = $('#segText'); if (!ta) return;
+    const text = ta.value.trim();
+    if (!text) { toast('扩充需求内容不能为空'); ta.focus(); return; }
+    if (c.added) {
+      const item = state.added.find(a => a.id === id);
+      const seg = item && item.segments.find(s => s.id === sid);
+      if (seg) { seg.text = text; item.updatedAt = nowISO(); }
+    } else {
+      const list = c.expansionSegs.map(s => ({id:s.id, text:s.text}));
+      const seg = list.find(s => s.id === sid);
+      if (seg) { seg.text = text; state.expansions[id] = list; }
+    }
+    editor = null; saveState(); renderAll(); toast('扩充需求已保存');
+  }
+  function deleteSeg(id, sid){
+    if (SNAPSHOT) return;
+    const c = findCard(id); if (!c) return;
+    const seg = c.expansionSegs.find(s => s.id === sid); if (!seg) return;
+    if (!c.hasOriginal && c.expansionSegs.length <= 1) {
+      toast('这是该卡唯一的内容；要整卡删除请用“删除卡片”'); return;
+    }
+    if (!confirm('删除这条扩充需求？')) return;
+    if (c.added) {
+      const item = state.added.find(a => a.id === id);
+      if (item) { item.segments = item.segments.filter(s => s.id !== sid); item.updatedAt = nowISO(); }
+    } else {
+      state.expansions[id] = c.expansionSegs.filter(s => s.id !== sid).map(s => ({id:s.id, text:s.text}));
+    }
+    saveState(); editor = null; renderAll(); toast('已删除扩充需求');
+  }
+  function newSeg(id){
+    if (SNAPSHOT) return;
+    editor = {kind: 'newseg', id: id}; renderAll();
+  }
+  function saveNewSeg(id){
+    const c = findCard(id); if (!c) return;
+    const ta = $('#newSegText'); if (!ta) return;
+    const text = ta.value.trim();
+    if (!text) { toast('内容不能为空'); ta.focus(); return; }
+    const seg = {id: uid('seg'), text: text};
+    if (c.added) {
+      const item = state.added.find(a => a.id === id);
+      if (item) { item.segments.push(seg); item.updatedAt = nowISO(); }
+    } else {
+      state.expansions[id] = c.expansionSegs.map(s => ({id:s.id, text:s.text})).concat([seg]);
+    }
+    editor = null; saveState(); renderAll(); toast('已添加扩充需求');
+  }
+
+  function nextAddedId(){
+    let n = state.nextAdded || 1;
+    const used = new Set(BASE.map(r => r.id).concat(state.added.map(a => a.id)));
+    while (used.has('EX-' + String(n).padStart(2, '0'))) n++;
+    state.nextAdded = n + 1;
+    return 'EX-' + String(n).padStart(2, '0');
+  }
+  function openAddForm(show){
+    const f = $('#addForm');
+    if (!f || SNAPSHOT) return;
+    f.hidden = !show;
+    if (show) {
+      const sel = $('#addModule');
+      if (sel && !sel.options.length) {
+        sel.innerHTML = DATA.modules.map(m => '<option value="' + esc(m.id) + '">' + esc(m.id) + ' ' + esc(m.title) + '</option>').join('');
+      }
+      const t = $('#addTitle'); if (t) { t.value = ''; const d = $('#addDesc'); if (d) d.value = ''; setTimeout(() => t.focus(), 0); }
+    }
+  }
+  function addExpansion(){
+    const title = ($('#addTitle').value || '').trim();
+    const desc = ($('#addDesc').value || '').trim();
+    const module = $('#addModule').value;
+    const priority = $('#addPriority').value;
+    if (!title) { toast('请填写扩充需求标题'); $('#addTitle').focus(); return; }
+    if (!desc) { toast('请填写扩充需求说明'); $('#addDesc').focus(); return; }
+    const id = nextAddedId();
+    state.added.push({
+      id: id, module: validModule(module) ? module : 'M0', title: title.slice(0, 120),
+      priority: validPriority(priority) ? priority : 'P1',
+      segments: [{id: uid('seg'), text: desc}],
+      createdAt: nowISO(), updatedAt: nowISO(), author: state.myName.trim()
+    });
+    openAddForm(false);
+    saveState(); renderAll(); toast('已新增扩充需求 ' + id);
+  }
+
+  function downloadFile(name, content, mime){
+    try {
+      const blob = new Blob([content], {type: mime || 'application/octet-stream'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+    } catch (e) { toast('下载失败：' + e.message); }
+  }
+  function fileStamp(){
+    const d = new Date();
+    const p = n => String(n).padStart(2, '0');
+    return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes());
+  }
+  function exportJson(){
+    const payload = {app: 'edu-task-board', version: 1, exportedAt: nowISO(), state: state};
+    downloadFile('task-cards-backup-' + fileStamp() + '.json', JSON.stringify(payload, null, 2), 'application/json');
+    toast('已导出 JSON 备份');
+  }
+  function jsonForScript(obj){
+    return JSON.stringify(obj).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  }
+  function buildSnapshotHtml(){
+    const clone = document.documentElement.cloneNode(true);
+    const boot = clone.querySelector('#bootstrap');
+    if (boot) boot.textContent = jsonForScript({snapshot: true, state: state});
+    ['#taskList', '#moduleChips', '#stats', '#heroStats'].forEach(sel => {
+      const n = clone.querySelector(sel); if (n) n.innerHTML = '';
+    });
+    const addForm = clone.querySelector('#addForm'); if (addForm) addForm.setAttribute('hidden', '');
+    const search = clone.querySelector('#search'); if (search) search.value = '';
+    const src = clone.querySelector('#sourceFilter'); if (src) src.value = 'all';
+    const pri = clone.querySelector('#priorityFilter'); if (pri) pri.value = 'all';
+    const st = clone.querySelector('#statusFilter'); if (st) st.value = 'all';
+    ['#onlyMine', '#showDeleted'].forEach(sel => { const n = clone.querySelector(sel); if (n) n.checked = false; });
+    const name = clone.querySelector('#myName'); if (name) name.value = '';
+    const save = clone.querySelector('#saveState'); if (save) save.textContent = '只读快照';
+    const toastEl = clone.querySelector('#toast'); if (toastEl) { toastEl.classList.remove('on'); toastEl.textContent = ''; }
+    const body = clone.querySelector('body'); if (body) body.classList.remove('snapshot');
+    const sw = clone.querySelector('#storageWarn'); if (sw) sw.setAttribute('hidden', '');
+    const sb = clone.querySelector('#snapshotBanner');
+    if (sb) {
+      sb.textContent = '最终快照（只读） · 导出于 ' + new Date().toLocaleString('zh-CN', {hour12:false}) + ' · 认领与扩充修改请回到可编辑版 task-cards.html';
+      sb.removeAttribute('hidden');
+    }
+    return '<!DOCTYPE html>\n' + clone.outerHTML;
+  }
+  function exportSnapshot(){
+    const html = buildSnapshotHtml();
+    downloadFile('task-cards-snapshot-' + fileStamp() + '.html', html, 'text/html');
+    toast('已导出最终只读 HTML');
+  }
+  function exportMd(){
+    const lines = ['# 功能任务卡 · 认领板', '', '导出时间：' + new Date().toLocaleString('zh-CN', {hour12:false}), ''];
+    DATA.modules.forEach(m => {
+      lines.push('## ' + m.id + ' ' + m.title, '');
+      allCards().filter(c => c.module === m.id && !c.deleted).forEach(c => {
+        const ci = claimInfo(c.id);
+        lines.push('### ' + c.id + ' [' + c.priority + '] [' + sourceLabel(c.source) + '] ' + c.title);
+        lines.push('- 认领：' + (ci.owner ? ci.owner + '（' + ci.status + '）' : '未认领'));
+        c.originalSegs.forEach(s => lines.push('- 原需求（锁定）：' + s.text));
+        c.expansionSegs.forEach(s => lines.push('- 扩充需求（可改）：' + s.text));
+        lines.push('');
+      });
+    });
+    downloadFile('task-cards-' + fileStamp() + '.md', lines.join('\n'), 'text/markdown');
+    toast('已导出 Markdown 清单');
+  }
+  function importJsonFile(file){
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || ''));
+        const incoming = parsed && parsed.state ? parsed.state : parsed;
+        if (!incoming || typeof incoming !== 'object') throw new Error('文件内容不是任务卡状态');
+        if (!confirm('导入将覆盖本机当前的认领与扩充修改，继续？')) return;
+        state = normalizeState(incoming);
+        editor = null; saveState(); renderAll(); toast('已导入 JSON');
+      } catch (e) { toast('导入失败：' + e.message); }
+    };
+    reader.onerror = () => toast('读取文件失败');
+    reader.readAsText(file, 'utf-8');
+  }
+  function resetAll(){
+    if (!confirm('重置会清空本机的认领与扩充修改，恢复初始 64 条；继续？')) return;
+    try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+    state = defaultState(); editor = null; activeModule = 'all';
+    $('#search').value = ''; $('#sourceFilter').value = 'all'; $('#priorityFilter').value = 'all'; $('#statusFilter').value = 'all';
+    $('#onlyMine').checked = false; $('#showDeleted').checked = false;
+    renderAll(); toast('已重置');
+  }
+
+  function init(){
+    if (SNAPSHOT) {
+      document.body.classList.add('snapshot');
+      const sb = $('#snapshotBanner'); if (sb) sb.hidden = false;
+      $('#storageWarn').hidden = true;
+      state = normalizeState(BOOT.state || defaultState());
+    } else {
+      storageOK = probeStorage();
+      if (!storageOK) $('#storageWarn').hidden = false;
+      state = loadState();
+      if (storageOK) setSaveLabel(state.myName ? '已载入本机状态' : '未保存');
+    }
+    // add module select options
+    const sel = $('#addModule');
+    if (sel) sel.innerHTML = DATA.modules.map(m => '<option value="' + esc(m.id) + '">' + esc(m.id) + ' ' + esc(m.title) + '</option>').join('');
+    renderAll();
+    if (SNAPSHOT) {
+      const t = $('#snapshotBanner'); if (t) { t.removeAttribute('hidden'); }
+    }
+  }
+
+  // Top-level event listeners
+  $('#myName').addEventListener('input', e => {
+    state.myName = e.target.value.slice(0, 30);
+    scheduleSave();
+    if ($('#onlyMine').checked) renderAll();
+  });
+  $('#search').addEventListener('input', () => renderList());
+  $('#sourceFilter').addEventListener('change', () => renderList());
+  $('#priorityFilter').addEventListener('change', () => renderList());
+  $('#statusFilter').addEventListener('change', () => renderList());
+  $('#onlyMine').addEventListener('change', () => renderList());
+  $('#showDeleted').addEventListener('change', () => renderList());
+  $('#modChips').addEventListener('click', e => {
+    const b = e.target.closest('[data-module]'); if (!b) return;
+    activeModule = b.dataset.module; renderModuleChips(); renderList();
+  });
+  $('#btnAddExpansion').addEventListener('click', () => openAddForm($('#addForm').hidden));
+  $('#btnAddCancel').addEventListener('click', () => openAddForm(false));
+  $('#btnAddSave').addEventListener('click', addExpansion);
+  $('#btnExportJson').addEventListener('click', exportJson);
+  $('#btnExportSnapshot').addEventListener('click', exportSnapshot);
+  $('#btnReset').addEventListener('click', resetAll);
+  $('#fileImport').addEventListener('change', e => {
+    const f = e.target.files && e.target.files[0];
+    if (f) importJsonFile(f);
+    e.target.value = '';
+  });
+
+  $('#taskList').addEventListener('click', e => {
+    const b = e.target.closest('[data-action]'); if (!b) return;
+    const action = b.dataset.action; const id = b.dataset.id || ''; const sid = b.dataset.sid || '';
+    if (action === 'claim') doClaim(id);
+    else if (action === 'release') doRelease(id);
+    else if (action === 'change-owner') doChangeOwner(id);
+    else if (action === 'edit-card') editCard(id);
+    else if (action === 'save-card') saveCard(id);
+    else if (action === 'cancel-edit') clearEditor();
+    else if (action === 'delete-card') deleteCard(id);
+    else if (action === 'restore') restoreCard(id);
+    else if (action === 'edit-seg') editSeg(id, sid);
+    else if (action === 'save-seg') saveSeg(id, sid);
+    else if (action === 'del-seg') deleteSeg(id, sid);
+    else if (action === 'new-seg') newSeg(id);
+    else if (action === 'save-newseg') saveNewSeg(id);
+  });
+  $('#taskList').addEventListener('change', e => {
+    const t = e.target;
+    if (t && t.matches && t.matches('[data-claim-status]')) {
+      setClaimStatus(t.dataset.claimStatus, t.value);
+    }
+  });
+
+  // Expose tiny API for testing / console inspection
+  window.__TASK_BOARD__ = {
+    getState: () => state,
+    getAllCards: () => allCards(),
+    renderAll: () => renderAll(),
+    exportSnapshotHtml: () => buildSnapshotHtml(),
+    exportMd: () => exportMd(),
+    setEditor: (v) => { editor = v; renderAll(); }
+  };
+
+  init();
+})();
+</script>
+
+
+</body><div id="immersive-translate-popup" style="all: initial"></div></html>
