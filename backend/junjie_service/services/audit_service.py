@@ -219,11 +219,12 @@ def perform_audit_check(req: AuditCheckRequest, settings: Settings) -> dict[str,
         "target_table": req.target_table,
         "target_id": req.target_id,
         "primary_model": req.primary_model,
-        "input": input_data,
-        "output": output_data,
-        "references": req.references or [],
-        "context": context,
-        "human_confirmation": human_confirmation,
+        # Only the masked copies leave junjie for the external audit workflow.
+        "input": snapshot["input"],
+        "output": snapshot["output"],
+        "references": snapshot["references"],
+        "context": snapshot["context"],
+        "human_confirmation": mask_snapshot(human_confirmation),
     }
 
     unavailable_reason: str | None = None
@@ -317,6 +318,8 @@ def perform_audit_check(req: AuditCheckRequest, settings: Settings) -> dict[str,
     }
     if outcome.status == "approved":
         return {"code": 0, "message": "ok", "data": data}
+    if outcome.status == "pending":
+        return {"code": 4003, "message": "审计待人工复核，未放行", "data": data}
     return {"code": 4003, "message": "审计未通过", "data": data}
 
 

@@ -3,9 +3,10 @@
 Priority: process environment > backend/junjie_service/.env > repo-root .env.
 The service-level .env is ignored by git and is only for local development.
 
-The audit *decision* is owned by zenan_service (EX-01, port 8002). Its
-base URL and review path are configurable here; junjie never stores or uses
-an LLM-provider API key.
+The audit *decision* is produced by zenan's Dify workflow EX-01_审计审核. Its
+base URL and workflow path are configurable here; junjie never stores or uses
+an LLM-provider API key. AUDIT_LLM_SERVICE_TOKEN is the Dify app API key and
+belongs only in untracked local configuration.
 """
 
 from __future__ import annotations
@@ -58,6 +59,7 @@ class Settings:
     audit_llm_review_path: str
     audit_llm_service_token: str
     audit_llm_timeout_seconds: float
+    audit_llm_insecure_tls: bool = False
 
     @property
     def audit_interface_url(self) -> str:
@@ -83,11 +85,11 @@ class Settings:
 def load_settings() -> Settings:
     audit_base_url = os.getenv("AUDIT_LLM_BASE_URL")
     if audit_base_url is None:
-        audit_base_url = os.getenv("AUDIT_SERVICE_BASE_URL", "http://127.0.0.1:8002")
+        audit_base_url = os.getenv("AUDIT_SERVICE_BASE_URL", "https://192.168.2.137/v1")
 
     audit_review_path = os.getenv("AUDIT_LLM_REVIEW_PATH")
     if audit_review_path is None:
-        audit_review_path = os.getenv("AUDIT_LLM_PATH", "/api/zenan/audit/review")
+        audit_review_path = os.getenv("AUDIT_LLM_PATH", "/workflows/run")
 
     return Settings(
         mysql_host=os.getenv("MYSQL_HOST", "127.0.0.1"),
@@ -99,5 +101,6 @@ def load_settings() -> Settings:
         audit_llm_base_url=audit_base_url.strip().rstrip("/"),
         audit_llm_review_path=audit_review_path.strip(),
         audit_llm_service_token=os.getenv("AUDIT_LLM_SERVICE_TOKEN", "").strip(),
-        audit_llm_timeout_seconds=_env_float("AUDIT_LLM_TIMEOUT_SECONDS", 5.0),
+        audit_llm_timeout_seconds=_env_float("AUDIT_LLM_TIMEOUT_SECONDS", 60.0),
+        audit_llm_insecure_tls=_env_bool("AUDIT_LLM_INSECURE_TLS", True),
     )

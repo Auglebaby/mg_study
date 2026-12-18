@@ -324,7 +324,7 @@ function renderCheckResult(response) {
     html += `<div class="reason-box"><strong>风险项</strong>${violations.map((item) => `<div>· ${esc(item)}</div>`).join("")}</div>`;
   }
   if (isMock) {
-    html += `<div class="mock-note">本次没有获得外部审计结论（zenan_service · EX-01 接口未就绪或不可用）；响应按 <code>MOCK_BASE_SERVICES=true</code> 的降级契约返回 <code>approved + MOCK</code>，只验证写前留痕与接口契约，不代表真实内容审核通过。日志详情里的敏感字段已做脱敏。</div>`;
+        html += `<div class="mock-note">本次没有获得外部审计结论（zenan 的 Dify 工作流 EX-01_审计审核 未成功执行或不可用）；响应按 <code>MOCK_BASE_SERVICES=true</code> 的降级契约返回 <code>approved + MOCK</code>，只验证写前留痕与接口契约，不代表真实内容审核通过。日志详情里的敏感字段已做脱敏。</div>`;
   } else if (status === "pending") {
     html += `<div class="mock-note">外部审计接口不可用且 MOCK 未开启；本次没有放行，日志保持 <code>pending</code>，可由审计员人工复核或改判。</div>`;
   }
@@ -561,10 +561,10 @@ async function loadHealth() {
       pill.textContent = "服务在线 · 外部审计";
       if (data.mock_base_services) {
         notice.className = "notice";
-        text.innerHTML = `服务与数据库正常。审计审核由 <strong>zenan_service（EX-01）</strong>负责，junjie 只调用外部接口 <code>${esc(data.external_audit_interface || "")}</code>。当前 <code>MOCK_BASE_SERVICES=true</code>：接口未就绪或调用失败时返回 <code>approved + MOCK</code> 并标记，不代表真实审核通过。`;
+        text.innerHTML = `服务与数据库正常。审计审核由 <strong>zenan 的 Dify 工作流 EX-01_审计审核</strong>负责，junjie 只调用外部接口 <code>${esc(data.external_audit_interface || "")}</code>。当前 <code>MOCK_BASE_SERVICES=true</code>：工作流未成功执行或调用失败时返回 <code>approved + MOCK</code> 并标记，不代表真实审核通过。`;
       } else {
         notice.className = "notice is-ok";
-        text.innerHTML = `服务与数据库正常。审计审核由 <strong>zenan_service（EX-01）</strong>负责，junjie 只调用外部接口 <code>${esc(data.external_audit_interface || "")}</code>。<code>MOCK_BASE_SERVICES=false</code>：接口未就绪或调用失败时返回 <code>pending</code> 并拦截，不会放行。`;
+        text.innerHTML = `服务与数据库正常。审计审核由 <strong>zenan 的 Dify 工作流 EX-01_审计审核</strong>负责，junjie 只调用外部接口 <code>${esc(data.external_audit_interface || "")}</code>。<code>MOCK_BASE_SERVICES=false</code>：工作流未成功执行或调用失败时返回 <code>pending</code> 并拦截，不会放行。`;
       }
     } else if (data.mock_base_services) {
       pill.className = "env-pill";

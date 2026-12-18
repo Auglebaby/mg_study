@@ -79,7 +79,7 @@ def health(request: Request):
         "mock_base_services": settings.mock_base_services,
         "external_audit_configured": settings.audit_interface_configured,
         "external_audit_interface": settings.audit_interface_url or None,
-        "external_audit_owner": "zenan_service · EX-01（审计审核 LLM）",
+        "external_audit_owner": "zenan · Dify 工作流 EX-01_审计审核",
     }
     if database_ok:
         return ok(data)

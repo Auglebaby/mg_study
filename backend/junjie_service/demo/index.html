@@ -36,12 +36,12 @@
         <div>
           <div class="eyebrow">M0-04 / Audit &amp; Trace</div>
           <h1 id="pageTitle">操作审计与 AI 日志</h1>
-          <p class="hero-sub">先留痕，再放行。每一次 AI 动作都记录输入、输出、引用与模型版本；审计由 zenan_service 的审计审核 LLM 判定，任何人工改判都保留原始结论。</p>
+            <p class="hero-sub">先留痕，再放行。每一次 AI 动作都记录输入、输出、引用与模型版本；审计由 zenan 提供的 Dify 工作流 EX-01_审计审核 判定，任何人工改判都保留原始结论。</p>
         </div>
         <div class="hero-stamp" aria-label="任务属性">
           <div class="stamp-row"><span>PRIORITY</span><b>P0</b></div>
           <div class="stamp-row"><span>OWNER</span><b>俊杰</b></div>
-          <div class="stamp-row"><span>AUDIT LLM</span><b>zenan · EX-01</b></div>
+                <div class="stamp-row"><span>AUDIT LLM</span><b>zenan · Dify EX-01</b></div>
           <div class="stamp-row"><span>API</span><b>/api/junjie/audit</b></div>
         </div>
       </section>
@@ -87,7 +87,7 @@
         <div class="section-head">
           <div>
             <h2 id="precheckTitle">写入前审计</h2>
-            <p>先落一条 <code>pending</code> 日志，再调用 <code>zenan_service（EX-01）</code> 的外部审计接口；接口未就绪或不可用时，按 <code>MOCK_BASE_SERVICES</code> 契约处理。</p>
+            <p>先落一条 <code>pending</code> 日志，再调用 zenan 提供的 Dify 工作流 <code>EX-01_审计审核</code>；工作流未成功执行或不可用时，按 <code>MOCK_BASE_SERVICES</code> 契约处理。</p>
           </div>
           <div class="section-id">POST /api/junjie/audit/check</div>
         </div>
@@ -311,7 +311,7 @@ curl "http://127.0.0.1:8005/api/junjie/audit/logs?module=M3_crm&amp;status=rejec
 # 2. 单条日志详情
 curl "http://127.0.0.1:8005/api/junjie/audit/1"
 
-# 3. 写入前审计（zenan_service EX-01 外部审计接口未就绪且 MOCK_BASE_SERVICES=true 时返回 approved + MOCK）
+# 3. 写入前审计（zenan 的 Dify 工作流 EX-01_审计审核 未成功执行且 MOCK_BASE_SERVICES=true 时返回 approved + MOCK）
 curl -X POST "http://127.0.0.1:8005/api/junjie/audit/check" ^
   -H "Content-Type: application/json" ^
   -d "{\"module_name\":\"M3_crm\",\"action_type\":\"db_write\",\"operator_id\":2,\"target_table\":\"crm_lead\",\"target_id\":128,\"primary_model\":\"glm-4-flash\",\"primary_output\":\"建议标记为高意向。\",\"input_snapshot\":\"客户线索 #128\"}"

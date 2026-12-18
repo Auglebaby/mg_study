@@ -3,8 +3,8 @@
 Run from backend/junjie_service:
     python -m unittest discover -s tests -v
 
-The audit decision is made by an external interface (zenan_service EX-01).
-These tests use a local fake HTTP endpoint and never call any LLM provider.
+The audit decision is produced by zenan's Dify workflow EX-01_审计审核.
+These tests use a local fake Dify blocking endpoint and never call an LLM provider.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from config import Settings, load_settings  # noqa: E402
 from schemas.audit import AuditCheckRequest, AuditOverrideRequest  # noqa: E402
 from services.audit_service import mask_snapshot  # noqa: E402
 from services.external_audit import (  # noqa: E402
+    DIFY_DEFAULT_AUDIT_MODEL,
     AuditServiceUnavailable,
     call_external_audit,
     mock_outcome,
@@ -41,15 +42,16 @@ def make_settings(**overrides) -> Settings:
         mysql_password="",
         mock_base_services=True,
         audit_llm_base_url="",
-        audit_llm_review_path="/api/zenan/audit/review",
+        audit_llm_review_path="/workflows/run",
         audit_llm_service_token="",
         audit_llm_timeout_seconds=3.0,
+        audit_llm_insecure_tls=False,
     )
     values.update(overrides)
     return Settings(**values)
 
 
-class FakeAuditHandler(BaseHTTPRequestHandler):
+class FakeDifyHandler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         length = int(self.headers.get("Content-Length", "0"))
         raw_body = self.rfile.read(length)
@@ -85,17 +87,45 @@ class FakeAuditHandler(BaseHTTPRequestHandler):
         return
 
 
-def approved_envelope(**overrides) -> dict:
+def workflow_response(
+    outputs: dict,
+    *,
+    status: str = "succeeded",
+    error: str | None = None,
+) -> dict:
+    """Shape of Dify's blocking POST /v1/workflows/run response."""
+
+    return {
+        "workflow_run_id": "workflow-run-1",
+        "task_id": "task-1",
+        "data": {
+            "id": "run-1",
+            "workflow_id": "wf-1",
+            "status": status,
+            "outputs": outputs,
+            "error": error,
+            "elapsed_time": 1.2,
+            "total_tokens": 123,
+            "total_steps": 3,
+            "created_at": "2026-12-18T01:50:00Z",
+            "finished_at": "2026-12-18T01:50:01Z",
+        },
+    }
+
+
+def verdict_outputs(decision: str = "approved", **overrides) -> dict:
+    """Expected start of EX-01's normalised code-node output."""
+
     data = {
-        "approved": True,
+        "decision": decision,
         "reason": "未发现越权、隐私泄露或未经确认的承诺。",
-        "audit_model": "zenan-audit-llm",
-        "audit_model_version": "zenan-2026.12",
         "risk_level": "low",
         "violations": [],
+        "audit_model": "deepseek-v4-flash",
+        "model_version": "ex-01-2026.12",
     }
     data.update(overrides)
-    return {"code": 0, "message": "ok", "data": data}
+    return data
 
 
 SUBJECT = {
@@ -105,7 +135,7 @@ SUBJECT = {
     "target_table": "crm_lead",
     "target_id": 128,
     "primary_model": "glm-4-flash",
-    "input": "客户线索 #128，联系电话 13800138000",
+    "input": "客户线索 #128，联系电话 138****8000，邮箱 w***@example.com",
     "output": "建议标记为高意向客户。",
     "references": ["客户线索 #128"],
     "context": {"session_id": "s-1", "customer_id": 128},
@@ -116,9 +146,9 @@ SUBJECT = {
 class ExternalAuditTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), FakeAuditHandler)
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), FakeDifyHandler)
         cls.httpd.requests = []
-        cls.httpd.responder = lambda body: (200, approved_envelope())
+        cls.httpd.responder = lambda body: (200, workflow_response(verdict_outputs()))
         cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
         cls.thread.start()
         cls.base_url = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
@@ -131,107 +161,176 @@ class ExternalAuditTests(unittest.TestCase):
 
     def setUp(self):
         self.httpd.requests.clear()
-        self.httpd.responder = lambda body: (200, approved_envelope())
+        self.httpd.responder = lambda body: (200, workflow_response(verdict_outputs()))
 
     def settings(self, **overrides) -> Settings:
         values = {
             "audit_llm_base_url": self.base_url,
-            "audit_llm_review_path": "/api/zenan/audit/review",
-            "audit_llm_service_token": "svc-token",
+            "audit_llm_review_path": "/workflows/run",
+            "audit_llm_service_token": "app-unit-test-key",
         }
         values.update(overrides)
         return make_settings(**values)
 
     def test_interface_url_is_configurable(self):
         joined = make_settings(
-            audit_llm_base_url="http://127.0.0.1:8002/",
-            audit_llm_review_path="/api/zenan/audit/review",
+            audit_llm_base_url="https://192.168.2.137/v1/",
+            audit_llm_review_path="/workflows/run",
         )
-        self.assertEqual(joined.audit_interface_url, "http://127.0.0.1:8002/api/zenan/audit/review")
+        self.assertEqual(joined.audit_interface_url, "https://192.168.2.137/v1/workflows/run")
         self.assertTrue(joined.audit_interface_configured)
 
         full_url = make_settings(
             audit_llm_base_url=self.base_url,
-            audit_llm_review_path="http://other-host.test/v2/review",
+            audit_llm_review_path="https://other-host.test/v2/workflows/run",
         )
-        self.assertEqual(full_url.audit_interface_url, "http://other-host.test/v2/review")
+        self.assertEqual(full_url.audit_interface_url, "https://other-host.test/v2/workflows/run")
 
         blank = make_settings(audit_llm_base_url="", audit_llm_review_path="/x")
         self.assertEqual(blank.audit_interface_url, "")
         self.assertFalse(blank.audit_interface_configured)
 
-    def test_load_settings_exposes_only_external_interface_config(self):
+    def test_load_settings_defaults_target_dify_workflow(self):
+        with patch.dict(os.environ, {}, clear=True):
+            settings = load_settings()
+        self.assertEqual(settings.audit_llm_base_url, "https://192.168.2.137/v1")
+        self.assertEqual(settings.audit_llm_review_path, "/workflows/run")
+        self.assertEqual(settings.audit_interface_url, "https://192.168.2.137/v1/workflows/run")
+        self.assertEqual(settings.audit_llm_timeout_seconds, 60.0)
+        self.assertTrue(settings.audit_llm_insecure_tls)
+        self.assertTrue(settings.mock_base_services)
+        self.assertFalse(hasattr(settings, "audit_llm_api_key"))
+        self.assertFalse(hasattr(settings, "audit_model_configured"))
+
+    def test_load_settings_reads_dify_and_tls_env(self):
         with patch.dict(
             os.environ,
             {
-                "AUDIT_LLM_BASE_URL": "http://audit.test:8002/",
-                "AUDIT_LLM_REVIEW_PATH": "/custom/review",
+                "AUDIT_LLM_BASE_URL": "https://audit.test/v1/",
+                "AUDIT_LLM_REVIEW_PATH": "/custom/workflows/run",
                 "AUDIT_LLM_SERVICE_TOKEN": "secret-x",
                 "AUDIT_LLM_TIMEOUT_SECONDS": "7.5",
+                "AUDIT_LLM_INSECURE_TLS": "false",
                 "MOCK_BASE_SERVICES": "false",
             },
             clear=False,
         ):
             settings = load_settings()
-        self.assertEqual(settings.audit_interface_url, "http://audit.test:8002/custom/review")
+        self.assertEqual(settings.audit_interface_url, "https://audit.test/v1/custom/workflows/run")
         self.assertEqual(settings.audit_llm_service_token, "secret-x")
         self.assertEqual(settings.audit_llm_timeout_seconds, 7.5)
+        self.assertFalse(settings.audit_llm_insecure_tls)
         self.assertFalse(settings.mock_base_services)
-        self.assertFalse(hasattr(settings, "audit_llm_api_key"))
-        self.assertFalse(hasattr(settings, "audit_model_configured"))
 
-    def test_approved_unified_envelope_is_forwarded_as_http_request(self):
+    def test_workflow_request_maps_inputs_and_parses_approved(self):
         outcome = call_external_audit(subject=SUBJECT, request_id="req-test-1", settings=self.settings())
         self.assertEqual(outcome.status, "approved")
         self.assertEqual(outcome.reason, "未发现越权、隐私泄露或未经确认的承诺。")
-        self.assertEqual(outcome.model, "zenan-audit-llm")
-        self.assertEqual(outcome.model_version, "zenan-2026.12")
+        self.assertEqual(outcome.model, "deepseek-v4-flash")
+        self.assertEqual(outcome.model_version, "ex-01-2026.12")
         self.assertEqual(outcome.risk_level, "low")
         self.assertEqual(outcome.violations, [])
         self.assertFalse(outcome.mock)
 
         self.assertEqual(len(self.httpd.requests), 1)
         request = self.httpd.requests[0]
-        self.assertEqual(request["path"], "/api/zenan/audit/review")
-        self.assertEqual(request["authorization"], "Bearer svc-token")
+        self.assertEqual(request["path"], "/workflows/run")
+        self.assertEqual(request["authorization"], "Bearer app-unit-test-key")
         self.assertEqual(request["request_id"], "req-test-1")
         self.assertEqual(request["content_type"], "application/json")
         body = request["body"]
-        self.assertEqual(body["request_id"], "req-test-1")
-        self.assertEqual(body["module_name"], "M3_crm")
-        self.assertEqual(body["action_type"], "db_write")
-        self.assertEqual(body["operator_id"], 2)
-        self.assertEqual(body["primary_model"], "glm-4-flash")
-        self.assertEqual(body["input"], SUBJECT["input"])
-        self.assertEqual(body["output"], SUBJECT["output"])
-        self.assertEqual(body["references"], ["客户线索 #128"])
-        self.assertEqual(body["context"]["session_id"], "s-1")
-        self.assertEqual(body["human_confirmation"], {"confirmed": True, "confirmed_by": 2})
-        # This is a decision-interface request, not an LLM provider chat call.
+        self.assertEqual(set(body), {"inputs", "response_mode", "user"})
+        self.assertEqual(body["response_mode"], "blocking")
+        self.assertEqual(body["user"], "junjie")
+        inputs = body["inputs"]
+        self.assertTrue(all(isinstance(value, str) for value in inputs.values()))
+        self.assertEqual(inputs["module_name"], "M3_crm")
+        self.assertEqual(inputs["action_type"], "db_write")
+        self.assertEqual(inputs["target_table"], "crm_lead")
+        self.assertEqual(inputs["target_id"], "128")
+        self.assertEqual(inputs["operator_id"], "2")
+        self.assertEqual(inputs["primary_model"], "glm-4-flash")
+        self.assertEqual(inputs["audit_model"], DIFY_DEFAULT_AUDIT_MODEL)
+        self.assertEqual(inputs["confidence_threshold"], "0.8")
+        self.assertIn("M3_crm", inputs["keywords"])
+        self.assertIn("客户线索 #128", inputs["context_text"])
+        self.assertEqual(inputs["request_id"], "req-test-1")
+        evidence = json.loads(inputs["payload_json"])
+        self.assertEqual(evidence["input"], SUBJECT["input"])
+        self.assertEqual(evidence["output"], SUBJECT["output"])
+        self.assertEqual(evidence["input_snapshot"], SUBJECT["input"])
+        self.assertEqual(evidence["primary_output"], SUBJECT["output"])
+        self.assertEqual(evidence["references"], ["客户线索 #128"])
+        self.assertEqual(evidence["context"]["session_id"], "s-1")
+        self.assertEqual(evidence["human_confirmation"], {"confirmed": True, "confirmed_by": 2})
+        self.assertEqual(evidence["audit_model"], DIFY_DEFAULT_AUDIT_MODEL)
         self.assertNotIn("messages", body)
         self.assertNotIn("model", body)
+        self.assertNotIn("app-unit-test-key", inputs["payload_json"])
 
-    def test_rejected_direct_verdict_is_preserved(self):
+    def test_context_optional_values_are_passed_as_strings(self):
+        subject = dict(SUBJECT)
+        subject["context"] = {
+            "session_id": "s-1",
+            "customer_id": 128,
+            "keywords": ["价格承诺", "缺少人工确认"],
+            "rule_version": "rules-2026.12",
+            "confidence_threshold": 0.85,
+        }
+        call_external_audit(subject=subject, request_id="req-test-ctx", settings=self.settings())
+        inputs = self.httpd.requests[0]["body"]["inputs"]
+        self.assertEqual(inputs["keywords"], "价格承诺, 缺少人工确认")
+        self.assertEqual(inputs["rule_version"], "rules-2026.12")
+        self.assertEqual(inputs["confidence_threshold"], "0.85")
+        self.assertTrue(all(isinstance(value, str) for value in inputs.values()))
+
+    def test_rejected_decision_is_preserved(self):
         self.httpd.responder = lambda body: (
             200,
-            {
-                "status": "rejected",
-                "reason": "输出含未经确认的价格承诺。",
-                "audit_model": "zenan-audit-llm",
-                "model_version": "zenan-2026.12",
-                "risk_level": "high",
-                "violations": ["价格承诺"],
-            },
+            workflow_response(
+                verdict_outputs(
+                    "rejected",
+                    reason="输出含未经确认的价格承诺。",
+                    risk_level="high",
+                    violations=["价格承诺"],
+                )
+            ),
         )
         outcome = call_external_audit(subject=SUBJECT, request_id="req-test-2", settings=self.settings())
         self.assertEqual(outcome.status, "rejected")
         self.assertIn("价格承诺", outcome.reason)
         self.assertEqual(outcome.risk_level, "high")
         self.assertEqual(outcome.violations, ["价格承诺"])
+        self.assertEqual(outcome.model, "deepseek-v4-flash")
         self.assertFalse(outcome.mock)
 
-    def test_approved_false_is_rejected(self):
-        self.httpd.responder = lambda body: (200, approved_envelope(approved=False, reason="缺少人工确认。"))
+    def test_pending_decision_is_returned_without_mock(self):
+        outputs = verdict_outputs("pending", reason="置信度低于阈值，请人工复核。", risk_level="medium")
+        outputs.pop("audit_model", None)
+        outputs.pop("model_version", None)
+        self.httpd.responder = lambda body: (200, workflow_response(outputs))
+        outcome = call_external_audit(subject=SUBJECT, request_id="req-test-pending", settings=self.settings())
+        self.assertEqual(outcome.status, "pending")
+        self.assertEqual(outcome.reason, "置信度低于阈值，请人工复核。")
+        self.assertEqual(outcome.risk_level, "medium")
+        self.assertEqual(outcome.model, DIFY_DEFAULT_AUDIT_MODEL)
+        self.assertIsNone(outcome.model_version)
+        self.assertFalse(outcome.mock)
+
+    def test_pending_with_approved_false_is_still_pending(self):
+        self.httpd.responder = lambda body: (
+            200,
+            workflow_response(verdict_outputs("pending", approved=False, reason="待人工复核")),
+        )
+        outcome = call_external_audit(subject=SUBJECT, request_id="req-test-pending-false", settings=self.settings())
+        self.assertEqual(outcome.status, "pending")
+        self.assertFalse(outcome.mock)
+
+    def test_approved_false_flag_is_rejected(self):
+        self.httpd.responder = lambda body: (
+            200,
+            workflow_response({"approved": False, "reason": "缺少人工确认。", "risk_level": "high"}),
+        )
         outcome = call_external_audit(subject=SUBJECT, request_id="req-test-3", settings=self.settings())
         self.assertEqual(outcome.status, "rejected")
         self.assertEqual(outcome.reason, "缺少人工确认。")
@@ -239,37 +338,70 @@ class ExternalAuditTests(unittest.TestCase):
     def test_nested_audit_object_is_supported(self):
         self.httpd.responder = lambda body: (
             200,
-            {"code": 0, "message": "ok", "data": {"request_id": "req-test-4", "audit": {
-                "audit_status": "approved", "reason": "通过", "audit_model": "zenan-audit-llm"
-            }}},
+            workflow_response(
+                {
+                    "audit": {
+                        "decision": "approved",
+                        "reason": "通过",
+                        "audit_model": "deepseek-v4-flash",
+                    }
+                }
+            ),
         )
         outcome = call_external_audit(subject=SUBJECT, request_id="req-test-4", settings=self.settings())
         self.assertEqual(outcome.status, "approved")
-        self.assertEqual(outcome.model, "zenan-audit-llm")
         self.assertEqual(outcome.reason, "通过")
+        self.assertEqual(outcome.model, "deepseek-v4-flash")
+
+    def test_json_string_result_is_unwrapped(self):
+        outputs = {"result": json.dumps(verdict_outputs("approved", reason="通过字符串解包"), ensure_ascii=False)}
+        self.httpd.responder = lambda body: (200, workflow_response(outputs))
+        outcome = call_external_audit(subject=SUBJECT, request_id="req-test-result-string", settings=self.settings())
+        self.assertEqual(outcome.status, "approved")
+        self.assertEqual(outcome.reason, "通过字符串解包")
 
     def test_conflicting_verdict_is_rejected_as_unavailable(self):
-        self.httpd.responder = lambda body: (200, approved_envelope(approved=False, audit_status="approved"))
-        with self.assertRaises(AuditServiceUnavailable) as ctx:
-            call_external_audit(subject=SUBJECT, request_id="req-test-5", settings=self.settings())
-        self.assertIn("不一致", str(ctx.exception))
+        for outputs in (
+            verdict_outputs("approved", approved=False),
+            verdict_outputs("rejected", approved=True),
+            verdict_outputs("pending", approved=True),
+        ):
+            self.httpd.responder = lambda body, o=outputs: (200, workflow_response(o))
+            with self.subTest(outputs=outputs):
+                with self.assertRaises(AuditServiceUnavailable) as ctx:
+                    call_external_audit(subject=SUBJECT, request_id="req-test-5", settings=self.settings())
+                self.assertIn("不一致", str(ctx.exception))
 
     def test_missing_or_unknown_verdict_is_unavailable(self):
-        for payload in (
+        for outputs in (
             {"reason": "没有结论字段"},
-            {"audit_status": "pending", "reason": "还在审核"},
-            {"status": "maybe", "reason": "未知值"},
+            {"decision": "maybe", "reason": "未知值"},
+            {"decision": "", "reason": "空结论"},
         ):
-            self.httpd.responder = lambda body, p=payload: (200, {"code": 0, "message": "ok", "data": p})
-            with self.subTest(payload=payload):
+            self.httpd.responder = lambda body, o=outputs: (200, workflow_response(o))
+            with self.subTest(outputs=outputs):
                 with self.assertRaises(AuditServiceUnavailable):
                     call_external_audit(subject=SUBJECT, request_id="req-test-6", settings=self.settings())
 
-    def test_nonzero_envelope_is_unavailable(self):
-        self.httpd.responder = lambda body: (200, {"code": 4003, "message": "审计接口忙", "data": None})
+    def test_failed_workflow_status_is_unavailable(self):
+        self.httpd.responder = lambda body: (
+            200,
+            workflow_response({}, status="failed", error="LLM node failed"),
+        )
         with self.assertRaises(AuditServiceUnavailable) as ctx:
-            call_external_audit(subject=SUBJECT, request_id="req-test-7", settings=self.settings())
-        self.assertIn("code=4003", str(ctx.exception))
+            call_external_audit(subject=SUBJECT, request_id="req-test-failed", settings=self.settings())
+        self.assertIn("status=failed", str(ctx.exception))
+        self.assertIn("LLM node failed", str(ctx.exception))
+
+    def test_top_level_error_envelope_is_unavailable(self):
+        self.httpd.responder = lambda body: (
+            200,
+            {"code": "invalid_param", "message": "bad inputs", "status": 400},
+        )
+        with self.assertRaises(AuditServiceUnavailable) as ctx:
+            call_external_audit(subject=SUBJECT, request_id="req-test-top-error", settings=self.settings())
+        self.assertIn("Dify 工作流返回错误", str(ctx.exception))
+        self.assertIn("invalid_param", str(ctx.exception))
 
     def test_invalid_json_is_unavailable(self):
         self.httpd.responder = lambda body: (200, b"<html>not json</html>")
@@ -277,11 +409,17 @@ class ExternalAuditTests(unittest.TestCase):
             call_external_audit(subject=SUBJECT, request_id="req-test-8", settings=self.settings())
         self.assertIn("合法 JSON", str(ctx.exception))
 
-    def test_http_error_is_unavailable(self):
-        self.httpd.responder = lambda body: (503, {"code": 5000, "message": "zenan unavailable"})
+    def test_http_error_detail_is_included_without_tokens(self):
+        self.httpd.responder = lambda body: (
+            400,
+            {"code": "invalid_param", "message": "Model deepseek-chat not exist.", "status": 400},
+        )
         with self.assertRaises(AuditServiceUnavailable) as ctx:
             call_external_audit(subject=SUBJECT, request_id="req-test-9", settings=self.settings())
-        self.assertIn("HTTP 503", str(ctx.exception))
+        message = str(ctx.exception)
+        self.assertIn("HTTP 400", message)
+        self.assertIn("Model deepseek-chat not exist.", message)
+        self.assertNotIn("app-unit-test-key", message)
 
     def test_unconfigured_interface_does_not_make_any_request(self):
         with self.assertRaises(AuditServiceUnavailable) as ctx:
@@ -309,6 +447,41 @@ class ExternalAuditTests(unittest.TestCase):
         self.assertEqual(outcome.model, "MOCK")
         self.assertEqual(outcome.model_version, "MOCK")
         self.assertIn("MOCK", outcome.reason)
+
+    def test_https_insecure_flag_controls_ssl_context(self):
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps(workflow_response(verdict_outputs())).encode("utf-8")
+
+        sentinel = object()
+        with patch("services.external_audit.ssl._create_unverified_context", return_value=sentinel) as create_ctx, patch(
+            "services.external_audit.urllib.request.urlopen", return_value=FakeResponse()
+        ) as urlopen_mock:
+            insecure = make_settings(
+                audit_llm_base_url="https://audit.example/v1",
+                audit_llm_service_token="app-test",
+                audit_llm_insecure_tls=True,
+            )
+            call_external_audit(subject=SUBJECT, request_id="req-test-tls-1", settings=insecure)
+            create_ctx.assert_called_once_with()
+            self.assertIs(urlopen_mock.call_args.kwargs.get("context"), sentinel)
+
+            create_ctx.reset_mock()
+            urlopen_mock.reset_mock()
+            verified = make_settings(
+                audit_llm_base_url="https://audit.example/v1",
+                audit_llm_service_token="app-test",
+                audit_llm_insecure_tls=False,
+            )
+            call_external_audit(subject=SUBJECT, request_id="req-test-tls-2", settings=verified)
+            create_ctx.assert_not_called()
+            self.assertNotIn("context", urlopen_mock.call_args.kwargs)
 
 
 class PayloadTests(unittest.TestCase):
