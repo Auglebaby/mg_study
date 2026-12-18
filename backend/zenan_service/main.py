@@ -1,0 +1,125 @@
+"""zenan_service 入口：独立模型审计 + 写操作安全（FastAPI）。"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import Optional
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+_SERVICE_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _SERVICE_DIR.parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from backend.zenan_service.config import Settings  # noqa: E402
+from backend.zenan_service.db import Database  # noqa: E402
+from backend.zenan_service.errors import WriteOpsError  # noqa: E402
+from backend.zenan_service.routers.audit import router as audit_router  # noqa: E402
+from backend.zenan_service.routers.extraction import compat_router as extraction_compat_router, router as extraction_router  # noqa: E402
+from backend.zenan_service.routers.sources import router as sources_router  # noqa: E402
+from backend.zenan_service.routers.write_ops import router as write_ops_router  # noqa: E402
+from backend.zenan_service.services.audit_dify_client import DifyAuditClient, MockAuditClient  # noqa: E402
+from backend.zenan_service.services.audit_service import AuditService  # noqa: E402
+from backend.zenan_service.services.extraction_service import ExtractionService  # noqa: E402
+from backend.zenan_service.services.source_service import SourceService  # noqa: E402
+from backend.zenan_service.services.write_ops_service import WriteOpsService  # noqa: E402
+
+
+def _short_errors(errors) -> str:
+    parts = []
+    for err in errors:
+        loc = ".".join(str(item) for item in err.get("loc", ()) if item != "body")
+        parts.append(f"{loc}: {err.get('msg', 'invalid')}" if loc else str(err.get("msg", "invalid")))
+    return "; ".join(parts)[:300] or "请求体不合法"
+
+
+def create_app(
+    settings: Optional[Settings] = None,
+    audit_service: Optional[AuditService] = None,
+    write_ops_service: Optional[WriteOpsService] = None,
+    source_service: Optional[SourceService] = None,
+    extraction_service: Optional[ExtractionService] = None,
+) -> FastAPI:
+    settings = settings or Settings.from_env()
+    app = FastAPI(title="zenan_service", version=settings.service_version)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    if audit_service is None:
+        if settings.mock_base_services:
+            audit_service = AuditService(settings, MockAuditClient(), audit_model=MockAuditClient.audit_model)
+        else:
+            audit_service = AuditService(settings, DifyAuditClient(settings), audit_model=settings.audit_model_name)
+    db = Database(settings)
+    if write_ops_service is None:
+        write_ops_service = WriteOpsService(settings, db, audit_service)
+    if source_service is None:
+        source_service = SourceService(settings, db)
+    if extraction_service is None:
+        extraction_service = ExtractionService(settings)
+    app.state.settings = settings
+    app.state.audit_service = audit_service
+    app.state.db = db
+    app.state.write_ops_service = write_ops_service
+    app.state.source_service = source_service
+    app.state.extraction_service = extraction_service
+    app.include_router(audit_router)
+    app.include_router(write_ops_router)
+    app.include_router(sources_router)
+    app.include_router(extraction_router)
+    app.include_router(extraction_compat_router)
+
+    @app.get("/health")
+    def health():
+        return {
+            "code": 0,
+            "message": "ok",
+            "data": {
+                "status": "ok",
+                "service": settings.service_name,
+                "version": settings.service_version,
+                "audit_mode": "mock" if settings.mock_base_services else "dify",
+                "audit_app": settings.audit_app_name,
+                "write_ops": "enabled",
+                "source_input": "enabled",
+                "extraction": "enabled",
+                "llm_extract_mode": "mock" if settings.mock_base_services else "dify",
+            },
+        }
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_handler(request: Request, exc: RequestValidationError):
+        return JSONResponse(
+            status_code=400,
+            content={"code": 4001, "message": f"参数校验失败: {_short_errors(exc.errors())}", "data": None},
+        )
+
+    @app.exception_handler(WriteOpsError)
+    async def _write_ops_handler(request: Request, exc: WriteOpsError):
+        return JSONResponse(status_code=exc.http_status, content=exc.to_body())
+
+    @app.exception_handler(Exception)
+    async def _unhandled_handler(request: Request, exc: Exception):
+        return JSONResponse(
+            status_code=500,
+            content={"code": 5000, "message": "服务内部异常", "data": None},
+        )
+
+    return app
+
+
+app = create_app()
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    settings = Settings.from_env()
+    uvicorn.run(app, host="127.0.0.1", port=settings.port)

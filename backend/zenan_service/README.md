@@ -1,0 +1,244 @@
+# zenan_service — 独立模型审计 + 写操作安全 + 信息抽取服务
+
+智选留学平台的应用服务之一（紫南同学负责，端口 `8002`），包含四块能力：
+
+1. **EX-01 独立模型审计**：在主模型（M1/M2/M3…）完成操作后，由**独立审计模型**只读复核，返回 `approved` / `rejected` / `pending`；只有 `approved` 才允许调用方继续写库。审计模型**不直连大模型**，走 Dify 共享实例里的 `EX-01_audit_review` 工作流（模型走 Dify 的模型配置）。Dify 侧文件见 `dify/zenan/EX-01_audit_review.yml`，使用说明见 `dify/zenan/README.md`。
+2. **M3-12 写操作安全机制**：所有改库操作走「预案 preview（只读）→ 用户确认 confirm（一次性令牌）→ 独立模型审计 → 事务写库 → 操作日志 → 可选补偿」。助手（LLM）只能生成预案，不能直接写库。
+3. **M1-01 多格式输入与预处理**：单条粘贴文本、文件上传（txt/md/docx/pdf/xlsx/csv）、Excel/CSV 导入、**语音输入**（Dify 内置 `/audio-to-text` 转写）→ 解析后落 `customer_source`（zenan 自有表）。
+4. **M1-02 信息抽取与标准化**：规则抽取 + Dify LLM 抽取（EX-02）双通道比对合并；标准字段统一口径；每字段带原文 evidence；冲突保留候选并标 `ambiguous` / `needs_review`。
+
+> 面向使用者的操作说明：
+> - EX-01：[docs/EX-01_独立模型审计_使用说明.md](../../docs/EX-01_独立模型审计_使用说明.md)
+> - M3-12：[docs/M3-12_写操作安全机制_使用说明.md](../../docs/M3-12_写操作安全机制_使用说明.md)
+> - M1-01/M1-02：[docs/M1-01-M1-02_多格式输入与信息抽取_使用说明.md](../../docs/M1-01-M1-02_多格式输入与信息抽取_使用说明.md)
+
+## 调用链
+
+### EX-01 独立模型审计
+
+```
+业务模块(M1/M2/M3)
+  POST /api/zenan/audit/evaluate
+    → 确定性校验（模型隔离 / 提示词注入）      ← 不通过直接 rejected，不请求 LLM
+    → 脱敏 + 截断（手机/邮箱/身份证/密码/Token，默认 20000 字符）
+    → Dify /v1/workflows/run → EX-01_audit_review
+    → 审计模型（Dify 的 LLM 节点）→ Code 规范化 → outputs
+    → 后台二次映射（approved 需 confidence ≥ 阈值）→ 返回
+```
+
+### M3-12 写操作安全
+
+```
+用户聊天（识别到改库意图）
+  → 助手调用 POST /api/zenan/write-ops/preview（只读）
+      → 权限 / 状态机 / 必填字段校验 → 生成 before/after/changes + request_id + 一次性 confirm_token（10 分钟）
+  → 用户在新一轮聊天中确认（前端确认卡片或回复“确认”）
+  → 编排层确认处理器调用 POST /api/zenan/write-ops/confirm（不是 LLM 工具）
+      → 校验会话/操作人/角色/令牌/预案指纹（状态漂移即失效）
+      → 调独立模型审计（复用 EX-01 的 AuditService）
+      → 仅 audit_status=approved 才在事务内写库；rejected/pending/不可用均不写库
+  → 操作事件日志 + 可选管理员/经理补偿（24 小时内）
+```
+
+> 团队约定（见 `docs/TEAM_DEV_GUIDE.md`）：写库动作必须经过审计且人的明确确认；聊天识别意图之外，涉及重要表单的操作不能只靠模糊聊天猜测，需结构化预案/表单补全精确参数。confirm / cancel 不得注册为 LLM 可自由调用的工具。
+
+### M1-01 多格式输入与预处理 + M1-02 信息抽取与标准化
+
+```
+输入（文本 / 文件 / Excel-CSV / 语音 / record）
+  → 确定性解析（txt·md·docx·pdf·xlsx·csv；语音先走 Dify /audio-to-text）
+  → customer_source 落库（parse_status=success|failed，raw_content + parse_result{segments, text, meta}）
+  → 规则抽取（标签 / 正则 / 关键词 / 结构化列）
+  → LLM 抽取（EX-02_profile_extract，Dify 工作流 → outputs.extraction_result）
+  → 比对合并（一致合并；冲突 ambiguous 保留双候选；仅一侧有则保留；LLM quote 原文校验）
+  → 写回 parse_result.extraction；字段带 evidence / sources / status / confidence
+```
+
+- 解析阶段**不调用 LLM、不让 LLM 改写原文**；LLM 只用于语音转写（Dify 内置）和字段抽取（EX-02）。
+- 输入接口默认 `auto_extract=true`，落库后自动跑规则+LLM 抽取并写回；抽取失败不影响已落库 source，只在 `parse_result.warnings` 追加提示。可传 `auto_extract=false` 关闭。
+- `MOCK_BASE_SERVICES=true` 时 LLM 抽取走规则、`meta.llm_status="mock"`；真实模式需配 `DIFY_API_KEY_ZENAN_EXTRACT`（不回退审计 key），未配时 `llm_status="not_configured"`、Dify 失败降级为 `llm_status="failed"`，规则结果照常返回。
+- 语音转写走 Dify 内置 `POST {dify_base_url}/audio-to-text`（multipart `file` + `user`，使用 Dify 工作空间默认语音转文字模型），**不需要 EX-03 工作流**；支持 mp3/mp4/mpeg/mpga/m4a/wav/webm；Mock 模式或未配 key 时返回明确错误、不伪造转写。
+- 详细字段口径、合并规则见 `docs/M1-02_信息抽取与标准化_方案.md`；Dify 侧见 `dify/zenan/README.md`（EX-02）。
+
+## 接口：EX-01 独立模型审计
+
+`POST /api/zenan/audit/evaluate`
+
+请求体：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| module_name | string | 是 | 发起模块，如 `M1_profile` |
+| operator_id | int | 否 | 操作人 ID |
+| action_type | string | 是 | `db_write` / `db_read` / `llm_audit` / `manual_override` / `high_risk` |
+| target_table | string | 否 | 目标表；写库时建议必填 |
+| target_id | int | 否 | 目标记录 ID |
+| primary_model | string | 是 | 执行操作的主模型名（不能与审计模型相同） |
+| payload | object | 否 | 待审计操作快照（`user_input` / `before` / `after` / `request_id` / `keywords` / `retrieved_context` 等） |
+
+响应结构：`{"code": ..., "message": ..., "data": {...}}`
+
+| 场景 | HTTP | code | data.audit_status |
+| --- | --- | --- | --- |
+| 审计通过 | 200 | 0 | `approved` |
+| 审计驳回（模型判定 / 同模型 / 注入） | 200 | 4003 | `rejected` |
+| 转人工（needs_human / 低置信度 / 输出无法解析） | 200 | 0 | `pending` |
+| Dify 不可用或超时（降级） | 200 | 5000 | `pending` |
+| 参数校验失败 | 400 | 4001 | `null` |
+| 服务内部异常 | 500 | 5000 | `null` |
+
+> **调用方必须判断 `data.audit_status == "approved"` 才继续写库**；不要只看 `code == 0`，因为 `pending` 也是 code 0。
+
+`data` 字段：`audit_status`、`audit_model`、`audit_reason`、`risk_level`（low/medium/high）、`violations`（如 `AUDIT_MODEL_SAME_AS_PRIMARY`、`PROMPT_INJECTION_SUSPECTED`、`LOW_CONFIDENCE`、`NEEDS_HUMAN`、`AUDIT_LLM_UNAVAILABLE`、`AUDIT_OUTPUT_INVALID`）、`suggested_fix`、`confidence`、`latency_ms`、`request_id`、`prompt_version`、`truncated`、`audit_log_id`（预留，当前为 null）。
+
+## 接口：M3-12 写操作安全
+
+前缀 `/api/zenan/write-ops`，统一返回 `{"code": ..., "message": ..., "data": {...}}`。
+
+| 接口 | 方法 | 作用 |
+| --- | --- | --- |
+| `/catalog` | GET | 列出已注册的写操作 Action（当前：`crm.lead.update_status`） |
+| `/preview` | POST | 生成写操作预案 + 一次性确认令牌（不写业务表） |
+| `/confirm` | POST | 校验令牌/会话/操作人/权限/状态机/预案指纹 → 审计 → 事务写库（幂等） |
+| `/cancel` | POST | 取消未执行的预案（已取消幂等返回 `already_cancelled`） |
+| `/compensate/preview` | POST | 针对已执行操作发起补偿预案（仅 admin/manager，24h 窗口内） |
+| `/{request_id}` | GET | 查询操作状态与事件流（不返回 `confirm_token`） |
+
+写操作错误/状态映射：
+
+| 场景 | HTTP | code | data.status |
+| --- | --- | --- | --- |
+| 预案生成成功 / 取消失败前校验通过 | 200 | 0 | `pending_confirm` / `cancelled` |
+| 确认成功（审计通过并写库） | 200 | 0 | `executed` |
+| 确认幂等重放（已执行） | 200 | 0 | `executed`（`duplicate=true`） |
+| 审计转人工/低置信度/输出无效 | 200 | 0 | `pending_audit`（不写库，可补齐后重试） |
+| 审计驳回（模型判定 / 同模型 / 注入） | 200 | 4003 | `rejected` |
+| 参数/状态机/会话校验失败 | 400 | 4001 | null |
+| 权限不足 / 越权拦截 | 403 | 4030 | null |
+| 写操作不存在 | 404 | 4040 | null |
+| 令牌过期或已用 / 数据/状态冲突 / 预案过期 | 409 | 4090 | null 或已标记 `failed` |
+| 写库失败 / 内部异常 | 500 | 5000 | null |
+| 审计不可用/超时（降级转人工） | 503 | 5000 | `pending_audit` |
+
+> **调用方必须判断 `data.status == "executed"` 才视为已写库**。`code=0` 的 `pending_audit` 不写库；`code=4003` 时 `data.status=rejected` 也不写库。
+
+当前 Action：`crm.lead.update_status`（Owner 表 `crm_lead`）
+- 状态机：`new → contacting → qualified → signed`；任意非终态 `→ lost`；`signed` / `lost` 为终态不可再流转。
+- 必填：`lead_id`、`target_status`；`lost` 必须 `params.lost_reason`；`high_risk`（`qualified→signed` 或 `→lost`）必须请求体 `reason`。
+- 权限：`admin` / `manager` 任意线索；`employee` 仅本人负责（`crm_lead.owner_employee_id == operator_id`）；`team_leader` / `student` 拒绝。
+- `action_type`：`high_risk`（`qualified→signed`、`→lost`）否则 `db_write`。
+- 补偿：仅 `admin` / `manager`，原操作必须 `executed` 且未补偿、确认时间在窗口内（默认 1440 分钟），且当前目标状态仍等于原操作 `after` 才能恢复；`operation_kind=compensate` 的补偿记录执行后原记录变 `compensated`。
+
+数据表：`write_operation_log`、`write_operation_event`，DDL 在 `sql/zenan_ddl.sql`（MySQL 8.0，`CREATE TABLE IF NOT EXISTS`，只增不改删）。数据库连接复用 `DB_DSN` 或 `MYSQL_*`；连接失败时按 `ZENAN_DB_FALLBACK` 降级本地 SQLite（`backend/zenan_service/data/zenan_dev.db`，自动建表，仅自测用）。
+
+## 接口：M1-01 多格式输入与 M1-02 信息抽取
+
+前缀 `/api/zenan`，统一返回 `{"code": ..., "message": ..., "data": {...}}`。
+
+| 接口 | 方法 | 作用 |
+| --- | --- | --- |
+| `/sources/text` | POST | 单条文本输入（`content`、可选 `source_type=text|manual`、`operator_id`、`auto_extract=true`） |
+| `/sources/voice` | POST | multipart 上传音频（`file`、`operator_id`、`auto_extract=true`）→ Dify `/audio-to-text` 转写并落 `customer_source` |
+| `/sources/file` | POST | multipart 上传文件（`file`、`operator_id`、`auto_extract=true`）；txt/md/docx/pdf 落一条 source；xlsx/csv 每行一条 source（返回 `items`，不做同步 LLM 抽取） |
+| `/sources/import` | POST | 已解析 record dict（`record`、`operator_id`、`auto_extract=true`）落一条 source |
+| `/sources` | GET | 源记录列表（`operator_id`、`limit`） |
+| `/sources/templates/profile.csv`、`/sources/templates/profile.xlsx` | GET | 模板下载（17 列标准表头） |
+| `/sources/{source_id}` | GET | 源记录详情（含 `parse_result.segments` / `parse_result.extraction`） |
+| `/extraction/extract` | POST | 规则+LLM 双通道抽取（`text` 或 `source_id` 二选一，`operator_id` 可选）；带 `source_id` 时写回 `parse_result.extraction` |
+| `/extraction/batch` | POST | 批量文本规则抽取（不调用 LLM） |
+| `/extraction/parse-excel` | POST | Excel 导入 source 的规则字段抽取（不调用 LLM） |
+| `/profile/extract` | POST | 兼容别名，等价 `/extraction/extract` |
+| `/sources/{source_id}/extract` | POST | 兼容别名，等价 `/extraction/extract` + `source_id`（抽取并写回） |
+
+- 错误映射：参数/文件格式/大小错误 → HTTP 400 `code=4001`；`source_id` 不存在 → HTTP 404 `code=4040`；语音未配置（Mock 或未配 ASR key）→ HTTP 503 `code=5000` 且失败记录落库并返回 `data.source_id`；PDF 为扫描件/加密件 → HTTP 400 `code=4001`（失败记录保留，`parse_status=failed`）。
+- 抽取结果 `data` 关键字段：`fields`、`missing_fields`、`ambiguous_fields`、`warnings`、`needs_review`、`meta`（`llm_status`/`llm_app`/`llm_model`/各计数）、`source_id`；`fields.<name>` 含 `value/raw_value/status/confidence/sources/method/evidence/candidates`。
+- 输出表：`customer_source`（Owner=zenan，已有表，不改结构）；`parse_status` 仅用 `success`/`failed`；`parse_result` JSON 存 `text`、`meta`、`segments`、`fields_rule`、`warnings`，抽取结果存 `parse_result.extraction`。
+
+其他接口：`GET /health` 返回 `{"code":0,"message":"ok","data":{"status":"ok","service":"zenan_service","version":"0.1.0","audit_mode":"mock|dify","audit_app":"EX-01_audit_review","write_ops":"enabled","source_input":"enabled","extraction":"enabled","llm_extract_mode":"mock|dify"}}`。
+
+## 配置
+
+配置来源：进程环境变量 > `backend/zenan_service/.env` > 仓库根 `.env` > 代码默认值（服务本地 `.env` 后读，先读到的生效；**密钥只进 `.env`，不提交**）。
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `ZENAN_PORT` | 8002 | 服务端口 |
+| `DB_DSN` / `MYSQL_*` | 空 / 127.0.0.1:3306 | MySQL 8.0 连接（与 lvqing 共用 `education_service`） |
+| `ZENAN_DB_FALLBACK` | true | MySQL 不可用时降级本地 SQLite（仅自测；生产建议 false） |
+| `ZENAN_DATA_DIR` | `backend/zenan_service/data` | 降级 SQLite 数据目录 |
+| `MOCK_BASE_SERVICES` | true | true=Mock：审计固定 approved（`audit_model=mock-audit`，`audit_reason` 带 `[MOCK]`，不发 Dify 请求）；false=真实调 Dify |
+| `DIFY_BASE_URL` | 空 | Dify 共享实例地址，带 `/v1`（不带会自动补） |
+| `DIFY_API_KEY_ZENAN` | 空 | 调 `EX-01_audit_review` 的应用级 API Key；未设时回退 `DIFY_API_KEY` |
+| `ZENAN_AUDIT_APP_NAME` | `EX-01_audit_review` | Dify App 名（/health 展示与对照） |
+| `ZENAN_AUDIT_MODEL` | `deepseek-v4-flash` | 必须与 Dify App 的 LLM 节点模型一致，且不能与 `primary_model` 相同 |
+| `ZENAN_AUDIT_TIMEOUT_SECONDS` | 20 | Dify 工作流超时（秒） |
+| `ZENAN_AUDIT_CONFIDENCE_THRESHOLD` | 0.85 | approved 需要 `confidence >= 该值` |
+| `ZENAN_AUDIT_PROMPT_VERSION` | `audit_system_v1` | 提示词版本，随响应返回 |
+| `ZENAN_AUDIT_PAYLOAD_MAX_CHARS` | 20000 | payload 脱敏后超过则截断（`data.truncated=true`） |
+| `ZENAN_AUDIT_CONTEXT_MAX_CHARS` | 8000 | `retrieved_context` 截断长度 |
+| `ZENAN_WRITE_CONFIRM_TTL_SECONDS` | 600 | 写操作预案确认令牌有效期（秒，最小 10） |
+| `ZENAN_WRITE_COMPENSATE_WINDOW_MINUTES` | 1440 | 补偿/回滚时间窗口（分钟，最小 0） |
+| `DIFY_API_KEY_ZENAN_EXTRACT` | 空 | 调 `EX-02_profile_extract` 的应用级 API Key（不回退审计 key） |
+| `ZENAN_EXTRACT_APP_NAME` | `EX-02_profile_extract` | 抽取工作流名（展示/对照） |
+| `ZENAN_EXTRACT_TIMEOUT_SECONDS` | 30 | Dify 抽取调用超时（秒） |
+| `ZENAN_EXTRACT_MAX_CHARS` | 20000 | 送抽取的文本超过则截断（`meta.truncated=true` + warning） |
+| `DIFY_API_KEY_ZENAN_ASR` | 空 | 调 Dify `/audio-to-text` 的 API Key（含 `MOCK_BASE_SERVICES=true` 时必须同时设 `false` 才启用真实调用） |
+| `ZENAN_ASR_APP_NAME` | `dify-audio-to-text` | 仅作返回里 `asr_model` 标识；实际 STT 模型由 Dify 工作空间默认模型决定 |
+| `ZENAN_ASR_TIMEOUT_SECONDS` | 60 | 语音转文字超时（秒） |
+| `ZENAN_MAX_UPLOAD_BYTES` | 5242880 | 文件上传上限（字节，5MB） |
+| `ZENAN_MAX_AUDIO_BYTES` | 10485760 | 音频上传上限（字节，10MB） |
+
+`backend/zenan_service/.env.example` 已列出完整模板。
+
+## 启动
+
+```powershell
+# 仓库根目录
+python -m uvicorn backend.zenan_service.main:app --host 127.0.0.1 --port 8002
+# 或
+cd backend\zenan_service; python main.py
+```
+
+## 验证
+
+```powershell
+# 1. 单测（50 项：EX-01 审计 21 + M3-12 写操作安全 16 + M1-01/M1-02 输入抽取 13）
+python -m pytest backend\zenan_service\tests -q
+
+# 2. 健康检查（Mock 模式下 audit_mode=mock）
+Invoke-RestMethod http://127.0.0.1:8002/health
+
+# 3. 审计接口（Mock 模式会返回 approved + audit_model=mock-audit）
+$body = @{
+  module_name  = "M1_profile"
+  operator_id  = 4
+  action_type  = "db_write"
+  target_table = "customer_profile"
+  target_id    = 1
+  primary_model = "qwen-plus"
+  payload = @{ user_input = "联系我 13812345678"; before = @{status="new"}; after = @{status="active"}; request_id = "req-demo-1" }
+} | ConvertTo-Json -Depth 5 -Compress
+Invoke-RestMethod http://127.0.0.1:8002/api/zenan/audit/evaluate -Method Post -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($body))
+
+# 4. 写操作安全冒烟（本地 SQLite 自测 / MySQL 建表后）
+python -m backend.zenan_service.scripts.seed_demo_lead
+# 再用 preview → confirm 演练，完整命令见 docs/M3-12_写操作安全机制_使用说明.md
+```
+
+切真实 Dify：`MOCK_BASE_SERVICES=false` + 配好 `DIFY_BASE_URL` / `DIFY_API_KEY_ZENAN` / `ZENAN_AUDIT_MODEL`，重启后 `/health` 应显示 `audit_mode=dify`。
+
+真实 MySQL：先执行 `sql/zenan_ddl.sql`（以及基础表 `sql/base_sql.sql` / `sql/lvqing_ddl.sql` 等），设置 `ZENAN_DB_FALLBACK=false`，确认 `/health` 正常后跑上面的验证命令。
+
+## 已知边界
+
+- `audit_log_id` 目前不由本服务落库：EX-01 审计日志与 `ai_audit_log` 归 `junjie_service` 的 `/api/junjie/audit/check` 汇总补齐（尚未接入，联调时对接）。写操作侧的审计判定已复用 EX-01 的 AuditService（Mock 或真实 Dify 一致），记录 `audit_reason` / `audit_violations` / `audit_status` 到 `write_operation_log`，并预留 `audit_log_id` 字段。
+- 写操作网关只内置了示例 Action（`crm_lead` 状态流转）；其他改库动作按 `services/write_actions.py` 的 `WriteAction` 协议新增并注册到 `ActionRegistry`（只写 Owner 自己的表）。
+- M1 阶段输入的文件/音频不落盘（不留 `file_url`），需要留档/回放后续再补；Excel/CSV 导入暂未做行级必填列校验与失败清单；PDF 仅支持文字版（不做 OCR）；LLM 抽取需要 Dify EX-02 工作流（`dify/zenan/EX-02_profile_extract.yml`），真实 Dify 未联调；语音转写走 Dify 内置 `/audio-to-text`，需要 Dify 工作空间配置默认 STT 模型；M1-03 画像研判暂停（等用户给具体规则）。
+- 单测只在 SQLite 上验证，未在真实 MySQL 上执行 `sql/zenan_ddl.sql` 与 Dify 联调。
+- 聊天意图识别、确认回合处理器、前端确认卡片不在本服务；LLM 只能调 `preview`，`confirm`/`cancel`/`compensate` 由编排层或管理员调用。
+- 补偿不是无限制回滚：仅支持 Action 声明可逆的更新，要求窗口内、当前状态未漂移；insert/delete 等不在默认可逆范围。
+- 敏感词表、注入模式、状态映射在 `services/audit_service.py`；Dify 侧提示词与规范化代码在 `dify/zenan/EX-01_audit_review.yml`，两处需保持一致。
+- 审计载荷先脱敏再送 Dify，日志也不要记录未脱敏原文。
+- 本地 `.env`、根 `.env` 默认 `MOCK_BASE_SERVICES=true`；未配 Dify 时真实模式会返回 `pending + code 5000`（不自动放行）。
+- 测试在 SQLite 上覆盖了顺序、权限、状态冲突、审计门禁与补偿；未在真实 MySQL 上执行 DDL 与多进程并发压测。
+- Python 3.10 已跑通（指南写 3.11+，语法未用 3.11 特性）。
