@@ -1,0 +1,109 @@
+"""客服对话多轮测试。"""
+from __future__ import annotations
+
+from conftest import seed_business_data
+
+
+def test_chat_basic_and_history(client, app):
+    seed_business_data(app)
+    r = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": "s-basic", "message": "请问你们公司地址在哪里？"},
+    )
+    body = r.json()
+    assert body["code"] == 0
+    data = body["data"]
+    assert data["session_id"] == "s-basic"
+    assert data["reply"]
+    assert data["intents"]
+    assert data["mode"] == "rule_based"
+    assert data["service_status"]["llm_available"] is False
+
+    r = client.get("/api/lvqing/chat/history/s-basic")
+    history = r.json()["data"]
+    assert history["session_id"] == "s-basic"
+    assert len(history["messages"]) >= 2
+
+    r = client.delete("/api/lvqing/chat/session/s-basic")
+    assert r.json()["code"] == 0
+    assert r.json()["data"]["closed"] is True
+
+
+def test_chat_multi_turn_recommend(client, app):
+    seed_business_data(app)
+    sid = "s-recommend"
+    r = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": sid, "message": "我是高中生，想去新加坡读本科"},
+    )
+    data = r.json()["data"]
+    assert data["slots"]["country"] == "新加坡"
+    assert data["slots"]["education"] in ("高中", "本科") or data["slots"].get("education")
+
+    r = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": sid, "message": "推荐一下项目"},
+    )
+    data = r.json()["data"]
+    assert data["recommendations"]
+    assert any(
+        "新加坡" in item.get("project_name", "") for item in data["recommendations"]
+    )
+
+
+def test_chat_event_clarify_and_register(client, app):
+    seed_business_data(app)
+    sid = "s-event"
+    r = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": sid, "message": "我想报名讲座"},
+    )
+    data = r.json()["data"]
+    # 没有指定活动 -> 应列出可报名活动或提示选择
+    assert data["reply"]
+
+    r = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": sid, "message": "报名新加坡留学政策线上说明会，我叫张三，电话13812345678"},
+    )
+    data = r.json()["data"]
+    assert data["reply"]
+
+
+def test_chat_phone_is_masked(client, app):
+    seed_business_data(app)
+    sid = "s-mask"
+    r = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": sid, "message": "我的手机号13812345678，想咨询新加坡留学"},
+    )
+    assert r.json()["code"] == 0
+    assert "13812345678" not in r.json()["data"]["reply"]
+    r = client.get("/api/lvqing/chat/history/s-mask")
+    for msg in r.json()["data"]["messages"]:
+        assert "13812345678" not in msg["content"]
+
+
+def test_chat_handoff_and_crisis(client, app):
+    seed_business_data(app)
+    r = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": "s-human", "message": "人工客服"},
+    )
+    data = r.json()["data"]
+    assert data["handoff"] is not None
+    assert data["handoff"]["ticket_id"]
+
+    r = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": "s-crisis", "message": "我不想活了"},
+    )
+    data = r.json()["data"]
+    assert data["handoff"] is not None
+    assert "热线" in data["reply"]
+
+
+def test_chat_empty_message_rejected(client):
+    r = client.post("/api/lvqing/chat/message", json={"message": ""})
+    assert r.status_code == 400
+    assert r.json()["code"] == 4001
