@@ -6,8 +6,8 @@
 #   - 情绪知识库读取后端 emotion_knowledge 表（可后台维护），参考 DUTIR/PHQ-9/GAD-7 等公开框架；不要在前端/提示词里编造诊断。
 #   - 本 YAML 只负责把 Dify 对话转发到后端并展示回复，避免在 Dify 内重复实现状态机造成两份逻辑不一致。
 #   - 环境变量：
-#       QIMEI_API_BASE  后端地址（本地默认 http://host.docker.internal:8099，按实际端口调整）
-#       QIMEI_API_TOKEN 学生账号 Token（POST /api/qimei/auth/dev-login 获取；Dify 服务账号需按正式鉴权方案替换）
+#       QIMEI_API_BASE  后端地址（默认 http://host.docker.internal:8006，按实际部署地址/端口调整；跨机器用后端局域网 IP）
+#       QIMEI_API_TOKEN 学生账号 Token（POST /api/qimei/auth/dev-login 获取，24h 过期；正式多用户鉴权需按方案替换）
 app:
   description: 齐镁学生成长服务助手：心理关怀（情绪知识库/主动问候/沉默召回/人工转接）/学业考务（多轮确认/提醒/考试申请）/申请进度/生活支持（知识库/留学政策/优惠联动）/增值转化（老带新）
   icon: 🤖
@@ -23,9 +23,9 @@ workflow:
   environment_variables:
     - id: env-qimei-base
       name: QIMEI_API_BASE
-      value: 'http://host.docker.internal:8099'
+      value: 'http://host.docker.internal:8006'
       value_type: string
-      description: 齐镁后端服务地址（按实际部署端口调整；本机联调 8099，团队端口约定 8006）
+      description: 齐镁后端服务地址（默认团队端口 8006；Dify 与后端不在同一台机器时改为后端所在机器的局域网 IP）
     - id: env-qimei-token
       name: QIMEI_API_TOKEN
       value: ''
@@ -135,7 +135,7 @@ workflow:
           params: ''
           body:
             type: json
-            data: '{"content": "{{#sys.query#}}", "force_new_session": false}'
+            data: '{"content": "{{#sys.query#}}"}'
           authorization:
             type: api-key
             config:
@@ -167,7 +167,7 @@ workflow:
         data:
           type: code
           title: 解析齐镁回复
-          desc: '容错解析后端返回的 reply / intent / emotion'
+          desc: '容错解析后端返回的 reply / intent / risk（高危触发与人工转接）'
           code: |
             import json
 
@@ -183,14 +183,16 @@ workflow:
                     except Exception:
                         data = {}
                 d = data.get("data") if isinstance(data.get("data"), dict) else {}
-                emo = d.get("emotion") if isinstance(d.get("emotion"), dict) else {}
+                risk = d.get("risk") if isinstance(d.get("risk"), dict) else {}
+                handover = risk.get("handover") if isinstance(risk.get("handover"), dict) else {}
                 reply = d.get("reply") or data.get("message") or "暂时没有收到回复，请稍后再试，或联系班主任。"
                 return {
                     "reply": str(reply),
                     "intent": str(d.get("intent") or ""),
-                    "emotion_tag": str(emo.get("emotion_tag") or ""),
-                    "risk_level": str(emo.get("risk_level") or ""),
-                    "human_handover": "1" if (d.get("data") or {}).get("handover") else "0",
+                    "intent_label": str(d.get("intent_label") or ""),
+                    "language": str(d.get("language") or ""),
+                    "risk_level": "high" if risk.get("triggered") else "",
+                    "human_handover": "1" if (risk.get("triggered") or handover) else "0",
                 }
           code_language: python3
           variables:
@@ -205,7 +207,10 @@ workflow:
             intent:
               type: string
               children: null
-            emotion_tag:
+            intent_label:
+              type: string
+              children: null
+            language:
               type: string
               children: null
             risk_level:
@@ -214,7 +219,10 @@ workflow:
             human_handover:
               type: string
               children: null
-          retry_config: null
+          retry_config:
+            retry_enabled: false
+            max_retries: 0
+            retry_interval: 0
           error_strategy: null
           default_value: []
         position:
@@ -232,12 +240,9 @@ workflow:
         data:
           type: answer
           title: 回复学生
-          desc: '展示后端统一回复（含高危转接、人工联系方式、下一步引导）'
+          desc: '展示后端统一回复（含高危转接、人工联系方式、下一步引导；免责声明/紧急资源由后端按场景附带）'
           answer: |
             {{#1734431100003.reply#}}
-
-            ---
-            以上为 AI 陪伴/参考内容，不能替代专业心理咨询与医疗诊断；如遇紧急情况请立即拨打 110 / 120 或全国心理援助热线 12356。
         position:
           x: 980
           y: 280

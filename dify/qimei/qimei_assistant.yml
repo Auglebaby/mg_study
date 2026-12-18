@@ -1,0 +1,259 @@
+# 齐镁学生成长服务助手（Dify advanced-chat 编排）
+# 说明：
+#   - 所有业务能力（心理关怀/学业考务/进度追踪/生活支持/增值转化/高危预警/人工转接/考试申请/自定义提醒/生活兴趣线索）
+#     统一由齐镁后端 POST /api/qimei/chat/messages 处理：规则+知识库做意图与情绪识别，多轮槽位（国家/考试名/日期/提醒时间）
+#     由后端会话流维护，高危/退费等同时写入预警并转接负责老师（无老师兜底顾问），通知结果落入站内通知记录。
+#   - 情绪知识库读取后端 emotion_knowledge 表（可后台维护），参考 DUTIR/PHQ-9/GAD-7 等公开框架；不要在前端/提示词里编造诊断。
+#   - 本 YAML 只负责把 Dify 对话转发到后端并展示回复，避免在 Dify 内重复实现状态机造成两份逻辑不一致。
+#   - 环境变量：
+#       QIMEI_API_BASE  后端地址（默认 http://host.docker.internal:8006，按实际部署地址/端口调整；跨机器用后端局域网 IP）
+#       QIMEI_API_TOKEN 学生账号 Token（POST /api/qimei/auth/dev-login 获取，24h 过期；正式多用户鉴权需按方案替换）
+app:
+  description: 齐镁学生成长服务助手：心理关怀（情绪知识库/主动问候/沉默召回/人工转接）/学业考务（多轮确认/提醒/考试申请）/申请进度/生活支持（知识库/留学政策/优惠联动）/增值转化（老带新）
+  icon: 🤖
+  icon_background: '#E4FBCC'
+  mode: advanced-chat
+  name: 齐镁学生成长服务助手
+  use_icon_as_answer_icon: false
+dependencies: []
+kind: app
+version: 0.1.5
+workflow:
+  conversation_variables: []
+  environment_variables:
+    - id: env-qimei-base
+      name: QIMEI_API_BASE
+      value: 'http://host.docker.internal:8006'
+      value_type: string
+      description: 齐镁后端服务地址（默认团队端口 8006；Dify 与后端不在同一台机器时改为后端所在机器的局域网 IP）
+    - id: env-qimei-token
+      name: QIMEI_API_TOKEN
+      value: ''
+      value_type: secret
+      description: 学生 Token（POST /api/qimei/auth/dev-login 获取；学生只能访问自己的数据，家长/监护人需单独授权）
+  features:
+    file_upload:
+      enabled: false
+    opening_statement: |
+      你好呀！我是齐镁学生成长服务助手，可以陪你聊聊心情、查一查学业考务和申请进度、推荐海外生活知识，也支持考试申请、自定义提醒和老带新优惠。今天想聊点什么？
+    retriever_resource:
+      enabled: true
+    sensitive_word_avoidance:
+      enabled: false
+    speech_to_text:
+      enabled: false
+    suggested_questions:
+      - 最近压力很大，整夜睡不着
+      - 我最近心情不好，成绩也不太理想
+      - 帮我查一下德国的考试
+      - 帮我申请德国 TestDaF 考试
+      - 我想了解新加坡的医疗就医
+      - 留学政策有什么推荐？我对升学政策感兴趣
+      - 明天早上8点提醒我交论文
+      - 老带新有什么优惠
+    suggested_questions_after_answer:
+      enabled: false
+    text_to_speech:
+      enabled: false
+  graph:
+    edges:
+      - id: e-start-http
+        source: '1734431100001'
+        sourceHandle: source
+        target: '1734431100002'
+        targetHandle: target
+        type: custom
+        data:
+          isInIteration: false
+          isInLoop: false
+          sourceType: start
+          targetType: http-request
+        zIndex: 0
+      - id: e-http-code
+        source: '1734431100002'
+        sourceHandle: source
+        target: '1734431100003'
+        targetHandle: target
+        type: custom
+        data:
+          isInIteration: false
+          isInLoop: false
+          sourceType: http-request
+          targetType: code
+        zIndex: 0
+      - id: e-code-answer
+        source: '1734431100003'
+        sourceHandle: source
+        target: '1734431100004'
+        targetHandle: target
+        type: custom
+        data:
+          isInIteration: false
+          isInLoop: false
+          sourceType: code
+          targetType: answer
+        zIndex: 0
+    nodes:
+      - id: '1734431100001'
+        type: custom
+        data:
+          type: start
+          title: 开始
+          desc: '输入：用户消息（可选 student_id / student_name 仅用于日志标注）'
+          variables:
+            - variable: student_id
+              label: 学生ID
+              type: text-input
+              required: false
+              max_length: 64
+              options: []
+            - variable: student_name
+              label: 学生姓名
+              type: text-input
+              required: false
+              max_length: 64
+              options: []
+        position:
+          x: 80
+          y: 280
+        width: 244
+        height: 116
+        sourcePosition: right
+        targetPosition: left
+        targetHandle: ''
+        sourceHandle: ''
+        selected: false
+      - id: '1734431100002'
+        type: custom
+        data:
+          type: http-request
+          title: 调用齐镁对话接口
+          desc: 'POST /api/qimei/chat/messages；统一处理意图识别/情绪知识库/多轮槽位/高危转人工/提醒与申请'
+          method: post
+          url: '{{#env.QIMEI_API_BASE#}}/api/qimei/chat/messages'
+          headers: 'Content-Type:application/json'
+          params: ''
+          body:
+            type: json
+            data: '{"content": "{{#sys.query#}}"}'
+          authorization:
+            type: api-key
+            config:
+              type: bearer
+              api_key: '{{#env.QIMEI_API_TOKEN#}}'
+          timeout:
+            max_connect_timeout: 0
+            max_read_timeout: 30
+            max_write_timeout: 0
+          ssl_verify: true
+          retry_config:
+            retry_enabled: true
+            max_retries: 1
+            retry_interval: 500
+          error_strategy: null
+          default_value: []
+        position:
+          x: 380
+          y: 280
+        width: 244
+        height: 116
+        sourcePosition: right
+        targetPosition: left
+        targetHandle: ''
+        sourceHandle: ''
+        selected: false
+      - id: '1734431100003'
+        type: custom
+        data:
+          type: code
+          title: 解析齐镁回复
+          desc: '容错解析后端返回的 reply / intent / risk（高危触发与人工转接）'
+          code: |
+            import json
+
+
+            def main(resp) -> dict:
+                data = {}
+                if isinstance(resp, dict):
+                    data = resp
+                else:
+                    text = str(resp or "")
+                    try:
+                        data = json.loads(text)
+                    except Exception:
+                        data = {}
+                d = data.get("data") if isinstance(data.get("data"), dict) else {}
+                risk = d.get("risk") if isinstance(d.get("risk"), dict) else {}
+                handover = risk.get("handover") if isinstance(risk.get("handover"), dict) else {}
+                reply = d.get("reply") or data.get("message") or "暂时没有收到回复，请稍后再试，或联系班主任。"
+                return {
+                    "reply": str(reply),
+                    "intent": str(d.get("intent") or ""),
+                    "intent_label": str(d.get("intent_label") or ""),
+                    "language": str(d.get("language") or ""),
+                    "risk_level": "high" if risk.get("triggered") else "",
+                    "human_handover": "1" if (risk.get("triggered") or handover) else "0",
+                }
+          code_language: python3
+          variables:
+            - variable: resp
+              value_selector:
+                - '1734431100002'
+                - body
+          outputs:
+            reply:
+              type: string
+              children: null
+            intent:
+              type: string
+              children: null
+            intent_label:
+              type: string
+              children: null
+            language:
+              type: string
+              children: null
+            risk_level:
+              type: string
+              children: null
+            human_handover:
+              type: string
+              children: null
+          retry_config:
+            retry_enabled: false
+            max_retries: 0
+            retry_interval: 0
+          error_strategy: null
+          default_value: []
+        position:
+          x: 680
+          y: 280
+        width: 244
+        height: 116
+        sourcePosition: right
+        targetPosition: left
+        targetHandle: ''
+        sourceHandle: ''
+        selected: false
+      - id: '1734431100004'
+        type: custom
+        data:
+          type: answer
+          title: 回复学生
+          desc: '展示后端统一回复（含高危转接、人工联系方式、下一步引导；免责声明/紧急资源由后端按场景附带）'
+          answer: |
+            {{#1734431100003.reply#}}
+        position:
+          x: 980
+          y: 280
+        width: 244
+        height: 116
+        sourcePosition: right
+        targetPosition: left
+        targetHandle: ''
+        sourceHandle: ''
+        selected: false
+    viewport:
+      x: 0
+      y: 0
+      zoom: 0.75

@@ -7,9 +7,9 @@
 齐镁模块的 AI 编排交付物，单条 Chatflow 统一转发到齐镁后端对话接口：
 
 1. `开始` 接收用户消息（可选 `student_id`/`student_name` 仅做日志标注）；
-2. `HTTP 请求` 调用后端 `POST {{QIMEI_API_BASE}}/api/qimei/chat/messages`，body `{"content":"{{#sys.query#}}","force_new_session":false}`，携带 `Authorization: Bearer {{QIMEI_API_TOKEN}}`；
-3. `代码节点` 容错解析后端返回的 `data.reply` / `data.intent` / `data.emotion` / `data.handover`；
-4. `回复` 输出后端统一回复，并附 AI 生成提示与紧急资源（110 / 120 / 全国心理援助热线 12356）。
+2. `HTTP 请求` 调用后端 `POST {{QIMEI_API_BASE}}/api/qimei/chat/messages`，body `{"content":"{{#sys.query#}}"}`，携带 `Authorization: Bearer {{QIMEI_API_TOKEN}}`；
+3. `代码节点` 容错解析后端返回的 `data.reply` / `data.intent` / `data.intent_label` / `data.language` / `data.risk`（`triggered`、`handover`）；
+4. `回复` 输出后端统一回复；免责声明、紧急资源、心理支持资源由后端按场景随回复附带，Dify 侧不再对每条消息统一追加。
 
 > 所有业务能力都在后端实现，Dify 不重复实现状态机，避免两份逻辑不一致：
 > - 心理关怀：情绪知识库（参考 DUTIR/PHQ-9/GAD-7/Chinese-MentalBERT 公开框架）、低落时先查最近成绩再追问、7 天沉默召回、工作日 07:00 问候、07:50 课前提醒、情绪记录落库；
@@ -32,8 +32,8 @@
 4. 导入后修改环境变量：
    | 变量 | 示例值 | 说明 |
    |---|---|---|
-   | `QIMEI_API_BASE` | `http://host.docker.internal:8006` | 后端地址（Dify 在 Docker 里时用 host.docker.internal；本机直跑用 127.0.0.1；默认模板写 8099 需按实际端口改） |
-   | `QIMEI_API_TOKEN` | 上面拿到的 `data.token` | 学生账号 JWT，`secret` 类型；默认 24h 过期，演示前刷新 |
+   | `QIMEI_API_BASE` | `http://host.docker.internal:8006` 或 `http://<后端机器局域网IP>:8006` | 后端地址（Dify 与后端同机/Docker 用 host.docker.internal；Dify 与后端不在同一台机器时用后端机器局域网 IP，如 `http://192.168.2.95:8006`；默认模板写 8006） |
+   | `QIMEI_API_TOKEN` | 上面拿到的 `data.token` | 学生账号 JWT，`secret` 类型；默认 24h 过期，演示前刷新。演示用单个学生账号，正式多用户需换成按用户身份透传或服务态鉴权 |
 5. 本 YAML 不含 LLM 节点，无需配置模型供应商；如需让 Dify 做兜底话术，可在回复节点前后自行加 LLM。
 
 ## 3. 节点结构（4 节点 / 3 边）
@@ -41,9 +41,9 @@
 | 节点 | 作用 |
 |---|---|
 | `开始` | 用户消息 `sys.query`（可选 `student_id`/`student_name` 变量） |
-| `调用齐镁对话接口` | `POST {QIMEI_API_BASE}/api/qimei/chat/messages`，Bearer `QIMEI_API_TOKEN`，JSON body `{"content":"{{#sys.query#}}","force_new_session":false}`，失败重试 1 次 |
-| `解析齐镁回复` | Python 容错解析 body（dict/JSON 字符串），输出 `reply`、`intent`、`emotion_tag`、`risk_level`、`human_handover` |
-| `回复学生` | 输出 `reply` + 免责声明/紧急资源 |
+| `调用齐镁对话接口` | `POST {QIMEI_API_BASE}/api/qimei/chat/messages`，Bearer `QIMEI_API_TOKEN`，JSON body `{"content":"{{#sys.query#}}"}`，失败重试 1 次 |
+| `解析齐镁回复` | Python 容错解析 body（dict/JSON 字符串），输出 `reply`、`intent`、`intent_label`、`language`、`risk_level`、`human_handover` |
+| `回复学生` | 输出 `reply`（后端按场景已附带免责声明/紧急资源/心理支持资源） |
 
 ## 4. 验证方式
 
@@ -61,3 +61,4 @@
   6. 老带新："推荐同学有什么优惠" → 回答双方 5% 规则与推荐码流程；
   7. 自定义提醒："明天早上8点提醒我交论文" → 创建提醒并回复时间。
 - 如导入的 Dify 版本对 HTTP 节点字段有差异，按导入报错提示在编辑器里微调即可，节点/连线结构不变。
+- 在较新的 Dify（DSL 0.7.0）上实测：代码节点 `retry_config` 不能为 `null`（本 YAML 已改为 `{retry_enabled:false, max_retries:0, retry_interval:0}`）；导入后需发布并创建 API Key（或通过 WebApp）才能运行测试。`QIMEI_API_TOKEN` 的 secret 值不要带 BOM/多余空白，否则 HTTP 请求头会报编码错误。
