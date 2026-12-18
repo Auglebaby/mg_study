@@ -135,6 +135,9 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 - **兴趣列表**：`GET /life/interests`（学生本人 / 工作人员筛选）。
 - **政策/视频维护**：`GET /life/policies`、`GET /life/videos`；后台 `GET/POST/PUT/DELETE /admin/policies`、`/admin/videos`。
 - **教师维护知识**：`POST /life/knowledge`、`PUT /life/knowledge/{id}`、`DELETE /life/knowledge/{id}`；顾问只读。
+- **同学社区（贴吧式）**：学生按国家与分类（医疗就医/交通出行/紧急求助/日常生活/其他）发帖，可选所有人可见（`public`）或仅自己可见（`private`）；本人可编辑/删除帖子与回复（软删除），公开帖所有人可见回复（展示用户名与 IP 国家）；接口：`GET /life/forum/countries`、`GET/POST /life/forum/posts`、`GET/PUT/DELETE /life/forum/posts/{id}`、`POST /life/forum/posts/{id}/replies`、`DELETE /life/forum/replies/{id}`。
+- **同学公开资料与一对一私信**：`GET /life/forum/students/{student_id}/profile` 仅返回用户名、IP 所在国家、公开帖/回复数量、`is_self`，不返回真实姓名/学校/联系方式等其它信息；`GET /life/forum/private/conversations`、`GET/POST /life/forum/private/{student_id}/messages`。私信落库并在 `settings.private_chat_dir`（默认 `data/private_chats/student_{小id}_{大id}.jsonl`）逐条追加永久保存；消息含转账/验证码/银行卡等敏感词时，发送方收到提醒，接收方读取时返回 `warning` 与 `sensitive_terms`，前端展示警告。
+- **孤独推荐**：学生对话中表达孤独/寂寞/想交朋友等，助手追加推荐其所在国家（优先 IP 属地，回退 `student_info.abroad_country`）的公开帖子（响应 `data.forum_recommendations`，排除本人），前端显示可点击卡片，点击跳转生活社区并展开对应帖子。
 
 ### 5.5 增值转化与老带新（`upsell`）
 - 学生：
@@ -156,7 +159,7 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 - 人工转接统一记录在 `student_human_handover`（来源 psych_crisis / business_risk / exam_apply / life_interest；目标优先负责老师，无老师兜底顾问）。
 
 ### 5.7 学生智能助手对话（学生端）
-- `POST /chat/messages`：统一意图识别（情绪关怀/学业考务/申请进度/海外生活/增值服务/老带新/请假/反馈/考试申请/自定义提醒/知识库检索）+ 情绪知识库分析 + 多轮槽位（`student_chat_flow`：国家/考试名/提醒时间/申请确认）+ 心理/业务高危检测 + 人工转接 + 模块数据回答 + 危机话术与资源 + 通知老师；
+- `POST /chat/messages`：统一意图识别（情绪关怀/学业考务/申请进度/海外生活/增值服务/老带新/请假/反馈/考试申请/自定义提醒/知识库检索）+ 情绪知识库分析 + 多轮槽位（`student_chat_flow`：国家/考试名/提醒时间/申请确认）+ 心理/业务高危检测 + 人工转接 + 模块数据回答 + 危机话术与资源 + 通知老师；识别到学生孤独/想交朋友时，额外推荐所在国家（IP 属地优先，回退 `abroad_country`）的公开帖子（`data.forum_recommendations`，排除本人）；
 - 基础工具调用：现在时间（按学生所在国家时区）、Open-Meteo 天气、安全表达式计算、常用单位换算；`定闹钟/叫我起床` 走自定义提醒；
 - 仅当学生问题本身在询问国家/院校/政策/生活知识（`knowledge_query` 意图）时检索 `overseas_school_knowledge`、留学政策与生活知识并返回（`data.knowledge_push`）；时间/天气/计算/换算、考务、进度、情绪等回答不再额外追加无关知识推送；
 - `GET /chat/sessions`、`GET /chat/sessions/{id}/messages`：会话与历史；
@@ -222,7 +225,7 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 
 - 纯静态 SPA，登录页展示演示账号（`/meta` 返回），无构建步骤；由 `main.py` 通过 `/qimei` 挂载，也可任意静态服务器托管（`?api=` 指定后端）。
 - 页面：
-  - 学生：学生智能助手（会话列表/新对话/快捷问题）、心理关怀（情绪画像+资源+记录）、学业考务（节点倒计时/提醒设置/成绩/教务记录）、进度追踪（阶段步进/卡点提示）、生活支持（国家/分类/关键词+紧急求助+政策/视频/兴趣）、增值转化（同意开关/推荐项目/我的线索/老带新发起与记录）。
+  - 学生：学生智能助手（会话列表/新对话/快捷问题）、心理关怀（情绪画像+资源+记录）、学业考务（节点倒计时/提醒设置/成绩/教务记录）、进度追踪（阶段步进/卡点提示）、生活支持（国家/分类/关键词+紧急求助+政策/视频/兴趣+同学社区发帖/回复/头像公开资料页/一对一私信）、增值转化（同意开关/推荐项目/我的线索/老带新发起与记录）。
   - 教师/经理/管理员：心理关怀预警跟进、高危预警（业务+心理汇总/手工登记）、学业节点管理/提醒扫描/学生成绩查询、考试申请管理、申请进度管理/更新、生活知识维护、生活政策/视频维护、增值线索推送/老带新登记与状态流转、**后台管理中心**（情绪记录、情绪知识库、问候内容、政策、视频、人工转接、升学兴趣、监护人授权）。
   - 顾问：增值转化、生活支持（只读）、人工转接处理。
   - 五大痛点扩展页（`workspace.js`，学生/员工/顾问/教师/经理可用，监护人不可用）：**申请中心**（学生数字档案/确认、服务团队、申请项目、任务、材料版本、邮箱协作、沟通纪要、访问日志、一键归档、AI 汇总、监护人可见范围）、**AI 文书**（竞争力分析、选校策略、文书生成/润色/审查/发布、真实性声明与核查）、**全链路**（阶段总览、交付物验收、录取结果、行前清单、海外成长资源）、**透明收费**（服务目录、合同确认、费用明细、满意度、质量指标）；顶部新增对应页签，`?view=workspace|docai|lifecycle|fees` 可直接定位。

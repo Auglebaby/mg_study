@@ -62,6 +62,12 @@ MOOD_SIGNAL_KEYWORDS = [
     "emo", "失眠", "活不下去", "不想活", "自杀", "轻生",
     "不太理想", "不理想", "没考好", "考砸", "成绩下降", "成绩下滑", "成绩退步", "挂科了",
     "心情很差劲", "失落", "沮丧", "心累", "很累", "好累",
+    "想家", "寂寞", "孤单", "独处",
+]
+# 识别到孤独/想认识同学时，推荐学生所在国家（IP 属地）的公开帖子
+LONELY_KEYWORDS = [
+    "孤独", "寂寞", "孤单", "独处", "想家", "想回家", "一个人", "没人陪", "没人说话",
+    "没朋友", "没有朋友", "想找人", "交朋友", "认识新朋友", "认识朋友", "互相取暖",
 ]
 ACADEMIC_KEYWORDS = [
     "考试", "成绩", "分数", "绩点", "论文", "答辩", "ddl", "截止", "补考", "作业", "学分",
@@ -1454,6 +1460,7 @@ def handle_chat(
     content: str,
     session_id: int | None = None,
     language: str | None = None,
+    ip_country: str | None = None,
 ) -> dict[str, Any]:
     if not user.is_student:
         raise ApiError("聊天入口仅面向学生账号", code=4001, http_status=403)
@@ -1695,6 +1702,33 @@ def handle_chat(
                     except Exception:  # noqa: BLE001
                         logger.exception("notify emotion care failed")
                     data["emotion_followup"] = followup
+
+    # 识别到学生孤独/想交朋友时，推荐其所在国家（IP 属地）的公开帖子，帮助认识同处异乡的同学
+    if any(k in content for k in LONELY_KEYWORDS) and not high.get("triggered"):
+        rec_country = (ip_country or "").strip()
+        if not rec_country or rec_country == "未知":
+            rec_country = (student.abroad_country or "").strip()
+        try:
+            recs = life_service.recommend_forum_posts(db, student, country=rec_country, limit=3)
+        except Exception:  # noqa: BLE001
+            logger.exception("recommend forum posts failed")
+            recs = []
+        if recs:
+            data["forum_recommendations"] = recs
+            lines = "\n".join(
+                f"· {r.get('title', '')}（{r.get('author_username', '')} · IP属地：{r.get('ip_country', '未知')} · 回复 {r.get('reply_count', 0)}）"
+                for r in recs
+            )
+            reply_text = (
+                reply_text.rstrip()
+                + "\n\n🌏 看到你有点孤单，想认识同处异乡的同学吗？这里有一些来自你所在国家/地区的同学帖子，也许能聊到一起：\n"
+                + lines
+            )
+        else:
+            reply_text = (
+                reply_text.rstrip()
+                + "\n\n如果愿意，也可以去“生活支持 · 同学社区”看看同处异乡的同学们的帖子，互相取暖～"
+            )
 
     # 只有学生问题本身是在询问国家/院校/政策/生活知识时，才走 knowledge_query 分支返回知识库内容；
     # 其他意图（工具、考务、进度、情绪等）不再额外追加“知识库推送”，避免答非所问。

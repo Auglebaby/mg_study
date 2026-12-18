@@ -1259,6 +1259,20 @@ class StudentLifeForumReply(Base):
     update_time: Mapped[datetime] = _ut()
 
 
+class StudentForumPrivateMessage(Base):
+    """生活社区同学之间的一对一私信：仅收发双方可查看，同时归档到本机磁盘文件永久保存。"""
+
+    __tablename__ = "student_forum_private_message"
+
+    id: Mapped[int] = _id()
+    sender_student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    receiver_student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    sender_username: Mapped[str] = mapped_column(String(64), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    sensitive_terms: Mapped[str | None] = mapped_column(String(500))
+    create_time: Mapped[datetime] = _ct()
+
+
 class StudentAiUsageLog(Base):
     """学生智能助手大模型兜底调用台账（成本/质量指标）。"""
 
@@ -1358,6 +1372,7 @@ NEW_TABLES = [
     # 生活支持学生社区（贴吧式）
     StudentLifeForumPost,
     StudentLifeForumReply,
+    StudentForumPrivateMessage,
     # 学生助手知识检索：海外院校知识库
     OverseasSchoolKnowledge,
     # 学生智能助手关怀优化：大模型调用台账、知识缺口、回复反馈

@@ -172,6 +172,10 @@ class ForumReplyRequest(BaseModel):
     content: str | None = None
 
 
+class PrivateMessageRequest(BaseModel):
+    content: str | None = None
+
+
 def _client_ip(request: Request) -> str:
     fwd = request.headers.get("x-forwarded-for") or ""
     if fwd:
@@ -283,3 +287,46 @@ def forum_delete_reply(
 ):
     student = require_own_student(db, user)
     return ok(life_service.delete_forum_reply(db, student, reply_id))
+
+
+# ---------------- 同学公开资料与一对一私信 ----------------
+@router.get("/forum/students/{student_id}/profile")
+def forum_student_profile(
+    student_id: int,
+    user: AuthUser = Depends(require_student_user),
+    db: Session = Depends(get_db),
+):
+    """仅返回用户名、IP 所在国家与公开帖/回复数量，不返回真实姓名、学校、联系方式等其它信息。"""
+    student = require_own_student(db, user)
+    return ok(life_service.forum_public_profile(db, student, student_id))
+
+
+@router.get("/forum/private/conversations")
+def private_conversations(
+    user: AuthUser = Depends(require_student_user),
+    db: Session = Depends(get_db),
+):
+    student = require_own_student(db, user)
+    items = life_service.list_private_conversations(db, student)
+    return ok({"items": items, "total": len(items)})
+
+
+@router.get("/forum/private/{student_id}/messages")
+def private_messages(
+    student_id: int,
+    user: AuthUser = Depends(require_student_user),
+    db: Session = Depends(get_db),
+):
+    student = require_own_student(db, user)
+    return ok(life_service.get_private_messages(db, student, student_id))
+
+
+@router.post("/forum/private/{student_id}/messages")
+def private_send(
+    student_id: int,
+    body: PrivateMessageRequest,
+    user: AuthUser = Depends(require_student_user),
+    db: Session = Depends(get_db),
+):
+    student = require_own_student(db, user)
+    return ok(life_service.send_private_message(db, student, user, student_id, body.content))

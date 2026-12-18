@@ -644,11 +644,16 @@ function appendAssistantResult(res) {
     ? `<details class="resource-box"><summary class="small">心理支持资源（点击展开）</summary>${res.resources.map((r) => `<div class="r-row"><div><b>${esc(r.name)}</b><div class="muted small">${esc(r.desc || '')}</div></div><span class="r-phone">${esc(r.phone || '')}</span></div>`).join('')}</details>`
     : '';
   const notice = support && res.notice ? `<div class="notice">${esc(res.notice)}</div>` : '';
+  const recs = (res.data && res.data.forum_recommendations) || res.forum_recommendations || [];
+  const recsHtml = recs.length
+    ? `<div class="chat-forum-recs">${recs.map((r) => `<button class="chat-forum-rec" data-chat-post="${esc(String(r.id))}">🌏 ${esc(r.title || '')} <span class="muted small">${esc(r.author_username || '')} · ${esc(r.country || r.ip_country || '')}</span></button>`).join('')}</div>`
+    : '';
   const html = `
     <div class="msg assistant">
       <div class="msg-meta">${esc(res.intent_label || '助手')}</div>
       <div class="msg-bubble">${linkify(res.reply || '')}</div>
       <div class="msg-extra">
+        ${recsHtml}
         ${actions ? `<div class="row">${actions}</div>` : ''}
         ${pageLinks ? `<div class="page-link-row small">🔗 对应页面：<span>${pageLinks}</span></div>` : ''}
         ${suggestions ? `<div class="chat-suggest">${suggestions}</div>` : ''}
@@ -670,6 +675,23 @@ function appendAssistantResult(res) {
     const map = { academic: 'academic', progress: 'progress', life: 'life', upsell: 'upsell', psych: 'psych', chat: 'chat' };
     const key = Object.keys(map).find((k) => url.includes(k));
     if (key) switchView(map[key]); else toast('该链接暂不支持在本页打开');
+  }));
+  const recNodes = box.querySelectorAll('.msg:last-child [data-chat-post]');
+  recNodes.forEach((el) => el.addEventListener('click', async () => {
+    const pid = el.dataset.chatPost;
+    try {
+      await switchView('life');
+      const card = document.querySelector(`#lifeForumList [data-forum-post="${pid}"]`);
+      if (card) {
+        card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        card.classList.add('forum-flash');
+        setTimeout(() => card.classList.remove('forum-flash'), 1800);
+        const rb = card.querySelector('[data-forum-replies]');
+        if (rb) rb.click();
+      } else {
+        toast('帖子可能已被删除，或不在当前筛选列表中');
+      }
+    } catch (e) { toast(e.message || '跳转失败', 'error'); }
   }));
 }
 
@@ -1736,7 +1758,10 @@ async function viewLife() {
     <div class="card">
       <div class="section-head">
         <h2>生活社区</h2>
-        <button class="btn primary small" id="forumNewBtn">＋ 发帖</button>
+        <div class="row" style="gap:6px">
+          <button class="btn small" id="forumInboxBtn">📥 我的私信</button>
+          <button class="btn primary small" id="forumNewBtn">＋ 发帖</button>
+        </div>
       </div>
       <div class="row" style="margin-bottom:8px">
         <label class="row small" style="gap:6px">所在国家
@@ -1806,6 +1831,8 @@ async function viewLife() {
     });
     const forumNewBtn = document.getElementById('forumNewBtn');
     if (forumNewBtn) forumNewBtn.addEventListener('click', () => openForumPostModal(null, forumCountries));
+    const forumInboxBtn = document.getElementById('forumInboxBtn');
+    if (forumInboxBtn) forumInboxBtn.addEventListener('click', () => openForumInbox());
     await refreshForum();
   }
   await refreshLifeResults();
@@ -1860,7 +1887,7 @@ function renderForumList() {
         </div>
         ${p.is_mine ? `<div class="row" style="gap:6px"><button class="btn small" data-forum-edit="${p.id}">编辑</button><button class="btn small danger" data-forum-del="${p.id}">删除</button></div>` : ''}
       </div>
-      <div class="forum-meta muted small">👤 ${esc(p.author_username)}${p.author_name ? '（' + esc(p.author_name) + '）' : ''} · IP属地：${esc(p.ip_country || '未知')} · ${esc(forumTime(p.update_time || p.create_time))}</div>
+      <div class="forum-meta muted small">${forumAvatar(p.student_id, p.author_username)} ${esc(p.author_username)} · IP属地：${esc(p.ip_country || '未知')} · ${esc(forumTime(p.update_time || p.create_time))}</div>
       <div class="forum-content" data-forum-body="${p.id}">${esc(p.content).replace(/\n/g, '<br>')}</div>
       <div class="row forum-actions">
         ${p.visibility === 'public' ? `<button class="btn small" data-forum-replies="${p.id}">💬 回复（${p.reply_count || 0}）</button>` : '<span class="muted small">仅自己可见，不接收回复</span>'}
@@ -1881,6 +1908,131 @@ function renderForumList() {
     } catch (e) { toast(e.message, 'error'); }
   });
   bind(box, '[data-forum-replies]', 'click', (el) => openForumReplies(el.dataset.forumReplies));
+  bindForumProfile(box);
+}
+
+function forumAvatar(studentId, username) {
+  const ch = (String(username || '?').trim().slice(0, 1) || '?').toUpperCase();
+  return `<button type="button" class="forum-avatar" data-forum-profile="${esc(String(studentId || ''))}" title="查看同学资料">${esc(ch)}</button>`;
+}
+
+function bindForumProfile(root) {
+  bind(root, '[data-forum-profile]', 'click', (el, e) => {
+    if (e) e.stopPropagation();
+    if (el.dataset.forumProfile) openForumProfile(el.dataset.forumProfile);
+  });
+}
+
+/* ---------- 同学公开资料页（仅用户名 + IP 国家，其它信息无权查看） ---------- */
+async function openForumProfile(studentId) {
+  let p;
+  try {
+    p = await api('GET', `/life/forum/students/${encodeURIComponent(studentId)}/profile`);
+  } catch (e) {
+    toast(e.message || '加载失败', 'error');
+    return;
+  }
+  const ch = (String(p.username || '?').trim().slice(0, 1) || '?').toUpperCase();
+  const body = openModal('同学资料', `
+    <div class="profile-card">
+      <div class="profile-head">
+        <div class="forum-avatar big">${esc(ch)}</div>
+        <div>
+          <div class="profile-name">${esc(p.username || '—')}</div>
+          <div class="muted small">IP属地：${esc(p.ip_country || '未知')}</div>
+        </div>
+      </div>
+      <div class="profile-stats">
+        <div class="stat-card"><span class="stat-label">公开帖子</span><span class="stat-num">${p.post_count ?? 0}</span></div>
+        <div class="stat-card"><span class="stat-label">公开回复</span><span class="stat-num">${p.reply_count ?? 0}</span></div>
+      </div>
+      <div class="notice">仅展示用户名与 IP 所在国家；真实姓名、学校、联系方式等其它信息无权限查看。</div>
+      ${p.is_self
+        ? '<div class="muted small">这是你自己的资料页</div>'
+        : '<button class="btn primary" id="profileChatBtn">💬 发私信</button>'}
+    </div>`);
+  if (!p.is_self) {
+    const btn = body.querySelector('#profileChatBtn');
+    if (btn) btn.addEventListener('click', () => openPrivateChat(p.student_id, p.username));
+  }
+}
+
+/* ---------- 私信会话列表 ---------- */
+async function openForumInbox() {
+  let d;
+  try {
+    d = await api('GET', '/life/forum/private/conversations');
+  } catch (e) {
+    toast(e.message || '加载失败', 'error');
+    return;
+  }
+  const items = d.items || [];
+  const body = openModal('同学私信', `
+    ${items.length ? items.map((c) => `
+      <div class="private-conv" data-conv="${c.student_id}">
+        <div>
+          <b>${esc(c.username || '同学')}</b>
+          ${c.sensitive_count ? `<span class="badge badge-orange">⚠ 含敏感词 ${c.sensitive_count}</span>` : ''}
+          <div class="muted small private-preview">${esc(c.last_from_me ? '我：' : '')}${esc(c.last_content || '')}</div>
+        </div>
+        <span class="muted small">${esc(forumTime(c.last_time))}</span>
+      </div>`).join('')
+      : '<div class="muted small">暂无私信，去生活社区点击同学头像聊聊吧～</div>'}`);
+  body.querySelectorAll('[data-conv]').forEach((el) => {
+    el.addEventListener('click', () => openPrivateChat(Number(el.dataset.conv)));
+  });
+}
+
+/* ---------- 一对一私信（记录同时永久保存在后台本地磁盘 JSONL） ---------- */
+async function openPrivateChat(peerId, usernameHint) {
+  let d;
+  try {
+    d = await api('GET', `/life/forum/private/${encodeURIComponent(peerId)}/messages`);
+  } catch (e) {
+    toast(e.message || '加载失败', 'error');
+    return;
+  }
+  const peer = d.peer || {};
+  const items = d.items || [];
+  const alerts = d.sensitive_alerts || [];
+  const body = openModal(`与 ${peer.username || usernameHint || '同学'} 的私信`, `
+    <div class="private-head-row">
+      <button class="btn small" id="privateBackBtn">← 私信列表</button>
+    </div>
+    ${alerts.length ? `<div class="alert-box warn">⚠️ 对方有 ${alerts.length} 条消息包含敏感词，请勿转账、泄露验证码或银行卡信息，谨防诈骗。</div>` : ''}
+    <div class="private-msgs" id="privateMsgs">
+      ${items.length ? items.map(privateMsgHtml).join('') : '<div class="muted small">还没有私信，打个招呼吧～</div>'}
+    </div>
+    <form id="privateMsgForm" class="forum-reply-form">
+      <textarea name="content" rows="2" maxlength="2000" placeholder="发私信给 ${esc(peer.username || '同学')}…（仅双方可见，记录永久保存）" required></textarea>
+      <button type="submit" class="btn primary small">发送</button>
+    </form>`);
+  const back = body.querySelector('#privateBackBtn');
+  if (back) back.addEventListener('click', () => openForumInbox());
+  const box = body.querySelector('#privateMsgs');
+  if (box) box.scrollTop = box.scrollHeight;
+  const form = body.querySelector('#privateMsgForm');
+  if (form) form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const fd = new FormData(form);
+    const content = String(fd.get('content') || '').trim();
+    if (!content) return;
+    try {
+      const res = await api('POST', `/life/forum/private/${encodeURIComponent(peerId)}/messages`, { content });
+      if (res.sender_notice) toast(res.sender_notice, 'info');
+      await openPrivateChat(peerId);
+    } catch (e) { toast(e.message || '发送失败', 'error'); }
+  });
+}
+
+function privateMsgHtml(m) {
+  const mine = !!m.is_mine;
+  const terms = m.sensitive_terms || [];
+  return `<div class="private-msg ${mine ? 'mine' : ''}">
+    <div class="private-bubble">${esc(m.content || '').replace(/\n/g, '<br>')}</div>
+    ${(!mine && m.warning) ? `<div class="private-warn">${esc(m.warning)}</div>` : ''}
+    <div class="private-time muted small">${esc(forumTime(m.create_time))}${(!mine && terms.length) ? ' · ⚠ 含敏感词：' + esc(terms.join('、')) : ''}</div>
+  </div>`;
 }
 
 async function openForumReplies(postId) {
@@ -1906,7 +2058,7 @@ function renderForumReplies(postId, detail) {
     <div class="forum-replies">
       ${replies.length ? replies.filter((r) => r.status !== 'deleted').map((r) => `
         <div class="forum-reply" data-forum-reply="${r.id}">
-          <div class="forum-meta muted small">👤 ${esc(r.author_username)}${r.author_name ? '（' + esc(r.author_name) + '）' : ''} · IP属地：${esc(r.ip_country || '未知')} · ${esc(forumTime(r.create_time))}
+          <div class="forum-meta muted small">${forumAvatar(r.student_id, r.author_username)} ${esc(r.author_username)} · IP属地：${esc(r.ip_country || '未知')} · ${esc(forumTime(r.create_time))}
             ${r.can_delete ? `<button class="btn small danger forum-reply-del" data-forum-reply-del="${r.id}">删除</button>` : ''}
           </div>
           <div class="forum-reply-content">${esc(r.content).replace(/\n/g, '<br>')}</div>
@@ -1917,6 +2069,7 @@ function renderForumReplies(postId, detail) {
       <button type="submit" class="btn primary small">发送回复</button>
     </form>`;
 
+  bindForumProfile(box);
   bind(box, '[data-forum-reply-del]', 'click', async (el) => {
     if (!confirm('确认删除这条回复吗？')) return;
     try {

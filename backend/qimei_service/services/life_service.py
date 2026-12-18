@@ -1,19 +1,25 @@
 """生活支持（M4-06）：按国家/地区区分的海外生活知识库与紧急求助信息。"""
 from __future__ import annotations
 
+import json
 import logging
+import os
+import threading
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from clients import audit_write_or_raise, notify_send
+from config import settings
 from deps import AuthUser
 from exceptions import ApiError
 from models import (
     OverseasLifeKnowledge,
     OverseasPromoVideo,
     OverseasStudyPolicy,
+    StudentForumPrivateMessage,
     StudentInfo,
     StudentLifeForumPost,
     StudentLifeForumReply,
@@ -753,7 +759,6 @@ def forum_post_to_dict(
         "visibility": post.visibility,
         "visibility_label": FORUM_VISIBILITY_LABELS.get(post.visibility, post.visibility),
         "author_username": post.author_username,
-        "author_name": post.author_name,
         "ip_country": post.author_ip_country or "未知",
         "is_mine": is_mine,
         "can_edit": is_mine,
@@ -778,8 +783,8 @@ def forum_reply_to_dict(
     return {
         "id": r.id,
         "post_id": r.post_id,
+        "student_id": r.student_id,
         "author_username": r.author_username,
-        "author_name": r.author_name,
         "ip_country": r.author_ip_country or "未知",
         "content": r.content,
         "is_mine": r.student_id == viewer_student_id,
@@ -996,3 +1001,272 @@ def delete_forum_reply(db: Session, student: StudentInfo, reply_id: int) -> dict
     db.add(row)
     db.commit()
     return {"id": row.id, "post_id": row.post_id, "status": False}
+
+
+# ============================================================
+# 生活社区扩展：受限公开资料、一对一私信（本地磁盘永久归档）、敏感词提醒、同国帖子推荐
+# ============================================================
+PRIVATE_MESSAGE_MAX = 2000
+PRIVATE_ARCHIVE_LOCK = threading.Lock()
+SENSITIVE_CHAT_TERMS = (
+    "转账", "汇款", "打款", "转钱", "借钱", "收款码", "付款码", "银行卡", "卡号",
+    "验证码", "密码", "刷单", "返利", "投资", "理财", "贷款", "网贷", "保证金",
+    "解冻", "手续费", "红包", "代付", "充值", "提现", "usdt", "稳定币", "比特币",
+    "虚拟币", "兼职", "刷流水", "点击链接", "扫码", "二维码", "身份证", "担保",
+    "抵押", "博彩", "中奖", "客服退款", "安全账户",
+)
+
+
+def detect_sensitive_terms(text: str | None) -> list[str]:
+    raw = str(text or "").lower()
+    return [term for term in SENSITIVE_CHAT_TERMS if term.lower() in raw]
+
+
+def _forum_user_row(db: Session, target_student_id: int) -> tuple[StudentInfo, SysUser]:
+    target = db.get(StudentInfo, target_student_id)
+    if target is None:
+        raise ApiError("用户不存在或无权查看", code=4001, http_status=404)
+    user = db.get(SysUser, target.user_id)
+    if user is None:
+        raise ApiError("用户不存在或无权查看", code=4001, http_status=404)
+    return target, user
+
+
+def forum_public_profile(db: Session, student: StudentInfo, target_student_id: int) -> dict[str, Any]:
+    """同学公开资料：仅展示用户名、IP 所在国家及公开帖/回复数量，其他信息不返回。"""
+    target, user = _forum_user_row(db, target_student_id)
+    post = db.scalar(
+        select(StudentLifeForumPost)
+        .where(StudentLifeForumPost.student_id == target.id, StudentLifeForumPost.status == 1)
+        .order_by(StudentLifeForumPost.id.desc())
+        .limit(1)
+    )
+    reply = db.scalar(
+        select(StudentLifeForumReply)
+        .where(StudentLifeForumReply.student_id == target.id, StudentLifeForumReply.status == 1)
+        .order_by(StudentLifeForumReply.id.desc())
+        .limit(1)
+    )
+    ip_country = (post.author_ip_country if post and post.author_ip_country else None) or (
+        reply.author_ip_country if reply and reply.author_ip_country else None
+    ) or "未知"
+    post_count = (
+        db.scalar(
+            select(func.count())
+            .select_from(StudentLifeForumPost)
+            .where(
+                StudentLifeForumPost.student_id == target.id,
+                StudentLifeForumPost.status == 1,
+                StudentLifeForumPost.visibility == "public",
+            )
+        )
+        or 0
+    )
+    reply_count = (
+        db.scalar(
+            select(func.count())
+            .select_from(StudentLifeForumReply)
+            .where(StudentLifeForumReply.student_id == target.id, StudentLifeForumReply.status == 1)
+        )
+        or 0
+    )
+    return {
+        "student_id": target.id,
+        "username": user.username,
+        "ip_country": ip_country,
+        "post_count": post_count,
+        "reply_count": reply_count,
+        "is_self": target.id == student.id,
+    }
+
+
+def _private_peer(db: Session, student: StudentInfo, peer_student_id: int) -> tuple[StudentInfo, SysUser]:
+    peer, peer_user = _forum_user_row(db, peer_student_id)
+    if peer.id == student.id:
+        raise ApiError("不能给自己发私信", code=4001, http_status=400)
+    return peer, peer_user
+
+
+def _private_archive_file(sender_student_id: int, receiver_student_id: int) -> Path:
+    folder = Path(settings.private_chat_dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    lo, hi = sorted((int(sender_student_id), int(receiver_student_id)))
+    return folder / f"student_{lo}_{hi}.jsonl"
+
+
+def _archive_private_message(row: StudentForumPrivateMessage) -> None:
+    path = _private_archive_file(row.sender_student_id, row.receiver_student_id)
+    record = {
+        "id": row.id,
+        "sender_student_id": row.sender_student_id,
+        "receiver_student_id": row.receiver_student_id,
+        "sender_username": row.sender_username,
+        "content": row.content,
+        "sensitive_terms": [t for t in (row.sensitive_terms or "").split(",") if t],
+        "create_time": row.create_time.isoformat(sep=" ") if row.create_time else None,
+    }
+    line = json.dumps(record, ensure_ascii=False)
+    with PRIVATE_ARCHIVE_LOCK:
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
+
+
+def _private_message_to_dict(row: StudentForumPrivateMessage, viewer_student_id: int) -> dict[str, Any]:
+    terms = [t for t in (row.sensitive_terms or "").split(",") if t]
+    data: dict[str, Any] = {
+        "id": row.id,
+        "sender_student_id": row.sender_student_id,
+        "receiver_student_id": row.receiver_student_id,
+        "sender_username": row.sender_username,
+        "content": row.content,
+        "is_mine": row.sender_student_id == viewer_student_id,
+        "create_time": _forum_dt(row.create_time),
+    }
+    if row.receiver_student_id == viewer_student_id:
+        data["sensitive_terms"] = terms
+        if terms:
+            data["warning"] = (
+                "⚠️ 对方消息中包含敏感词（" + "、".join(terms) + "），请提高警惕："
+                "不要转账、不提供验证码/银行卡密码，谨防诈骗。"
+            )
+    return data
+
+
+def list_private_conversations(db: Session, student: StudentInfo) -> list[dict[str, Any]]:
+    rows = db.scalars(
+        select(StudentForumPrivateMessage)
+        .where(
+            or_(
+                StudentForumPrivateMessage.sender_student_id == student.id,
+                StudentForumPrivateMessage.receiver_student_id == student.id,
+            )
+        )
+        .order_by(StudentForumPrivateMessage.id.desc())
+    ).all()
+    peers: dict[int, dict[str, Any]] = {}
+    for row in rows:
+        peer_id = row.receiver_student_id if row.sender_student_id == student.id else row.sender_student_id
+        item = peers.get(peer_id)
+        if item is None:
+            peer_student = db.get(StudentInfo, peer_id)
+            peer_user = db.get(SysUser, peer_student.user_id) if peer_student else None
+            if peer_student is None or peer_user is None:
+                continue
+            item = {
+                "student_id": peer_id,
+                "username": peer_user.username,
+                "last_content": row.content[:80],
+                "last_time": _forum_dt(row.create_time),
+                "last_from_me": row.sender_student_id == student.id,
+                "sensitive_count": 0,
+            }
+            peers[peer_id] = item
+        if row.receiver_student_id == student.id and row.sensitive_terms:
+            item["sensitive_count"] += 1
+    return list(peers.values())
+
+
+def get_private_messages(db: Session, student: StudentInfo, peer_student_id: int) -> dict[str, Any]:
+    peer, peer_user = _private_peer(db, student, peer_student_id)
+    rows = db.scalars(
+        select(StudentForumPrivateMessage)
+        .where(
+            or_(
+                (StudentForumPrivateMessage.sender_student_id == student.id)
+                & (StudentForumPrivateMessage.receiver_student_id == peer.id),
+                (StudentForumPrivateMessage.sender_student_id == peer.id)
+                & (StudentForumPrivateMessage.receiver_student_id == student.id),
+            )
+        )
+        .order_by(StudentForumPrivateMessage.id.asc())
+        .limit(500)
+    ).all()
+    items = [_private_message_to_dict(row, student.id) for row in rows]
+    alerts = [
+        {"message_id": it["id"], "terms": it.get("sensitive_terms") or []}
+        for it in items
+        if it.get("warning")
+    ]
+    return {
+        "peer": {
+            "student_id": peer.id,
+            "username": peer_user.username,
+        },
+        "items": items,
+        "sensitive_alerts": alerts,
+    }
+
+
+def send_private_message(
+    db: Session,
+    student: StudentInfo,
+    user: AuthUser,
+    peer_student_id: int,
+    content: str | None,
+) -> dict[str, Any]:
+    peer, _peer_user = _private_peer(db, student, peer_student_id)
+    text = str(content or "").strip()
+    if not text:
+        raise ApiError("私信内容不能为空", code=4001, http_status=400)
+    if len(text) > PRIVATE_MESSAGE_MAX:
+        raise ApiError(f"私信不能超过 {PRIVATE_MESSAGE_MAX} 字", code=4001, http_status=400)
+    terms = detect_sensitive_terms(text)
+    row = StudentForumPrivateMessage(
+        sender_student_id=student.id,
+        receiver_student_id=peer.id,
+        sender_username=user.username,
+        content=text,
+        sensitive_terms=",".join(terms) or None,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    _archive_private_message(row)
+    return {
+        "message": _private_message_to_dict(row, student.id),
+        "peer": {"student_id": peer.id, "username": _peer_user.username},
+        "sender_notice": (
+            "消息已发送。提醒：内容包含资金/转账相关敏感词，请勿向陌生同学转账或泄露验证码，谨防诈骗。"
+            if terms
+            else ""
+        ),
+    }
+
+
+def recommend_forum_posts(
+    db: Session,
+    student: StudentInfo,
+    *,
+    country: str | None = None,
+    limit: int = 4,
+) -> list[dict[str, Any]]:
+    """推荐与学生所在国家/地区相关的公开帖子（排除自己的帖子）。"""
+    try:
+        limit = max(1, min(int(limit or 4), 10))
+    except (TypeError, ValueError):
+        limit = 4
+    target = str(country or student.abroad_country or "").strip()
+    base = select(StudentLifeForumPost).where(
+        StudentLifeForumPost.status == 1,
+        StudentLifeForumPost.visibility == "public",
+        StudentLifeForumPost.student_id != student.id,
+    )
+    if target:
+        base = base.where(
+            or_(
+                StudentLifeForumPost.country == target,
+                StudentLifeForumPost.author_ip_country == target,
+            )
+        )
+    rows = db.scalars(base.order_by(StudentLifeForumPost.id.desc()).limit(limit)).all()
+    result = []
+    for p in rows:
+        d = forum_post_to_dict(db, p, student.id)
+        d.pop("content", None)
+        result.append(d)
+    return result

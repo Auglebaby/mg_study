@@ -100,6 +100,10 @@ class Settings:
 
     # --- 业务配置 ---
     auto_migrate = _env_bool("QIMEI_AUTO_MIGRATE", True)
+    # 生活社区同学一对一私信：记录在库的同时，永久追加保存到本机磁盘文件
+    private_chat_dir = _env(
+        "QIMEI_PRIVATE_CHAT_DIR", str(BASE_DIR / "data" / "private_chats")
+    )
     referral_referrer_percent = float(_env("REFERRAL_REFERRER_PERCENT", "5"))
     referral_referee_percent = float(_env("REFERRAL_REFEREE_PERCENT", "5"))
     reminder_scan_on_startup = _env_bool("QIMEI_REMINDER_SCAN_ON_STARTUP", False)
