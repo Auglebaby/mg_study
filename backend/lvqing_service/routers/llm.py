@@ -1,6 +1,8 @@
 """模型接入与场景配置路由（M0-06）。"""
 from __future__ import annotations
 
+import time
+
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
@@ -23,13 +25,30 @@ def get_dify_service() -> DifyChatflowService:
 @router.post("/invoke")
 async def llm_invoke(
     req: LlmInvokeRequest,
+    request: Request,
     service: DifyChatflowService = Depends(get_dify_service),
 ):
+    started_at = time.perf_counter()
+    success = False
+    timed_out = False
     try:
         data = await service.invoke(req)
+        success = True
     except ModelCallError as exc:
+        timed_out = exc.http_status == 504
         code = 4001 if exc.http_status == 400 else 5000
         raise AppError(str(exc), code=code, http_status=exc.http_status) from exc
+    finally:
+        request.app.state.monitor.record_llm_event(
+            {
+                "type": "call",
+                "scene": req.scene,
+                "model": "dify_chatflow",
+                "success": success,
+                "timeout": timed_out,
+                "latency_ms": round((time.perf_counter() - started_at) * 1000, 2),
+            }
+        )
     data["scene"] = req.scene
     return ok(data)
 
