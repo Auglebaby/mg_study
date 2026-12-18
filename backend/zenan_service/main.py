@@ -28,6 +28,7 @@ from backend.zenan_service.routers.reviews import router as reviews_router  # no
 from backend.zenan_service.routers.recommendation import router as recommendation_router  # noqa: E402
 from backend.zenan_service.routers.reports import router as reports_router  # noqa: E402
 from backend.zenan_service.routers.sources import router as sources_router  # noqa: E402
+from backend.zenan_service.routers.stats import router as stats_router  # noqa: E402
 from backend.zenan_service.routers.write_ops import router as write_ops_router  # noqa: E402
 from backend.zenan_service.services.audit_dify_client import DifyAuditClient, MockAuditClient  # noqa: E402
 from backend.zenan_service.services.audit_service import AuditService  # noqa: E402
@@ -40,6 +41,7 @@ from backend.zenan_service.services.profile_review_service import ProfileReviewS
 from backend.zenan_service.services.recommendation_service import RecommendationService  # noqa: E402
 from backend.zenan_service.services.report_service import ReportService  # noqa: E402
 from backend.zenan_service.services.source_service import SourceService  # noqa: E402
+from backend.zenan_service.services.stats_service import StatsService  # noqa: E402
 from backend.zenan_service.services.write_ops_service import WriteOpsService  # noqa: E402
 
 
@@ -67,6 +69,7 @@ def create_app(
     profile_review_service: Optional[ProfileReviewService] = None,
     report_service: Optional[ReportService] = None,
     compliance_service: Optional[ComplianceService] = None,
+    stats_service: Optional[StatsService] = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     app = FastAPI(title="zenan_service", version=settings.service_version)
@@ -112,6 +115,8 @@ def create_app(
         )
     if compliance_service is None:
         compliance_service = ComplianceService(db)
+    if stats_service is None:
+        stats_service = StatsService(db)
     app.state.settings = settings
     app.state.audit_service = audit_service
     app.state.db = db
@@ -124,6 +129,7 @@ def create_app(
     app.state.profile_review_service = profile_review_service
     app.state.report_service = report_service
     app.state.compliance_service = compliance_service
+    app.state.stats_service = stats_service
     app.include_router(audit_router)
     app.include_router(write_ops_router)
     app.include_router(sources_router)
@@ -135,6 +141,7 @@ def create_app(
     app.include_router(reports_router)
     app.include_router(dedupe_router)
     app.include_router(compliance_router)
+    app.include_router(stats_router)
 
     # M1-08 输出统一脱敏：所有 JSON 响应默认将手机号/邮箱/证件号等替换为掩码。
     # 明文揭示接口 /api/zenan/compliance/reveal 豁免（它自己负责角色/目的/授权校验与留痕）。
@@ -190,6 +197,7 @@ def create_app(
                 "profile_review": "enabled",
                 "result_output": "enabled",
                 "compliance": "enabled",
+                "effect_stats": "enabled",
                 "llm_extract_mode": "mock" if settings.mock_base_services else "dify",
             },
         }
