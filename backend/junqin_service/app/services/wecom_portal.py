@@ -1,4 +1,4 @@
-"""企微门户。菜单和路由由部署配置提供，运行时只覆盖各角色的快捷提问。"""
+"""企微门户。运行时可覆盖快捷提问和流程接入参数，角色权限由部署配置提供。"""
 
 import json
 import os
@@ -74,6 +74,15 @@ def _load():
 def get_portal():
     with _lock:
         config, overrides = _load()
+        for flow_id, patch in overrides.get("flows", {}).items():
+            flow = config["flows"].get(flow_id)
+            if flow is None or not isinstance(patch, dict):
+                continue
+            for field in ("enabled", "input_field", "placeholder_reply"):
+                if field in patch:
+                    flow[field] = patch[field]
+            if patch.get("kind") in ("dify_chat", "dify_workflow"):
+                flow["kind"] = patch["kind"]
         config["presets"].update(overrides["presets"])
         for role, items in config["presets"].items():
             config["presets"][role] = _validate(items, role, config["flows"])

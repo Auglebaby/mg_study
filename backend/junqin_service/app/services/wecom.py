@@ -1,5 +1,6 @@
 """企微身份绑定、对话路由、移动工作台及材料收发。"""
 
+import json
 import logging
 import re
 import secrets
@@ -232,7 +233,24 @@ def _binding_help(*, show_switch=False):
 
 def _extra_chat(flow, query, uid, token):
     flow_id = flow["flow_id"]
-    if _available(flow_id, flow):
+    if not _available(flow_id, flow):
+        return f"【{flow['name']} · 预留】\n{flow['placeholder_reply']}"
+    if flow.get("kind") == "dify_workflow":
+        outputs = dify.workflow(
+            settings.wecom_flow_keys[flow_id],
+            uid,
+            {flow.get("input_field", "text"): clean(query)},
+        )
+        if isinstance(outputs, dict) and outputs:
+            for field in ("answer", "text", "result", "summary", "output"):
+                value = outputs.get(field)
+                if isinstance(value, str) and value.strip():
+                    return clean(value)[:1200]
+            data = clean(outputs)
+            if data:
+                text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+                return clean(text)[:1200]
+    else:
         response = dify.invoke(
             "chat-messages",
             settings.wecom_flow_keys[flow_id],
@@ -244,8 +262,7 @@ def _extra_chat(flow, query, uid, token):
         )
         if isinstance(response.get("answer"), str) and response["answer"].strip():
             return clean(response["answer"])
-        return f"{flow['name']}暂时无法响应，请稍后重试。"
-    return f"【{flow['name']} · 预留】\n{flow['placeholder_reply']}"
+    return f"{flow['name']}暂时无法响应，请稍后重试。"
 
 
 def _chat(sender, text):

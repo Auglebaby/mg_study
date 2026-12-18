@@ -186,6 +186,42 @@ def test_concurrent_updates_and_failed_replace(monkeypatch, overrides):
     assert list(overrides.parent.iterdir()) == [overrides]
 
 
+def test_flow_overrides_survive_preset_edits(overrides):
+    defaults = portal.get_portal()["flows"]
+    assert defaults["m1_customer_eval"]["input_field"] == "text"
+    assert defaults["m1_customer_eval"]["enabled"] is False
+    patch = {
+        "m2_customer_service": {"enabled": True, "kind": "invalid"},
+        "m1_customer_eval": {
+            "enabled": True,
+            "kind": "dify_workflow",
+            "input_field": "content",
+            "placeholder_reply": "稍后开放",
+            "allowed_roles": ["student"],
+            "name": "改名",
+        },
+        "unknown": {"enabled": True},
+    }
+    overrides.parent.mkdir()
+    overrides.write_text(json.dumps({"flows": patch}), encoding="utf-8")
+    flows = portal.get_portal()["flows"]
+    assert "unknown" not in flows
+    assert flows["m2_customer_service"] == {
+        **defaults["m2_customer_service"],
+        "enabled": True,
+    }
+    assert flows["m1_customer_eval"] == {
+        **defaults["m1_customer_eval"],
+        "enabled": True,
+        "kind": "dify_workflow",
+        "input_field": "content",
+        "placeholder_reply": "稍后开放",
+    }
+    portal.replace_presets("student", [ITEM], "operator")
+    assert json.loads(overrides.read_text(encoding="utf-8"))["flows"] == patch
+    assert portal.get_portal()["flows"] == flows
+
+
 def test_routing_priority_and_role_filter(tmp_path, monkeypatch):
     config = portal.get_portal()
     config["routing"]["by_user_id"]["42"] = "m1_customer_eval"

@@ -86,6 +86,7 @@
       "name": "M1 客户研判",
       "owner": "zenan",
       "kind": "dify_chat",
+      "input_field": "text",
       "enabled": false,
       "allowed_roles": ["manager", "admin"],
       "description": "分析客户材料，提供跟进建议。",

@@ -242,6 +242,39 @@ def test_numeric_presets_main_extra_app_and_placeholder(
     assert outbox[-1]["text"]["content"] == "另一个应用"
 
 
+def test_extra_workflow(monkeypatch):
+    module = "m1_customer_eval"
+    flow = {
+        **PORTAL["flows"][module],
+        "flow_id": module,
+        "enabled": True,
+        "kind": "dify_workflow",
+        "input_field": "content",
+    }
+    key = secrets.token_hex()
+    monkeypatch.setattr(settings, "wecom_flow_keys", {module: key})
+    workflow = Mock(return_value={"text": "次选", "answer": " a@example.com "})
+    monkeypatch.setattr(dify, "workflow", workflow)
+    assert bridge._extra_chat(flow, " 13812340001 ", 42, "token") == "***@***"
+    workflow.assert_called_once_with(key, 42, {"content": "138****0001"})
+
+    del flow["input_field"]
+    workflow.return_value = {"answer": " ", "summary": "13812340001" + "好" * 1200}
+    reply = bridge._extra_chat(flow, "研判", 42, "token")
+    workflow.assert_called_with(key, 42, {"text": "研判"})
+    assert reply.startswith("138****0001") and len(reply) == 1200
+
+    workflow.return_value = {"result": {"建议": "联系 a@example.com", "weights": [1]}}
+    assert json.loads(bridge._extra_chat(flow, "研判", 42, "")) == {
+        "result": {"建议": "联系 ***@***"}
+    }
+    workflow.return_value = {}
+    assert (
+        bridge._extra_chat(flow, "研判", 42, "")
+        == "M1 客户研判暂时无法响应，请稍后重试。"
+    )
+
+
 def test_overrides_renumber_only_enabled_presets(client, headers, outbox, monkeypatch):
     sender = uuid4().hex
     bind(sender)
