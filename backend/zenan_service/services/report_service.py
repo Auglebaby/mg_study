@@ -22,6 +22,7 @@ from backend.zenan_service.models import (
     PotentialCustomerProfile,
     ProfileEvidence,
 )
+from backend.zenan_service.services.pii_mask import mask_output
 from backend.zenan_service.services.product_catalog import (
     CATALOG_VERSION,
     PRODUCTS,
@@ -557,7 +558,7 @@ class ReportService:
                 raw = raw[:200] + "…"
             if raw:
                 evidence_parts.append(f"{item.get('field_label') or item.get('field')}：{raw}")
-        return {
+        return mask_output({
             "subject_type_label": subject.get("subject_type_label"),
             "subject_id": subject.get("subject_id"),
             "customer_name": subject.get("customer_name"),
@@ -576,7 +577,7 @@ class ReportService:
                 str(m) for m in (result.get("missing_info") or []) if m
             ),
             "generated_at": report.get("generated_at"),
-        }
+        })
 
     @staticmethod
     def _build_workbook(rows: list[dict[str, Any]]) -> bytes:

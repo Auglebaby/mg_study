@@ -151,7 +151,7 @@ def test_extraction_auto_binds_potential_and_writes_evidence(env):
     fields = {item["field_key"]: item for item in body["data"]["items"]}
     assert fields["name"]["value"] == "张三"
     assert fields["name"]["source_type"] == "agent_chat"
-    assert fields["phone"]["value"] == "13800000000"
+    assert fields["phone"]["value"] == "138****0000"
     # 落库时已回写画像缓存（维度分数等按引擎结构）
     assert isinstance(potential.dimension_scores, dict)
 

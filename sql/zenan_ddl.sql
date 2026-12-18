@@ -214,7 +214,7 @@ CREATE TABLE IF NOT EXISTS `customer_merge_log` (
 
 CREATE TABLE IF NOT EXISTS `compliance_retention_config` (
     `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-    `data_type` VARCHAR(32) NOT NULL COMMENT 'customer_source | lead | profile',
+    `data_type` VARCHAR(32) NOT NULL COMMENT 'customer_source | lead | profile | ai_audit_log | compliance_access_log | write_operation_log',
     `retention_days` INT NOT NULL DEFAULT 365,
     `enabled` TINYINT(1) NOT NULL DEFAULT 1,
     `updated_by` BIGINT UNSIGNED DEFAULT NULL,
@@ -349,4 +349,7 @@ INSERT IGNORE INTO `profile_review_config` (`id`, `enabled`, `sample_rate`) VALU
 INSERT IGNORE INTO `compliance_retention_config` (`data_type`, `retention_days`, `enabled`) VALUES
  ('customer_source', 365, 1),
  ('lead', 730, 1),
- ('profile', 730, 1);
+ ('profile', 730, 1),
+ ('ai_audit_log', 730, 1),
+ ('compliance_access_log', 730, 1),
+ ('write_operation_log', 730, 1);

@@ -1,6 +1,7 @@
 """zenan_service 入口：独立模型审计 + 写操作安全（FastAPI）。"""
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from typing import Optional
@@ -8,7 +9,7 @@ from typing import Optional
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 _SERVICE_DIR = Path(__file__).resolve().parent
 _REPO_ROOT = _SERVICE_DIR.parents[1]
@@ -19,6 +20,7 @@ from backend.zenan_service.config import Settings  # noqa: E402
 from backend.zenan_service.db import Database  # noqa: E402
 from backend.zenan_service.errors import WriteOpsError  # noqa: E402
 from backend.zenan_service.routers.audit import router as audit_router  # noqa: E402
+from backend.zenan_service.routers.compliance import router as compliance_router  # noqa: E402
 from backend.zenan_service.routers.dedupe import router as dedupe_router  # noqa: E402
 from backend.zenan_service.routers.extraction import compat_router as extraction_compat_router, router as extraction_router  # noqa: E402
 from backend.zenan_service.routers.profile import router as profile_router  # noqa: E402
@@ -29,7 +31,9 @@ from backend.zenan_service.routers.sources import router as sources_router  # no
 from backend.zenan_service.routers.write_ops import router as write_ops_router  # noqa: E402
 from backend.zenan_service.services.audit_dify_client import DifyAuditClient, MockAuditClient  # noqa: E402
 from backend.zenan_service.services.audit_service import AuditService  # noqa: E402
+from backend.zenan_service.services.compliance_service import ComplianceService  # noqa: E402
 from backend.zenan_service.services.extraction_service import ExtractionService  # noqa: E402
+from backend.zenan_service.services.pii_mask import mask_output  # noqa: E402
 from backend.zenan_service.services.profile_rule_service import ProfileRuleService  # noqa: E402
 from backend.zenan_service.services.profile_evidence_service import ProfileEvidenceService  # noqa: E402
 from backend.zenan_service.services.profile_review_service import ProfileReviewService  # noqa: E402
@@ -47,6 +51,10 @@ def _short_errors(errors) -> str:
     return "; ".join(parts)[:300] or "请求体不合法"
 
 
+def _headers_without_length(response) -> dict[str, str]:
+    return {k: v for k, v in response.headers.items() if k.lower() != "content-length"}
+
+
 def create_app(
     settings: Optional[Settings] = None,
     audit_service: Optional[AuditService] = None,
@@ -58,6 +66,7 @@ def create_app(
     recommendation_service: Optional[RecommendationService] = None,
     profile_review_service: Optional[ProfileReviewService] = None,
     report_service: Optional[ReportService] = None,
+    compliance_service: Optional[ComplianceService] = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     app = FastAPI(title="zenan_service", version=settings.service_version)
@@ -101,6 +110,8 @@ def create_app(
         report_service = ReportService(
             db, settings, evidence_service=profile_evidence_service
         )
+    if compliance_service is None:
+        compliance_service = ComplianceService(db)
     app.state.settings = settings
     app.state.audit_service = audit_service
     app.state.db = db
@@ -112,6 +123,7 @@ def create_app(
     app.state.recommendation_service = recommendation_service
     app.state.profile_review_service = profile_review_service
     app.state.report_service = report_service
+    app.state.compliance_service = compliance_service
     app.include_router(audit_router)
     app.include_router(write_ops_router)
     app.include_router(sources_router)
@@ -122,6 +134,41 @@ def create_app(
     app.include_router(reviews_router)
     app.include_router(reports_router)
     app.include_router(dedupe_router)
+    app.include_router(compliance_router)
+
+    # M1-08 输出统一脱敏：所有 JSON 响应默认将手机号/邮箱/证件号等替换为掩码。
+    # 明文揭示接口 /api/zenan/compliance/reveal 豁免（它自己负责角色/目的/授权校验与留痕）。
+    _MASK_EXEMPT_PATHS = {"/api/zenan/compliance/reveal"}
+
+    @app.middleware("http")
+    async def _pii_mask_middleware(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path in _MASK_EXEMPT_PATHS:
+            return response
+        content_type = response.headers.get("content-type", "")
+        if "application/json" not in content_type:
+            return response
+        body = b""
+        async for chunk in response.body_iterator:
+            body += chunk
+        try:
+            parsed = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return Response(
+                content=body,
+                status_code=response.status_code,
+                headers=_headers_without_length(response),
+                media_type=response.media_type,
+            )
+        extra_fields = [item.strip() for item in settings.pii_extra_fields.split(",") if item.strip()]
+        masked = mask_output(parsed, extra_fields=extra_fields)
+        content = json.dumps(masked, ensure_ascii=False).encode("utf-8")
+        return Response(
+            content=content,
+            status_code=response.status_code,
+            headers=_headers_without_length(response),
+            media_type=response.media_type,
+        )
 
     @app.get("/health")
     def health():
@@ -142,6 +189,7 @@ def create_app(
                 "product_recommendation": "enabled",
                 "profile_review": "enabled",
                 "result_output": "enabled",
+                "compliance": "enabled",
                 "llm_extract_mode": "mock" if settings.mock_base_services else "dify",
             },
         }

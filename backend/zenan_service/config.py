@@ -102,6 +102,9 @@ class Settings:
     report_polish_api_key: str = ""
     report_polish_timeout_seconds: float = 30.0
 
+    # M1-08 数据脱敏与合规：额外敏感字段名（逗号分隔，兼容其他服务/团队字段）
+    pii_extra_fields: str = ""
+
     @property
     def dify_base_url_normalized(self) -> str:
         """去掉末尾斜杠并保证以 /v1 结尾。"""
@@ -165,4 +168,5 @@ class Settings:
             report_polish_timeout_seconds=max(
                 _env_float("ZENAN_REPORT_POLISH_TIMEOUT_SECONDS", 30.0), 1.0
             ),
+            pii_extra_fields=_env_str("ZENAN_PII_EXTRA_FIELDS", ""),
         )

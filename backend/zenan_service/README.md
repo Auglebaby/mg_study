@@ -1,6 +1,6 @@
-# zenan_service — 独立模型审计 + 写操作安全 + 信息抽取 + 画像规则引擎 + 产品推荐 + 人工复核 + 结果输出服务
+# zenan_service — 独立模型审计 + 写操作安全 + 信息抽取 + 画像规则引擎 + 产品推荐 + 人工复核 + 结果输出 + 查重归并 + 合规脱敏服务
 
-智选留学平台的应用服务之一（紫南同学负责，端口 `8002`），包含八个功能模块：
+智选留学平台的应用服务之一（紫南同学负责，端口 `8002`），包含十个功能模块：
 
 1. **EX-01 独立模型审计**：在主模型（M1/M2/M3…）完成操作后，由**独立审计模型**只读复核，返回 `approved` / `rejected` / `pending`；只有 `approved` 才允许调用方继续写库。审计模型**不直连大模型**，走 Dify 共享实例里的 `EX-01_audit_review` 工作流（模型走 Dify 的模型配置）。Dify 侧文件见 `dify/zenan/EX-01_audit_review.yml`，使用说明见 `dify/zenan/README.md`。
 2. **M3-12 写操作安全机制**：所有改库操作走「预案 preview（只读）→ 用户确认 confirm（一次性令牌）→ 独立模型审计 → 事务写库 → 操作日志 → 可选补偿」。助手（LLM）只能生成预案，不能直接写库。
@@ -10,6 +10,8 @@
 6. **M1-04 产品匹配与细分专业推荐**：基于规则引擎的动态推荐；产品目录（两条产品线、新加坡 5 通道、德国 16 个细分专业）、外部/内部视角、Top-N 排序、`subject_type+subject_id` 读画像或字段直接传入。
 7. **M1-05 人工复核与规则迭代**：抽样复核配置、四种抽样模式、人工复核任务、通过/改判/标记无效结论、误判样本集、自然语言规则修改草案（EX-04），复核结论与规则修改均走 M3-12 写操作网关。
 8. **M1-06 结果输出与系统回写**：单客户研判报告（落库 `customer_report`，可多版本）、16 列固定口径 Excel 批量导出、推荐理由 EX-05 润色（失败自动回退模板）、合格正式客户经 M3-12 写操作网关回写 CRM 线索并分配跟进人。
+9. **M1-07 客户查重与归并**：按「姓名 + 手机号双重认证」查重（只读工具，支持单查/对线索查/批量查），疑似重复由顾问确认后经 M3-12 网关把来源线索合并进目标线索并留痕（不删原记录、跟进记录迁移、来源保留）。
+10. **M1-08 数据脱敏与合规**：所有 JSON 列表/详情/日志响应与 Excel 导出统一脱敏（手机号/邮箱/证件号/微信等，兼容各服务字段名）；按角色控制查看权限，明文仅在 admin/manager + 处理目的 + 有效授权时经 reveal 接口返回并留痕；客户数据授权登记/撤销/有效期；研判原始文件与日志留存期配置与到期清理（dry_run/执行）。
 
 > 面向使用者的操作说明：
 > - EX-01：[docs/模块功能使用说明/EX-01_独立模型审计_使用说明.md](../../docs/模块功能使用说明/EX-01_独立模型审计_使用说明.md)
@@ -20,6 +22,8 @@
 > - M1-04：[docs/模块功能使用说明/M1-04_产品匹配与细分专业推荐_使用说明.md](../../docs/模块功能使用说明/M1-04_产品匹配与细分专业推荐_使用说明.md)
 > - M1-05：[docs/模块功能使用说明/M1-05_人工复核与规则迭代_使用说明.md](../../docs/模块功能使用说明/M1-05_人工复核与规则迭代_使用说明.md)
 > - M1-06：[docs/模块功能使用说明/M1-06_结果输出与系统回写_使用说明.md](../../docs/模块功能使用说明/M1-06_结果输出与系统回写_使用说明.md)
+> - M1-07：[docs/模块功能使用说明/M1-07_客户查重与归并_使用说明.md](../../docs/模块功能使用说明/M1-07_客户查重与归并_使用说明.md)
+> - M1-08：[docs/模块功能使用说明/M1-08_数据脱敏与合规_使用说明.md](../../docs/模块功能使用说明/M1-08_数据脱敏与合规_使用说明.md)
 
 ## 调用链
 
@@ -256,7 +260,30 @@
 - 错误：参数/未知产品线/回写条件不满足 → 400/`4001`；主体/报告/跟进人不存在 → 404/`4040`；权限不足 → 403/`4030`。
 - `M1-06` 配置：`DIFY_API_KEY_ZENAN_REPORT_POLISH`、`ZENAN_REPORT_POLISH_APP_NAME=EX-05_report_polish`、`ZENAN_REPORT_POLISH_TIMEOUT_SECONDS=30`；Excel 导出依赖 `openpyxl`。
 
-其他接口：`GET /health` 返回 `{"code":0,"message":"ok","data":{"status":"ok","service":"zenan_service","version":"0.1.0","audit_mode":"mock|dify","audit_app":"EX-01_audit_review","write_ops":"enabled","source_input":"enabled","extraction":"enabled","profile_rule_engine":"enabled","product_recommendation":"enabled","profile_review":"enabled","result_output":"enabled","llm_extract_mode":"mock|dify"}}`。
+## 接口：M1-07 客户查重与归并
+
+前缀 `/api/zenan/dedupe`：`POST /check`（按姓名+手机号查重）、`POST /batch`（批量查重）、`GET /leads/{lead_id}`（对某条线索查重）、`GET /merge-logs`（归并留痕）。归并动作 `crm.lead.merge` 走 M3-12 网关 `preview → confirm`，风险 high，需业务理由，`reversible=false`。
+
+## 接口：M1-08 数据脱敏与合规
+
+前缀 `/api/zenan/compliance`：
+
+| 接口 | 方法 | 作用 |
+| --- | --- | --- |
+| `/policy` | GET | 角色能力矩阵、脱敏策略、留存默认值 |
+| `/reveal` | POST | 明文揭示（`target_type in lead/potential/formal/source`、`target_id`、`fields`、`purpose` 必填、`operator_role` 须 admin/manager 且有 active 未过期授权）；写入 `compliance_access_log`，该接口豁免响应脱敏 |
+| `/retention` | GET | 列出留存期配置（自动补齐 6 类默认值） |
+| `/retention/{data_type}` | PUT | 修改留存天数（admin/manager） |
+| `/retention/cleanup` | POST | 按留存期清理过期原始文件与日志（`dry_run` 默认 true；真正删除仅 admin；支持 customer_source/ai_audit_log/compliance_access_log/write_operation_log；lead/profile 仅保留配置不自动删除） |
+| `/authorizations` | POST/GET | 登记/查询客户数据使用授权（admin/manager） |
+| `/authorizations/{id}/revoke` | POST | 撤销授权 |
+| `/access-logs` | GET | 查询访问/导出/揭示/留存清理日志（admin/manager） |
+
+- 统一脱敏：`main.py` 的 `_pii_mask_middleware` 对所有 `application/json` 响应调用 `services/pii_mask.mask_output`（默认覆盖常见手机/邮箱/证件/微信/QQ 字段别名，其余字符串走 `mask_string` 兜底；可用 `ZENAN_PII_EXTRA_FIELDS` 追加字段名）；Excel 导出在 `ReportService._export_row` 内脱敏（非 JSON 响应不经过中间件）。
+- 角色能力：`admin` 全部；`manager` 可 reveal/改留存/管授权/看日志但不能执行清理；`team_leader`/`employee`/`student` 只能看脱敏结果。
+- 错误：角色无权限/无有效授权 → 403/`4030`；缺 purpose 或非法 data_type/天数 → 400/`4001`；记录不存在 → 404/`4040`。
+
+其他接口：`GET /health` 返回 `{"code":0,"message":"ok","data":{"status":"ok","service":"zenan_service","version":"0.1.0","audit_mode":"mock|dify","audit_app":"EX-01_audit_review","write_ops":"enabled","source_input":"enabled","extraction":"enabled","profile_rule_engine":"enabled","product_recommendation":"enabled","profile_review":"enabled","result_output":"enabled","compliance":"enabled","llm_extract_mode":"mock|dify"}}`。
 
 ## 配置
 
@@ -310,7 +337,7 @@ cd backend\zenan_service; python main.py
 ## 验证
 
 ```powershell
-# 1. 单测（123 项：EX-01 审计 + M3-12 写操作安全 + M1-01/M1-02 输入抽取 + M1-03 画像规则引擎与证据账本 + M1-04 推荐 + M1-05 人工复核 + M1-06 报告导出与回写）
+# 1. 单测（144 项：EX-01 审计 + M3-12 写操作安全 + M1-01/M1-02 输入抽取 + M1-03 画像规则引擎与证据账本 + M1-04 推荐 + M1-05 人工复核 + M1-06 报告导出与回写 + M1-07 查重归并 + M1-08 脱敏合规）
 python -m pytest backend\zenan_service\tests -q
 
 # 2. 健康检查（Mock 模式下 audit_mode=mock）
