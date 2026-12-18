@@ -19,6 +19,7 @@ from backend.zenan_service.config import Settings  # noqa: E402
 from backend.zenan_service.db import Database  # noqa: E402
 from backend.zenan_service.errors import WriteOpsError  # noqa: E402
 from backend.zenan_service.routers.audit import router as audit_router  # noqa: E402
+from backend.zenan_service.routers.dedupe import router as dedupe_router  # noqa: E402
 from backend.zenan_service.routers.extraction import compat_router as extraction_compat_router, router as extraction_router  # noqa: E402
 from backend.zenan_service.routers.profile import router as profile_router  # noqa: E402
 from backend.zenan_service.routers.reviews import router as reviews_router  # noqa: E402
@@ -120,6 +121,7 @@ def create_app(
     app.include_router(recommendation_router)
     app.include_router(reviews_router)
     app.include_router(reports_router)
+    app.include_router(dedupe_router)
 
     @app.get("/health")
     def health():

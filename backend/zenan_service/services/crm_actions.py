@@ -660,6 +660,7 @@ class CrmLeadUpsertFromReportAction(WriteAction):
 
 def build_default_registry() -> ActionRegistry:
     """构造 zenan_service 的写操作 Action 注册表（后续模块在此/各模块处注册）。"""
+    from backend.zenan_service.services.dedupe_actions import CrmLeadMergeAction
     from backend.zenan_service.services.profile_actions import (
         ProfileFieldUpdateAction,
         ProfileMergeAction,
@@ -670,6 +671,7 @@ def build_default_registry() -> ActionRegistry:
     registry = ActionRegistry()
     registry.register(CrmLeadUpdateStatusAction())
     registry.register(CrmLeadUpsertFromReportAction())
+    registry.register(CrmLeadMergeAction())
     registry.register(ProfileFieldUpdateAction())
     registry.register(ProfileMergeAction())
     registry.register(ProfileRuleUpdateAction())
