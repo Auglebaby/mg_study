@@ -109,13 +109,17 @@ class ChatService:
         self._casual_seq = 0
 
     # ---------------- 会话状态 ----------------
-    def _get_state(self, session_id: str, user_id: Optional[int]) -> Dict[str, Any]:
+    def _get_state(
+        self, session_id: str, user_id: Optional[int], channel: str
+    ) -> Dict[str, Any]:
         with self._lock:
             state = self._sessions.get(session_id)
             if state is None:
                 state = {
                     "session_id": session_id,
                     "user_id": user_id,
+                    "source_channel": channel,
+                    "last_channel": channel,
                     "history": [],
                     "slots": {},
                     "context": {},
@@ -131,6 +135,7 @@ class ChatService:
                 self._sessions[session_id] = state
             elif user_id is not None:
                 state["user_id"] = user_id
+            state["last_channel"] = channel
             return state
 
     def get_history(self, session_id: str, limit: int = 30) -> List[Dict[str, str]]:
@@ -265,7 +270,7 @@ class ChatService:
             contact=state["slots"].get("contact"),
             name=state["slots"].get("name"),
             priority=priority,
-            source=source,
+            source=state.get("source_channel") or source,
             extra=extra,
         )
         if res.get("lead_id"):
@@ -541,13 +546,18 @@ class ChatService:
 
     # ---------------- 主流程 ----------------
     def handle_message(
-        self, db: Session, session_id: str, message: str, user_id: Optional[int] = None
+        self,
+        db: Session,
+        session_id: str,
+        message: str,
+        user_id: Optional[int] = None,
+        channel: str = "web",
     ) -> Dict[str, Any]:
         message = (message or "").strip()
         if not message:
             raise AppError("消息内容不能为空", code=4001)
         started = time.perf_counter()
-        state = self._get_state(session_id, user_id)
+        state = self._get_state(session_id, user_id, channel)
         with self._lock:
             state["slots"] = extract_slots(message, state["slots"])
             classification = classify(message, state["context"])
@@ -802,6 +812,8 @@ class ChatService:
         )
         return {
             "session_id": state["session_id"],
+            "source_channel": state.get("source_channel", "web"),
+            "channel": state.get("last_channel", "web"),
             "reply": reply,
             "intents": classification.get("intents", []),
             "intent_codes": classification.get("intent_codes", []),

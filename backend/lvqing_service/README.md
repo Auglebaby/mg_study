@@ -112,7 +112,7 @@ python -m uvicorn backend.lvqing_service.main:app --host 127.0.0.1 --port 8003 -
 | 转人工 | GET/POST | `/handoff/status`、`/handoff/tickets`、`/handoff/tickets/{id}/ack`、`/handoff/tickets/{id}/contact` | M2-11 |
 
 说明：
-- `/chat/message` 请求体：`{"message":"...","session_id":"可选","user_id":可选}`。
+- `/chat/message` 请求体：`{"message":"...","session_id":"可选","user_id":可选,"channel":"web"}`。`channel` 支持 `web`、`h5`、`wechat_official_account`、`wecom`、`mini_program`；跨渠道续聊需复用同一 `session_id`。
 - 对话输出包含 `reply/intents/intent_codes/recommendations/citations/handoff/slots/clarify` 等。
 - 联系方式（手机号、邮箱）在回复、历史记录、报名信息、工单中都做脱敏（如 `138****5678`）。
 - 活动报名重复 -> HTTP 409；活动不存在 -> HTTP 404；参数错误 -> HTTP 400，`code=4001`。

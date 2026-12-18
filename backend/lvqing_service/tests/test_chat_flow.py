@@ -106,6 +106,32 @@ def test_repeated_knowledge_miss_falls_back_to_handoff(client):
     assert "转接人工顾问" in second["reply"]
 
 
+def test_chat_session_can_continue_across_channels(client, app):
+    session_id = "s-cross-channel"
+    first = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": session_id, "message": "你好", "channel": "h5"},
+    ).json()["data"]
+    second = client.post(
+        "/api/lvqing/chat/message",
+        json={
+            "session_id": session_id,
+            "message": "人工客服",
+            "channel": "mini_program",
+        },
+    ).json()["data"]
+
+    assert first["source_channel"] == "h5"
+    assert second["source_channel"] == "h5"
+    assert second["channel"] == "mini_program"
+    ticket = next(
+        item
+        for item in app.state.handoff.list_tickets()
+        if item["session_id"] == session_id
+    )
+    assert ticket["source"] == "h5"
+
+
 def test_chat_event_clarify_and_register(client, app):
     seed_business_data(app)
     sid = "s-event"

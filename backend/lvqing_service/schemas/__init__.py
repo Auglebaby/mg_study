@@ -1,7 +1,7 @@
 """请求/响应 Pydantic 模型。"""
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -15,6 +15,7 @@ class ChatRequest(ApiModel):
     message: str = Field(..., min_length=1, max_length=4000)
     session_id: Optional[str] = Field(default=None, max_length=64)
     user_id: Optional[int] = None
+    channel: Literal["web", "h5", "wechat_official_account", "wecom", "mini_program"] = "web"
 
 
 # ---------------- 模型接入（M0-06） ----------------
