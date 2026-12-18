@@ -1,0 +1,1504 @@
+"""学生端统一对话编排：意图识别 → 情绪/高危检测 → 多轮槽位收集 → 各业务能力路由。"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+from datetime import date, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from clients import llm_invoke
+from deps import AuthUser, require_own_student
+from exceptions import ApiError
+from models import (
+    AcademicDeadline,
+    StudentChatFlow,
+    StudentChatMessage,
+    StudentChatSession,
+    StudentInfo,
+    StudentPsychProfile,
+    StudentUpsellConsent,
+    StudentUpsellLead,
+)
+from services import (
+    academic_service,
+    life_service,
+    progress_service,
+    psych_service,
+    upsell_service,
+)
+from services.psych_service import (
+    AI_NOTICE,
+    PSYCH_RESOURCES,
+    RISK_LABELS,
+    analyze_emotion,
+)
+from utils import now, today
+
+logger = logging.getLogger("qimei.chat")
+
+# ============================================================
+# 意图识别（规则版；LLM 由 lvqing 服务提供，本服务保留降级路径）
+# ============================================================
+REFERRAL_KEYWORDS = ["老带新", "转介绍", "介绍朋友", "介绍同学", "推荐朋友", "推荐同学", "优惠码", "折扣", "优惠活动", "老学员推荐"]
+LEAVE_KEYWORDS = ["请假", "病假", "事假", "调休", "请假条", "审批请假"]
+FEEDBACK_KEYWORDS = ["投诉", "差评", "售后", "意见反馈", "我要反馈", "服务不满意"]
+HUMAN_HANDOVER_KEYWORDS = ["转人工", "人工客服", "人工服务", "找人工", "联系老师", "找老师", "联系班主任", "找班主任", "找顾问", "联系顾问"]
+MOOD_SIGNAL_KEYWORDS = [
+    "心情不好", "心情很差", "心情差", "难受", "难过", "抑郁", "焦虑", "痛苦", "不开心",
+    "想哭", "崩溃", "绝望", "压力大", "压力好大", "撑不住", "郁闷", "烦躁", "孤独", "心情低落",
+    "emo", "失眠", "活不下去", "不想活", "自杀", "轻生",
+    "不太理想", "不理想", "没考好", "考砸", "成绩下降", "成绩下滑", "成绩退步", "挂科了",
+    "心情很差劲", "失落", "沮丧", "心累", "很累", "好累",
+]
+ACADEMIC_KEYWORDS = [
+    "考试", "成绩", "分数", "绩点", "论文", "答辩", "ddl", "截止", "补考", "作业", "学分",
+    "课程表", "考务", "排名", "期末", "挂科", "学业", "节点", "考试时间", "考场", "准考证", "成绩单",
+]
+PROGRESS_KEYWORDS = [
+    "进度", "文书", "网申", "offer", "录取", "申请状态", "申请到哪", "申请结果", "签证办理",
+    "审核到", "申请到哪一步", "材料审核",
+]
+LIFE_KEYWORDS = [
+    "就医", "医院", "医保", "挂号", "看病", "药店", "交通", "地铁", "公交", "打车", "火车",
+    "紧急电话", "报警", "火警", "急救", "领事", "使馆", "安全", "租房", "银行卡", "生活",
+    "购物", "超市", "当地", "国家",
+]
+UPSELL_KEYWORDS = [
+    "课程", "项目", "提升", "背景提升", "语言班", "雅思", "托福", "升硕", "申研", "加申",
+    "增值", "推荐课程", "报班", "培训", "游学", "科研", "实习", "规划", "想报", "续费",
+]
+CANCEL_FLOW_KEYWORDS = ["取消操作", "取消当前", "退出流程", "退出当前", "重新开始", "算了不弄了"]
+NO_MORE_KEYWORDS = ["没有了", "没了", "没有其他", "不用了", "不需要了", "暂时没有", "先这样", "结束查询", "好了"]
+
+FLOW_TTL = timedelta(hours=24)
+FLOW_INTENTS = {
+    "academic_query": "academic_query",
+    "exam_apply": "exam_apply",
+    "custom_reminder": "custom_reminder",
+    "life_interest": "life_interest",
+}
+INTENT_LABELS = {
+    "emotion_chat": "情绪关怀",
+    "academic_query": "学业考务查询",
+    "progress_query": "进度查询",
+    "overseas_life": "海外生活支持",
+    "upselling": "增值服务",
+    "referral": "老带新优惠",
+    "leave_request": "请假（引导至教务模块）",
+    "feedback_submit": "反馈（引导至反馈模块）",
+    "exam_apply": "考试/考务申请",
+    "custom_reminder": "自定义提醒",
+    "life_interest": "升学/生活政策兴趣",
+    "human_handover": "转接人工",
+}
+
+COUNTRY_ALIASES = {
+    "澳洲": "澳大利亚",
+    "大马": "马来西亚",
+    "港大": "中国香港",
+}
+
+COMMON_EXAM_NAMES = [
+    "TestDaF", "DSH", "IELTS", "雅思", "TOEFL", "托福", "GRE", "GMAT", "SAT", "ACT",
+    "A-Level", "AP", "JLPT", "TOPIK", "德福", "语培", "期末考", "期末考试", "补考", "模拟考",
+]
+_GENERIC_EXAM_TOKENS = {"什么", "哪个", "哪门", "这个", "那个", "一场", "国家", "学校", "所有", "相关", "各种", "考"}
+
+
+def classify_intent(content: str) -> str:
+    text = (content or "").lower()
+    raw = content or ""
+    if any(k in text for k in REFERRAL_KEYWORDS):
+        return "referral"
+    if any(k in text for k in LEAVE_KEYWORDS):
+        return "leave_request"
+    if any(k in text for k in FEEDBACK_KEYWORDS):
+        return "feedback_submit"
+    if any(k in raw for k in HUMAN_HANDOVER_KEYWORDS):
+        return "human_handover"
+    # 考试/考务申请：申请/报名/报考 + 考试
+    if any(k in raw for k in ["申请", "报名", "报考"]) and any(k in raw for k in ["考试", "考务", "考位", "考点"]):
+        return "exam_apply"
+    # 学生自定义提醒：提醒我 / 设置提醒 / 定个提醒
+    if "提醒" in raw and any(k in raw for k in ["提醒我", "设置提醒", "设个提醒", "定个提醒", "安排提醒", "加个提醒", "提醒一下"]):
+        return "custom_reminder"
+    if life_service.detect_policy_trigger(raw):
+        return "life_interest"
+    # 情绪信号优先于“成绩/学业”等关键词：学生说“心情不好、成绩下降了”应先共情并做情绪追问
+    if any(k in raw for k in MOOD_SIGNAL_KEYWORDS):
+        return "emotion_chat"
+    if any(k in raw for k in ACADEMIC_KEYWORDS):
+        return "academic_query"
+    if any(k in text for k in PROGRESS_KEYWORDS):
+        return "progress_query"
+    if any(k in raw for k in LIFE_KEYWORDS):
+        return "overseas_life"
+    if any(k in text for k in UPSELL_KEYWORDS):
+        return "upselling"
+    return "emotion_chat"
+
+
+def _interest_type(content: str) -> str:
+    if any(k in content for k in ["语言", "雅思", "托福", "语言班"]):
+        return "语言培训"
+    if any(k in content for k in ["背景提升", "科研", "实习", "竞赛", "游学"]):
+        return "背景提升"
+    if any(k in content for k in ["升学", "升硕", "申研", "加申", "硕士", "本科", "转学", "规划"]):
+        return "升学规划"
+    return "项目推荐"
+
+
+# ============================================================
+# 通用解析辅助
+# ============================================================
+def _country_names(db: Session, student: StudentInfo) -> list[str]:
+    names = set(life_service.EMERGENCY_NUMBERS.keys())
+    if student.abroad_country:
+        names.add(student.abroad_country)
+    rows = db.scalars(
+        select(AcademicDeadline.country).where(
+            ((AcademicDeadline.student_id == student.id) | (AcademicDeadline.student_id.is_(None))),
+            AcademicDeadline.country.is_not(None),
+        )
+    ).all()
+    for r in rows:
+        if r:
+            names.add(r)
+    return sorted(names)
+
+
+def _detect_country(text: str, names: list[str]) -> str | None:
+    raw = text or ""
+    for alias, canonical in COUNTRY_ALIASES.items():
+        if alias in raw:
+            return canonical
+    found = life_service.detect_country(raw, names)
+    if found:
+        return found
+    # 若模型名称本身包含某国家（如“德国”），以最长匹配为准
+    for name in sorted(names, key=len, reverse=True):
+        if name and name in raw:
+            return name
+    return None
+
+
+def _extract_exam_name(db: Session, student: StudentInfo, content: str) -> str | None:
+    raw = content or ""
+    lowered = raw.lower()
+    names: list[str] = list(COMMON_EXAM_NAMES)
+    rows = db.scalars(
+        select(AcademicDeadline).where(
+            (AcademicDeadline.student_id == student.id) | (AcademicDeadline.student_id.is_(None))
+        )
+    ).all()
+    for r in rows:
+        for n in (r.exam_name, r.title):
+            if n and n not in names:
+                names.append(n)
+    for n in sorted(names, key=len, reverse=True):
+        if n and n.lower() in lowered:
+            return n
+    countries = _country_names(db, student)
+    m = re.search(r"([A-Za-z0-9\u4e00-\u9fa5]{1,14})考试", raw)
+    if m:
+        candidate = m.group(1)
+        for c in countries:
+            candidate = candidate.replace(c, "")
+        # 反复剥离口语化前缀，避免把“我想咨询的考试”误当成考试名
+        prefixes = [
+            "我", "你", "他", "想", "要", "去", "到", "在", "能", "能否", "是否", "有没有", "过没过",
+            "咨询", "查询", "查一下", "问", "申请", "报名", "参加", "考", "过了", "过", "了解", "一下",
+            "哪个", "什么", "哪门", "这个", "那个", "一场", "的", "关于", "有关", "准备", "打算",
+        ]
+        changed = True
+        while changed:
+            changed = False
+            candidate = candidate.strip()
+            for p in prefixes:
+                if candidate.startswith(p):
+                    candidate = candidate[len(p):]
+                    changed = True
+            if candidate.endswith("的"):
+                candidate = candidate[:-1]
+                changed = True
+        if (
+            candidate
+            and len(candidate) >= 2
+            and candidate not in countries
+            and candidate not in _GENERIC_EXAM_TOKENS
+            and not any(w in candidate for w in ("我", "你", "想", "咨询", "查询", "申请", "报名", "是否", "有没有", "哪个", "什么", "哪门"))
+        ):
+            return candidate + "考试"
+    return None
+
+
+def _parse_clock(text: str) -> tuple[int, int] | None:
+    m = re.search(r"(凌晨|早上|早晨|上午|中午|下午|傍晚|晚上)?\s*(\d{1,2})\s*[点:：]\s*(半|\d{1,2})?", text or "")
+    if not m:
+        return None
+    period, hh, mm = m.group(1), int(m.group(2)), m.group(3)
+    minute = 30 if mm == "半" else (int(mm) if mm and mm.isdigit() else 0)
+    if period in ("下午", "傍晚", "晚上") and hh < 12:
+        hh += 12
+    if period == "中午" and hh < 12:
+        hh += 12
+    if period == "凌晨" and hh == 12:
+        hh = 0
+    if not (0 <= hh <= 23 and 0 <= minute <= 59):
+        return None
+    return hh, minute
+
+
+_WEEKDAY_MAP = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "日": 7, "天": 7, "1": 1, "2": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7}
+
+
+def _parse_date_part(text: str, base: date) -> date | None:
+    m = re.search(r"(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})[日号]?", text or "")
+    if m:
+        try:
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            return None
+    m = re.search(r"(\d{1,2})月(\d{1,2})[日号]?", text or "")
+    if m:
+        try:
+            d = date(base.year, int(m.group(1)), int(m.group(2)))
+            if d < base:
+                d = date(base.year + 1, d.month, d.day)
+            return d
+        except ValueError:
+            return None
+    if any(k in (text or "") for k in ["今天", "今晚"]):
+        return base
+    if any(k in (text or "") for k in ["明天", "明早"]):
+        return base + timedelta(days=1)
+    if "后天" in (text or ""):
+        return base + timedelta(days=2)
+    m = re.search(r"(下周|下星期|下礼拜|这周|本周|这星期)?(?:周|星期|礼拜)([一二三四五六日天1-7])", text or "")
+    if m:
+        target = _WEEKDAY_MAP[m.group(2)]
+        delta = (target - base.isoweekday()) % 7
+        if m.group(1) and "下" in m.group(1):
+            if delta == 0:
+                delta = 7
+        elif delta == 0 and "下" not in (text or ""):
+            # 未写“下”且今日就是目标日：默认今天
+            delta = 0
+        return base + timedelta(days=delta)
+    return None
+
+
+def _parse_remind_time(text: str, *, base: datetime | None = None) -> datetime | None:
+    current = base or now()
+    clock = _parse_clock(text)
+    day = _parse_date_part(text, current.date())
+    if clock is None and day is None:
+        return None
+    hh, mm = clock if clock else (9, 0)
+    if day is None:
+        day = current.date()
+        dt = datetime(day.year, day.month, day.day, hh, mm)
+        if dt <= current:
+            dt = dt + timedelta(days=1)
+        return dt
+    dt = datetime(day.year, day.month, day.day, hh, mm)
+    if dt <= current and day == current.date() and clock is not None:
+        dt = dt + timedelta(days=1)
+    return dt
+
+
+def _parse_exam_date(text: str) -> date | str | None:
+    raw = text or ""
+    if any(k in raw for k in ["不确定", "不知道", "待定", "还没定", "未定", "暂定", "无"]):
+        return "TBD"
+    d = _parse_date_part(raw, today())
+    return d
+
+
+def _strip_time_expr(text: str) -> str:
+    out = text or ""
+    out = re.sub(r"(请|麻烦|帮我|帮忙|记得|到时候|到点|按时|不要忘记|别忘记|提醒我|提醒一下|提醒)", " ", out)
+    out = re.sub(r"(今天|明天|后天|今晚|明早|大后天|下周[一二三四五六日天1-7]|这周[一二三四五六日天1-7]|周[一二三四五六日天1-7]|星期[一二三四五六日天1-7])", " ", out)
+    out = re.sub(r"(凌晨|早上|早晨|上午|中午|下午|傍晚|晚上)?\s*\d{1,2}\s*[点:：]\s*(半|\d{1,2})?", " ", out)
+    out = re.sub(r"\d{4}[-/年]\d{1,2}[-/月]\d{1,2}[日号]?", " ", out)
+    out = re.sub(r"\d{1,2}月\d{1,2}[日号]?", " ", out)
+    return re.sub(r"\s+", " ", out).strip(" ，,。.！!？?~～的")
+
+
+def _extract_reminder_title(content: str) -> str:
+    raw = content or ""
+    m = re.search(r"内容(?:是|为|：|:)\s*(.+)$", raw)
+    if m:
+        return m.group(1).strip(" ，,。.！!？?~～")
+    m = re.search(r"提醒(?:我|一下我|我一下)?(?:去|要|记得|别忘了|一下)?[：:，,\s]*(.+)$", raw)
+    candidate = m.group(1) if m else raw
+    candidate = _strip_time_expr(candidate)
+    candidate = re.sub(r"^(设|设置|定|订|安排|加|添加|一个|个|的|我要|我想|我得|我|去|要)+", "", candidate)
+    candidate = re.sub(r"(吧|呀|哦|哈|好吗|可以吗)$", "", candidate)
+    if candidate in ("", "提醒", "一个提醒"):
+        return ""
+    return candidate[:120]
+
+
+# ============================================================
+# 多轮流程状态机
+# ============================================================
+def _active_flow(db: Session, student_id: int, session_id: int | None = None) -> StudentChatFlow | None:
+    stmt = (
+        select(StudentChatFlow)
+        .where(StudentChatFlow.student_id == student_id, StudentChatFlow.status == "active")
+    )
+    if session_id is not None:
+        stmt = stmt.where(StudentChatFlow.session_id == session_id)
+    flow = db.scalar(stmt.order_by(StudentChatFlow.id.desc()).limit(1))
+    if flow is not None and flow.expires_at is not None and flow.expires_at <= now():
+        flow.status = "expired"
+        db.add(flow)
+        db.flush()
+        return None
+    return flow
+
+
+def _update_flow(
+    db: Session,
+    flow: StudentChatFlow,
+    *,
+    slots: dict[str, Any] | None = None,
+    stage: str | None = None,
+    replace: bool = False,
+) -> None:
+    if replace:
+        merged = dict(slots or {})
+    else:
+        merged = dict(flow.slots or {})
+        if slots:
+            merged.update(slots)
+    flow.slots = merged
+    if stage is not None:
+        flow.stage = stage
+    flow.expires_at = now() + FLOW_TTL
+    db.add(flow)
+    db.flush()
+
+
+def _close_flow(db: Session, flow: StudentChatFlow | None, status: str = "done") -> None:
+    if flow is None:
+        return
+    flow.status = status
+    flow.expires_at = now()
+    flow.stage = "closed"
+    db.add(flow)
+    db.flush()
+
+
+def _new_flow(
+    db: Session, student_id: int, session_id: int | None, flow_type: str, slots: dict[str, Any], stage: str
+) -> StudentChatFlow:
+    old = _active_flow(db, student_id, session_id)
+    if old is not None:
+        _close_flow(db, old, "superseded")
+    flow = StudentChatFlow(
+        student_id=student_id,
+        session_id=session_id,
+        flow_type=flow_type,
+        slots=slots or {},
+        stage=stage,
+        status="active",
+        expires_at=now() + FLOW_TTL,
+    )
+    db.add(flow)
+    db.flush()
+    return flow
+
+
+def _deadline_lines(rows: list[dict[str, Any]]) -> list[str]:
+    lines = []
+    for d in rows:
+        left = d.get("days_left")
+        if left is None:
+            when = ""
+        elif left > 0:
+            when = f"还有 {left} 天"
+        elif left == 0:
+            when = "就是今天"
+        else:
+            when = "已逾期"
+        parts = [str(d.get("title") or ""), f"类型：{d.get('deadline_type_label')}", f"国家：{d.get('country') or '通用'}"]
+        if d.get("exam_name"):
+            parts.append(f"考试：{d['exam_name']}")
+        if d.get("deadline"):
+            parts.append(f"时间：{d['deadline']}")
+        if when:
+            parts.append(when)
+        parts.append(f"状态：{d.get('status_label')}")
+        lines.append("- " + "｜".join(parts))
+    return lines
+
+
+def _academic_rows_reply(
+    db: Session, flow: StudentChatFlow, slots: dict[str, Any], rows: list[dict[str, Any]]
+) -> dict[str, Any]:
+    reply = (
+        f"已按国家“{slots.get('country') or '通用'}”和考试“{slots.get('exam_name') or '未指定'}”查询到以下考务信息：\n"
+        + "\n".join(_deadline_lines(rows))
+        + "\n\n请问还有其他考试或国家需要一起查询吗？如果没有了，回复“没有了”即可结束查询。"
+    )
+    _update_flow(db, flow, slots=slots, stage="ask_more")
+    return {
+        "reply": reply,
+        "data": {"deadlines": rows},
+        "actions": [{"type": "link", "label": "查看学业考务页", "url": "/qimei/?view=academic"}],
+    }
+
+
+def _handle_academic_flow(db: Session, student: StudentInfo, flow: StudentChatFlow, content: str) -> dict[str, Any]:
+    slots = dict(flow.slots or {})
+    text = (content or "").strip()
+    stage = flow.stage or "collect"
+    names = _country_names(db, student)
+
+    if stage == "ask_more":
+        if any(k in text for k in NO_MORE_KEYWORDS) or text in ("没有", "无", "不用", "谢谢"):
+            _close_flow(db, flow)
+            return {
+                "reply": "好的，本次考务查询先到这里。后续想查考试/论文/签证节点，或需要设置考试提醒，随时告诉我。",
+                "data": {},
+                "actions": [{"type": "link", "label": "查看学业考务页", "url": "/qimei/?view=academic"}],
+            }
+        # 继续查询新的考试/国家
+    if stage == "confirm":
+        negative = any(k in text for k in ["不是", "不对", "不确认", "错了", "不正确"])
+        positive = any(k in text for k in ["是", "对", "确认", "没错", "正确", "确定", "嗯", "好的"])
+        if positive and not negative:
+            rows = academic_service.query_deadlines_for_student(
+                db,
+                student,
+                country=slots.get("country"),
+                exam_name=slots.get("exam_name"),
+                deadline_type=slots.get("deadline_type"),
+            )
+            if rows:
+                return _academic_rows_reply(db, flow, slots, rows)
+            # 确认后仍无数据：清空已确认的槽位，重新收集，避免在同一组信息上死循环
+            cleared = {"deadline_type": slots.get("deadline_type")}
+            _update_flow(db, flow, slots=cleared, stage="collect", replace=True)
+            return {
+                "reply": (
+                    f"抱歉，确认后仍没有查到{slots.get('country') or ''}的“{slots.get('exam_name') or '该考试'}”相关考务记录。"
+                    "请再告诉我准确的国家和考试名称（例如：德国 + TestDaF）；如果暂时不确定，可以回复“转人工”，我会请班主任协助核实。"
+                ),
+                "data": {},
+                "actions": [],
+            }
+
+    country = _detect_country(text, names)
+    exam_name = _extract_exam_name(db, student, text)
+    if country:
+        slots["country"] = country
+    if exam_name:
+        slots["exam_name"] = exam_name
+
+    if not slots.get("country"):
+        _update_flow(db, flow, slots=slots, stage="collect")
+        return {
+            "reply": (
+                "好的，我能帮你查学业考务。为了准确筛选，请先告诉我国家，"
+                "例如“德国”“新加坡”“英国”；然后告诉我具体是哪一门考试（如 TestDaF、DSH、雅思或学校课程考试名称）。"
+            ),
+            "data": {},
+            "actions": [],
+        }
+    if not slots.get("exam_name"):
+        _update_flow(db, flow, slots=slots, stage="collect")
+        return {
+            "reply": f"好的，国家是{slots['country']}。具体是哪一门考试呢？例如 TestDaF、DSH、雅思、托福或学校课程考试名称。",
+            "data": {},
+            "actions": [],
+        }
+
+    rows = academic_service.query_deadlines_for_student(
+        db,
+        student,
+        country=slots.get("country"),
+        exam_name=slots.get("exam_name"),
+        deadline_type=slots.get("deadline_type"),
+    )
+    if rows:
+        return _academic_rows_reply(db, flow, slots, rows)
+
+    _update_flow(db, flow, slots=slots, stage="confirm")
+    return {
+        "reply": (
+            f"我在数据库里没有查到“{slots['country']} · {slots['exam_name']}”的相关考务记录。想和你确认一下：\n"
+            f"1. 国家是不是{slots['country']}？\n"
+            f"2. 考试名称是不是{slots['exam_name']}？\n"
+            "如果都对，请回复“确认”；如果有误，请直接告诉我正确的国家或考试名称，我再重新查询。"
+        ),
+        "data": {},
+        "actions": [],
+    }
+
+
+def _handle_exam_apply_flow(db: Session, student: StudentInfo, flow: StudentChatFlow, content: str, user: AuthUser) -> dict[str, Any]:
+    slots = dict(flow.slots or {})
+    text = (content or "").strip()
+    stage = flow.stage or "collect"
+    names = _country_names(db, student)
+
+    if stage == "confirm":
+        negative = any(k in text for k in ["不对", "不是", "修改", "错了"])
+        positive = any(k in text for k in ["确认", "是", "对", "没问题", "提交", "可以", "好的"])
+        if positive and not negative:
+            try:
+                result = academic_service.create_exam_application(
+                    db,
+                    student,
+                    country=slots.get("country"),
+                    exam_name=slots.get("exam_name"),
+                    exam_date=None if slots.get("exam_date") in (None, "TBD") else slots.get("exam_date"),
+                    exam_location=slots.get("exam_location"),
+                    notes=slots.get("notes"),
+                    source="chat",
+                    operator_id=user.id,
+                )
+            except ApiError as exc:
+                _update_flow(db, flow, slots=slots, stage="confirm")
+                return {"reply": f"提交考试申请失败：{exc.message}", "data": {}, "actions": []}
+            _close_flow(db, flow)
+            handover = result.get("handover") or {}
+            target = handover.get("target_name") or "负责老师/顾问"
+            role_label = {"teacher": "负责老师", "consultant": "负责顾问", "manager": "管理员"}.get(handover.get("target_role"), "负责老师/顾问")
+            reply = (
+                f"已为你提交考试申请：{slots.get('country')} · {slots.get('exam_name')}。\n"
+                f"报名状态：{result.get('status_label')}；考试日期：{result.get('exam_date') or '待定'}；考点：{result.get('exam_location') or '待定'}。\n"
+                f"已转接{role_label}（{target}）跟进确认，并已设置考前 3 天、1 天的自动提醒（若日期已确定）。"
+            )
+            return {
+                "reply": reply,
+                "data": {"application": result},
+                "actions": [{"type": "link", "label": "查看学业考务页", "url": "/qimei/?view=academic"}],
+            }
+
+    country = _detect_country(text, names)
+    exam_name = _extract_exam_name(db, student, text)
+    exam_date = _parse_exam_date(text)
+    if country:
+        slots["country"] = country
+    if exam_name:
+        slots["exam_name"] = exam_name
+    if exam_date is not None:
+        slots["exam_date"] = exam_date.isoformat() if isinstance(exam_date, date) else exam_date
+
+    # 考点或备注（可选）
+    m = re.search(r"(?:考点|考试地点|在)\s*[：:]?\s*([\u4e00-\u9fa5A-Za-z0-9]{2,30})", text)
+    if m and "国家" not in m.group(0):
+        slots["exam_location"] = m.group(1)
+
+    if not slots.get("country"):
+        _update_flow(db, flow, slots=slots, stage="collect")
+        return {
+            "reply": "好的，我来帮你登记考试申请。请告诉我：要去哪个国家参加考试？（例如德国、新加坡、英国）",
+            "data": {},
+            "actions": [],
+        }
+    if not slots.get("exam_name"):
+        _update_flow(db, flow, slots=slots, stage="collect")
+        return {
+            "reply": f"好的，国家是{slots['country']}。你要申请哪一门考试呢？（例如 TestDaF、DSH、雅思、托福）",
+            "data": {},
+            "actions": [],
+        }
+    if "exam_date" not in slots:
+        _update_flow(db, flow, slots=slots, stage="collect")
+        return {
+            "reply": "这门考试计划在什么日期考？（例如 2026-06-15；如果不确定，可以回复“待定”）",
+            "data": {},
+            "actions": [],
+        }
+
+    _update_flow(db, flow, slots=slots, stage="confirm")
+    return {
+        "reply": (
+            "请确认考试申请信息：\n"
+            f"- 国家：{slots.get('country')}\n"
+            f"- 考试：{slots.get('exam_name')}\n"
+            f"- 考试日期：{slots.get('exam_date') if slots.get('exam_date') != 'TBD' else '待定'}\n"
+            f"- 考点：{slots.get('exam_location') or '待定'}\n"
+            "信息无误请回复“确认提交”；如需修改，请直接说明要改哪一项。"
+        ),
+        "data": {},
+        "actions": [],
+    }
+
+
+def _handle_custom_reminder_flow(db: Session, student: StudentInfo, flow: StudentChatFlow, content: str, user: AuthUser) -> dict[str, Any]:
+    slots = dict(flow.slots or {})
+    text = (content or "").strip()
+
+    if text in ("取消", "取消提醒", "算了", "不用了", "删除"):
+        # 取消最近一个待提醒
+        rows = academic_service.list_custom_reminders(db, user, student_id=student.id, include_done=False)
+        pending = [r for r in rows if r.get("status") == "pending" and r.get("source") == "custom"]
+        if pending:
+            academic_service.cancel_custom_reminder(db, user, pending[-1]["id"])
+            _close_flow(db, flow)
+            return {"reply": "已为你取消最近设置的自定义提醒。", "data": {}, "actions": []}
+        _close_flow(db, flow)
+        return {"reply": "当前没有待提醒的自定义提醒。", "data": {}, "actions": []}
+
+    remind_at = _parse_remind_time(text)
+    title = _extract_reminder_title(text)
+    repeat_rule = "daily" if any(k in text for k in ["每天", "每日", "天天", "每个工作日"]) else "once"
+    if remind_at is not None:
+        slots["remind_at"] = remind_at.isoformat(sep=" ")
+        slots["repeat_rule"] = repeat_rule
+    if title and len(title) >= 1:
+        slots["title"] = title
+
+    if not slots.get("remind_at"):
+        _update_flow(db, flow, slots=slots, stage="collect")
+        return {
+            "reply": "好的，提醒什么时间呢？请告诉我具体时间，例如“明天早上8点”或“2026-12-20 09:00”。",
+            "data": {},
+            "actions": [],
+        }
+    if not slots.get("title"):
+        _update_flow(db, flow, slots=slots, stage="collect")
+        return {
+            "reply": "好的，那提醒的具体内容是什么？例如“交论文”“上课打卡”“和顾问开会”。",
+            "data": {},
+            "actions": [],
+        }
+    try:
+        result = academic_service.create_custom_reminder(
+            db,
+            student,
+            title=slots["title"],
+            remind_at=slots["remind_at"],
+            repeat_rule=slots.get("repeat_rule", "once"),
+            source="custom",
+            operator_id=user.id,
+        )
+    except ApiError as exc:
+        return {"reply": f"设置提醒失败：{exc.message}，请换一个晚于当前的时间。", "data": {}, "actions": []}
+    _close_flow(db, flow)
+    repeat_txt = "每天" if slots.get("repeat_rule") == "daily" else "一次"
+    return {
+        "reply": (
+            f"已为你设置提醒：{result.get('title')}，时间 {result.get('remind_at')}（{repeat_txt}），"
+            "到点我会通过齐镁助手和 PC 消息提醒你。"
+        ),
+        "data": {"reminder": result},
+        "actions": [{"type": "link", "label": "查看学业考务页", "url": "/qimei/?view=academic"}],
+    }
+
+
+def _handle_life_interest_flow(db: Session, student: StudentInfo, flow: StudentChatFlow, content: str) -> dict[str, Any]:
+    slots = dict(flow.slots or {})
+    text = (content or "").strip()
+    stage = flow.stage or "ask_interest"
+    interest_id = slots.get("interest_id")
+
+    if stage == "ask_interest":
+        negative = any(k in text for k in ["不感兴趣", "没兴趣", "不想", "不需要", "不用", "不", "否", "算了"])
+        positive = any(k in text for k in ["感兴趣", "想了解", "有兴趣", "想学", "愿意", "要", "好的", "可以", "了解"])
+        if positive and not negative:
+            res = life_service.mark_interest(db, student, interest_id, True)
+            _close_flow(db, flow)
+            policy = res.get("policy") or {}
+            video = res.get("video") or {}
+            reply = (
+                "太好了！这是为你匹配的升学/留学政策：\n"
+                f"- 国家：{policy.get('country') or '通用'}\n"
+                f"- 政策：{policy.get('title') or '为你定制的留学政策'}\n"
+                f"- 简介：{policy.get('summary') or policy.get('content') or '详情可咨询顾问老师'}\n"
+            )
+            if video.get("video_url"):
+                reply += f"- 宣传视频：{video.get('video_url')}\n"
+            reply += (
+                f"\n专属优惠政策：{res.get('discount_policy')}\n"
+                "你的兴趣已记录，负责顾问会尽快联系你，帮你做进一步规划。"
+                "如果还想了解其他国家，也可以直接告诉我。"
+            )
+            return {
+                "reply": reply,
+                "data": res,
+                "actions": [{"type": "link", "label": "查看生活支持页", "url": "/qimei/?view=life"}],
+            }
+        if negative:
+            life_service.mark_interest(db, student, interest_id, False)
+            _update_flow(db, flow, slots=slots, stage="ask_country")
+            return {
+                "reply": "没关系～那你对哪个国家更感兴趣呢？告诉我国家（如德国、新加坡、英国、澳大利亚），我帮你做个性化推荐，并安排顾问老师联系你。",
+                "data": {},
+                "actions": [],
+            }
+        return {
+            "reply": "你对上面这个升学/留学政策方向感兴趣吗？回复“感兴趣”或“不感兴趣”都可以。",
+            "data": {},
+            "actions": [],
+        }
+
+    if stage == "ask_country":
+        names = _country_names(db, student)
+        country = _detect_country(text, names)
+        if not country:
+            _update_flow(db, flow, slots=slots, stage="ask_country")
+            return {
+                "reply": "请告诉我你感兴趣的国家名称，例如“德国”“新加坡”“英国”“澳大利亚”“美国”。",
+                "data": {},
+                "actions": [],
+            }
+        res = life_service.recommend_for_country(db, student, interest_id, country)
+        _close_flow(db, flow)
+        policy = res.get("policy") or {}
+        video = res.get("video") or {}
+        handover = res.get("handover") or {}
+        reply = (
+            f"已为你匹配{country}的个性化升学方案：\n"
+            f"- 政策：{policy.get('title') or '留学政策'}\n"
+            f"- 简介：{policy.get('summary') or policy.get('content') or '详情可咨询顾问老师'}\n"
+        )
+        if video.get("video_url"):
+            reply += f"- 宣传视频：{video.get('video_url')}\n"
+        reply += f"\n优惠政策：{res.get('discount_policy')}\n"
+        if handover.get("target_name"):
+            role_label = {"teacher": "负责老师", "consultant": "负责顾问", "manager": "管理员"}.get(handover.get("target_role"), "负责老师/顾问")
+            reply += f"已为你转接{role_label}（{handover['target_name']}），会尽快给你做具体的个性化设计。"
+        else:
+            reply += "已记录你的意向，顾问老师会尽快联系你。"
+        return {
+            "reply": reply,
+            "data": res,
+            "actions": [{"type": "link", "label": "查看生活支持页", "url": "/qimei/?view=life"}],
+        }
+
+    _close_flow(db, flow)
+    return {"reply": "好的，本次升学咨询先到这里，有需要随时找我。", "data": {}, "actions": []}
+
+
+def _handle_active_flow(
+    db: Session, user: AuthUser, student: StudentInfo, flow: StudentChatFlow, content: str
+) -> dict[str, Any]:
+    if flow.flow_type == "academic_query":
+        return _handle_academic_flow(db, student, flow, content)
+    if flow.flow_type == "exam_apply":
+        return _handle_exam_apply_flow(db, student, flow, content, user)
+    if flow.flow_type == "custom_reminder":
+        return _handle_custom_reminder_flow(db, student, flow, content, user)
+    if flow.flow_type == "life_interest":
+        return _handle_life_interest_flow(db, student, flow, content)
+    _close_flow(db, flow)
+    return {"reply": "好的，我们继续。", "data": {}, "actions": []}
+
+
+# ============================================================
+# 业务处理辅助
+# ============================================================
+def _academic_reply(db: Session, student: StudentInfo, content: str) -> dict[str, Any]:
+    if any(k in content for k in ["成绩", "分数", "绩点", "排名", "挂科"]) and not any(
+        k in content for k in ["考试", "论文", "答辩", "截止", "ddl", "签证"]
+    ):
+        scores = academic_service.list_scores(db, student)
+        lines = [
+            f"{s['course_name']}（{s['semester']}）：{s['score']}" for s in scores["scores"]
+        ]
+        reply = (
+            "为你查询到以下成绩（来自教务系统）：\n"
+            + ("\n".join(lines) if lines else "暂无成绩记录")
+            + f"\n\n{scores['advice']}"
+        )
+        return {
+            "reply": reply,
+            "data": {"scores": scores},
+            "actions": [{"type": "link", "label": "查看学业考务页", "url": "/qimei/?view=academic"}],
+        }
+    type_filter = None
+    if any(k in content for k in ["论文", "答辩"]):
+        type_filter = "paper"
+    elif any(k in content for k in ["考试", "补考", "期末"]):
+        type_filter = "exam"
+    elif "签证" in content:
+        type_filter = "visa"
+    rows = db.scalars(
+        select(AcademicDeadline)
+        .where(
+            (AcademicDeadline.student_id == student.id) | (AcademicDeadline.student_id.is_(None)),
+            AcademicDeadline.status != "done",
+        )
+        .order_by(AcademicDeadline.deadline.asc())
+    ).all()
+    if type_filter:
+        rows = [r for r in rows if r.deadline_type == type_filter] or list(rows)
+    upcoming = [r for r in rows if r.deadline >= now()][:3]
+    if upcoming:
+        lines = []
+        for d in upcoming:
+            left = (d.deadline.date() - today()).days
+            when = "今天截止" if left == 0 else (f"还有 {left} 天" if left > 0 else "已逾期")
+            lines.append(
+                f"- {d.title}（{academic_service.DEADLINE_TYPE_LABELS.get(d.deadline_type, d.deadline_type)}）："
+                f"{d.deadline.strftime('%Y-%m-%d %H:%M')}，{when}"
+            )
+        reply = "为你查到以下临近的关键节点（来自教务数据）：\n" + "\n".join(lines) + "\n\n可以提前安排复习/材料准备；需要调整提醒时间可在“学业考务”页设置。"
+    else:
+        reply = "暂未查询到你相关的临近考试/论文/申请节点。如需补充或变更节点，请联系班主任在教务侧登记。"
+    data = {
+        "deadlines": [
+            {
+                "id": d.id,
+                "title": d.title,
+                "deadline_type": d.deadline_type,
+                "deadline": d.deadline.isoformat(sep=" "),
+                "days_left": (d.deadline.date() - today()).days,
+                "status": d.status,
+            }
+            for d in upcoming
+        ]
+    }
+    return {
+        "reply": reply,
+        "data": data,
+        "actions": [{"type": "link", "label": "查看学业考务页", "url": "/qimei/?view=academic"}],
+    }
+
+
+def _start_academic_query(db: Session, student: StudentInfo, session_id: int | None, content: str) -> dict[str, Any]:
+    """学业考务查询入口：涉及具体考试时走国家/考试名确认流程；纯论文/签证节点直接查询。"""
+    exam_like = any(
+        k in content for k in ["考试", "考务", "补考", "期末", "雅思", "托福", "TestDaF", "DSH", "TOEFL", "IELTS", "德语", "等级考"]
+    )
+    if not exam_like:
+        return _academic_reply(db, student, content)
+
+    type_filter = None
+    if any(k in content for k in ["论文", "答辩"]):
+        type_filter = "paper"
+    elif any(k in content for k in ["签证"]):
+        type_filter = "visa"
+    else:
+        type_filter = "exam"
+
+    names = _country_names(db, student)
+    country = _detect_country(content, names) or student.abroad_country
+    exam_name = _extract_exam_name(db, student, content)
+    slots = {"country": country, "exam_name": exam_name, "deadline_type": type_filter}
+
+    if country and exam_name:
+        rows = academic_service.query_deadlines_for_student(
+            db, student, country=country, exam_name=exam_name, deadline_type=type_filter
+        )
+        if rows:
+            flow = _new_flow(db, student.id, session_id, "academic_query", slots, "ask_more")
+            return _academic_rows_reply(db, flow, slots, rows)
+        prompt = (
+            f"我在数据库里没有查到“{country} · {exam_name}”的相关考务记录。想和你确认一下：\n"
+            f"1. 国家是不是{country}？\n"
+            f"2. 考试名称是不是{exam_name}？\n"
+            "如果都对，请回复“确认”；如果有误，请直接告诉我正确的国家或考试名称，我再重新查询。"
+        )
+        _new_flow(db, student.id, session_id, "academic_query", slots, "confirm")
+        return {"reply": prompt, "data": {}, "actions": []}
+
+    _new_flow(db, student.id, session_id, "academic_query", slots, "collect")
+    if not country:
+        return {
+            "reply": "好的，我能帮你查学业考务。为了准确筛选，请先告诉我国家（例如德国、新加坡、英国），再告诉我具体是哪一门考试。",
+            "data": {},
+            "actions": [],
+        }
+    return {
+        "reply": f"好的，国家是{country}。具体是哪一门考试呢？例如 TestDaF、DSH、雅思、托福或学校课程考试名称。",
+        "data": {},
+        "actions": [],
+    }
+
+
+def _start_exam_apply(db: Session, student: StudentInfo, session_id: int | None, content: str) -> dict[str, Any]:
+    names = _country_names(db, student)
+    country = _detect_country(content, names) or student.abroad_country
+    exam_name = _extract_exam_name(db, student, content)
+    exam_date = _parse_exam_date(content)
+    slots: dict[str, Any] = {
+        "country": country,
+        "exam_name": exam_name,
+    }
+    if exam_date is not None:
+        slots["exam_date"] = exam_date.isoformat() if isinstance(exam_date, date) else exam_date
+    _new_flow(db, student.id, session_id, "exam_apply", slots, "collect")
+    if not country:
+        return {
+            "reply": "好的，我来帮你登记考试申请。请告诉我：要去哪个国家参加考试？（例如德国、新加坡、英国）",
+            "data": {},
+            "actions": [],
+        }
+    if not exam_name:
+        return {
+            "reply": f"好的，国家是{country}。你要申请哪一门考试呢？（例如 TestDaF、DSH、雅思、托福）",
+            "data": {},
+            "actions": [],
+        }
+    if "exam_date" not in slots:
+        return {
+            "reply": "这门考试计划在什么日期考？（例如 2026-06-15；如果不确定，可以回复“待定”）",
+            "data": {},
+            "actions": [],
+        }
+    return {
+        "reply": (
+            "请确认考试申请信息：\n"
+            f"- 国家：{slots.get('country')}\n"
+            f"- 考试：{slots.get('exam_name')}\n"
+            f"- 考试日期：{slots.get('exam_date') if slots.get('exam_date') != 'TBD' else '待定'}\n"
+            "信息无误请回复“确认提交”；如需修改，请直接说明要改哪一项。"
+        ),
+        "data": {},
+        "actions": [],
+    }
+
+
+def _start_custom_reminder(db: Session, student: StudentInfo, session_id: int | None, content: str, user: AuthUser) -> dict[str, Any]:
+    flow = _new_flow(db, student.id, session_id, "custom_reminder", {}, "collect")
+    return _handle_custom_reminder_flow(db, student, flow, content, user)
+
+
+def _start_life_interest(db: Session, student: StudentInfo, session_id: int | None, content: str, user: AuthUser) -> dict[str, Any]:
+    res = life_service.trigger_policy_push(db, student, content)
+    interest = res.get("interest") or {}
+    policy = res.get("policy") or {}
+    video = res.get("video") or {}
+    consultant = res.get("consultant") or {}
+    reply = (
+        "我注意到你对升学/留学方向很感兴趣，为你推荐：\n"
+        f"- 国家：{res.get('country') or '通用'}\n"
+        f"- 政策：{policy.get('title') or '海外升学政策'}\n"
+        f"- 简介：{policy.get('summary') or policy.get('content') or '详情可咨询顾问老师'}\n"
+    )
+    if video.get("video_url"):
+        reply += f"- 宣传视频：{video.get('video_url')}\n"
+    reply += f"\n专属优惠政策：{res.get('discount_policy')}\n"
+    if consultant.get("name"):
+        reply += f"已通知负责顾问（{consultant['name']}），他会尽快联系你。\n"
+    reply += "你对这个方向感兴趣吗？回复“感兴趣”或“不感兴趣”，我再为你做下一步推荐。"
+    _new_flow(db, student.id, session_id, "life_interest", {"interest_id": interest.get("id")}, "ask_interest")
+    return {
+        "reply": reply,
+        "data": res,
+        "actions": [{"type": "link", "label": "查看生活支持页", "url": "/qimei/?view=life"}],
+    }
+
+
+def _progress_reply(db: Session, student: StudentInfo) -> dict[str, Any]:
+    rows = progress_service.list_student_progress(db, student)
+    items = [progress_service.progress_to_dict(db, p) for p in rows[:3]]
+    if not items:
+        reply = "暂未查询到你的申请进度记录，建议联系班主任/顾问确认申请系统是否已同步。"
+    else:
+        lines = []
+        for it in items:
+            line = f"- {it['target_school']}（{it['target_major'] or '专业待定'}）：当前处于“{it['stage_label']}”，最近更新 {it['last_updated'] or '未知'}"
+            if it["next_action"]:
+                line += f"；下一步：{it['next_action']}"
+            if it["stuck_tips"]:
+                line += "；注意：" + "；".join(it["stuck_tips"])
+            if it["handler"]:
+                line += f"；负责顾问：{it['handler']['name']}（{it['handler']['contact_info'] or '联系方式见进度页'}）"
+            lines.append(line)
+        reply = "为你查询到以下申请进度：\n" + "\n".join(lines) + "\n\n如进度长期未更新或已超过预计时间，可在进度页联系负责顾问。"
+    return {
+        "reply": reply,
+        "data": {"progress": items},
+        "actions": [{"type": "link", "label": "查看进度追踪页", "url": "/qimei/?view=progress"}],
+    }
+
+
+def _life_reply(db: Session, student: StudentInfo, content: str) -> dict[str, Any]:
+    country = student.abroad_country
+    category = None
+    if any(k in content for k in ["就医", "医院", "医保", "挂号", "看病", "药店", "医疗"]):
+        category = "medical"
+    elif any(k in content for k in ["交通", "地铁", "公交", "打车", "火车"]):
+        category = "transport"
+    elif any(k in content for k in ["紧急", "报警", "火警", "急救", "领事", "使馆", "安全"]):
+        category = "emergency"
+    keyword = None
+    if category is None:
+        for k in ["租房", "银行卡", "购物", "超市", "生活"]:
+            if k in content:
+                keyword = k
+                break
+    items = life_service.list_knowledge(db, country=country, category=category, keyword=keyword)
+    if not items and keyword:
+        items = life_service.list_knowledge(db, country=country, category=category)
+    if not items:
+        items = life_service.list_knowledge(db, category=category, keyword=keyword)[:5]
+    emg = life_service.emergency_info(db, country)
+    lines = []
+    for it in items[:4]:
+        text = (it["content"] or "").replace("\n", " ")
+        if len(text) > 160:
+            text = text[:160] + "……"
+        lines.append(f"- [{it['country']}/{it['category_label']}] {it['title']}：{text}")
+    numbers = "、".join(f"{n['name']} {n['number']}" for n in emg["emergency_numbers"][:4])
+    reply_parts: list[str] = []
+    if lines:
+        reply_parts.append(f"为你找到以下{('（' + country + '）') if country else ''}生活信息：\n" + "\n".join(lines))
+    else:
+        reply_parts.append(f"暂未找到与“{content[:20]}”直接匹配的{('（' + country + '）') if country else ''}生活知识，建议咨询班主任或查看生活支持页。")
+    if country:
+        reply_parts.append(f"当地紧急电话（{country}）：{numbers}。")
+    reply_parts.append(life_service.DISCLAIMER)
+    return {
+        "reply": "\n\n".join(reply_parts),
+        "data": {"country": country, "items": items[:6], "emergency": emg},
+        "actions": [{"type": "link", "label": "查看生活支持页", "url": "/qimei/?view=life"}],
+    }
+
+
+def _upsell_reply(db: Session, user: AuthUser, student: StudentInfo, content: str) -> dict[str, Any]:
+    rec = upsell_service.recommend_projects(db, student)
+    consent_row = db.scalar(
+        select(StudentUpsellConsent).where(StudentUpsellConsent.student_id == student.id)
+    )
+    consent_now = bool(consent_row and consent_row.consent)
+    interest = _interest_type(content)
+    lead_data: dict[str, Any] | None = None
+    lead_note: str | None = None
+
+    if consent_now:
+        dup = db.scalar(
+            select(StudentUpsellLead).where(
+                StudentUpsellLead.student_id == student.id,
+                StudentUpsellLead.interest_type == interest,
+                StudentUpsellLead.status.in_(("pending_push", "pushed", "waiting_api", "push_failed")),
+            ).order_by(StudentUpsellLead.id.desc())
+        )
+        if dup is None and rec["items"]:
+            created = upsell_service.create_lead(
+                db, user, student, interest_type=interest, note=content[:200], source="chat"
+            )
+            lead_data = created["lead"]
+            lead_note = created["message"]
+        elif dup is not None:
+            lead_data = upsell_service.lead_to_dict(db, dup, viewer_is_staff=False)
+            lead_note = "你之前已表达过相同的意向，线索已在处理中。"
+    else:
+        cooldown = timedelta(days=upsell_service.settings.upsell_prompt_cooldown_days)
+        last_prompt = consent_row.last_prompt_time if consent_row else None
+        can_prompt = consent_row is None or last_prompt is None or now() - last_prompt >= cooldown
+        pending_lead = db.scalar(
+            select(StudentUpsellLead).where(
+                StudentUpsellLead.student_id == student.id,
+                StudentUpsellLead.status == "pending_consent",
+            ).order_by(StudentUpsellLead.id.desc())
+        )
+        if can_prompt:
+            if consent_row is None:
+                consent_row = StudentUpsellConsent(student_id=student.id, consent=0)
+            consent_row.last_prompt_time = now()
+            db.add(consent_row)
+            if pending_lead is None and rec["items"]:
+                created = upsell_service.create_lead(
+                    db, user, student, interest_type=interest, note=content[:200], source="chat"
+                )
+                lead_data = created["lead"]
+            elif pending_lead is not None:
+                lead_data = upsell_service.lead_to_dict(db, pending_lead, viewer_is_staff=False)
+            lead_note = "已记录你的意向，但需要你明确同意后才会推送给顾问。"
+        else:
+            lead_note = "为避免频繁打扰，暂不重复推送推荐；你可在增值服务页面查看或开启同意。"
+
+    fallback = rec["copy"]
+    llm = llm_invoke(
+        "upsell_reply",
+        prompt=(
+            f"学生说：“{content}”。敏感点：需要学生同意后才推送顾问、可退订、避免夸大承诺。"
+            f"推荐依据：{json.dumps(rec['items'], ensure_ascii=False)}"
+        ),
+        fallback_text=fallback,
+        allow_fallback=True,
+    )
+    reply = llm.get("reply") or fallback
+    if not consent_now:
+        reply += (
+            "\n\n提示：增值服务推荐仅在得到你本人同意后才会推送给顾问，你可以随时在增值服务页面同意或退订。"
+            + (f"\n当前状态：{lead_note}" if lead_note else "")
+        )
+    elif lead_note:
+        reply += f"\n\n线索状态：{lead_note}"
+    if lead_data and lead_data.get("status") == "pending_consent":
+        reply += "\n当前状态：待同意（尚未推送给顾问）"
+    return {
+        "reply": reply,
+        "data": {
+            "recommendations": rec["items"],
+            "consent": upsell_service.consent_to_dict(db, student),
+            "lead": lead_data,
+        },
+        "actions": [{"type": "link", "label": "前往增值服务页", "url": "/qimei/?view=upsell"}],
+    }
+
+
+def _referral_reply() -> dict[str, Any]:
+    program = upsell_service.referral_program()
+    rp = program["referrer_discount_percent"]
+    np = program["referee_discount_percent"]
+    reply = (
+        "齐镁老带新优惠活动：\n"
+        f"1. 推荐 1 名新同学成功报名，推荐人可享 {rp:g}% 课程优惠；\n"
+        f"2. 被推荐的新同学可享 {np:g}% 课程优惠；\n"
+        "3. 在“增值服务 — 老带新”页面填写被推荐同学姓名和联系方式，即可生成推荐码及双方优惠码；\n"
+        "4. 新同学完成报名并由顾问确认后，系统会自动发放双方优惠码，报名时出示优惠码即可抵扣。"
+    )
+    return {
+        "reply": reply,
+        "data": {"program": program},
+        "actions": [
+            {"type": "link", "label": "去生成推荐/查看优惠", "url": "/qimei/?view=upsell"},
+        ],
+    }
+
+
+def _handover_who(handover: dict[str, Any] | None) -> str:
+    handover = handover or {}
+    if handover.get("notified") and handover.get("target_name"):
+        role = {"teacher": "负责老师", "consultant": "负责顾问", "manager": "管理员"}.get(
+            handover.get("target_role"), "负责老师/顾问"
+        )
+        return f"已通知你的{role}（{handover['target_name']}），会尽快联系你"
+    return "系统已记录并安排人工跟进，工作人员会尽快联系你"
+
+
+def _high_risk_reply(analysis: dict[str, Any], high: dict[str, Any]) -> str:
+    handover = high.get("handover") or {}
+    who = _handover_who(handover)
+    if "crisis" in (analysis.get("emotion_tag") or "") or (
+        analysis["risk_level"] == "high" and not high.get("business_risks")
+    ):
+        reply = (
+            "我听到你现在非常难受，也很感谢你愿意说出来。你现在的状态需要立刻被关注："
+            "我已经启动高危预警，" + who + "进行人工介入。\n"
+            "请现在就拨打心理援助热线 12356（24小时）或 010-82951332；"
+            "如果你有伤害自己的冲动，请立即拨打 110/120 或前往最近医院急诊，并告诉身边可信任的人陪着你。\n"
+            "我会一直在这里，但我只是AI助手，不能替代专业心理咨询和医疗帮助。"
+        )
+    elif high.get("business_risks"):
+        labels = "、".join(
+            psych_service.BUSINESS_RISK_RULES.get(t, {}).get("label", t) for t in high["business_risks"]
+        )
+        reply = (
+            f"我理解你刚才提到了“{labels}”相关的想法，这很重要，谢谢你愿意说出来。"
+            "我已经记录，" + who + "一起商量解决办法。"
+            "在做决定前，也可以先和老师、家人或信任的朋友聊聊；此外，你也可以随时拨打心理援助热线 12356 或 010-82951332 获得支持。"
+            "我只是AI助手，不能替代专业心理咨询或医疗帮助。"
+        )
+    else:
+        reply = (
+            "谢谢你把感受告诉我。你现在的情绪值得被认真对待，我已经把你的情况记录，"
+            + who + "。你也可以拨打 12356（全国24小时心理援助热线）获得专业支持。"
+        )
+    if high.get("notified"):
+        reply += "\n（人工转接通知已发送。）"
+    else:
+        reply += "\n（如情况紧急，请直接拨打上述热线；系统已记录你的情况。）"
+    return reply
+
+
+# ============================================================
+# 主入口
+# ============================================================
+def handle_chat(
+    db: Session, user: AuthUser, *, content: str, session_id: int | None = None
+) -> dict[str, Any]:
+    if not user.is_student:
+        raise ApiError("聊天入口仅面向学生账号", code=4001, http_status=403)
+    content = (content or "").strip()
+    if not content:
+        raise ApiError("消息内容不能为空", code=4001, http_status=400)
+    if len(content) > 2000:
+        raise ApiError("消息内容过长（最多 2000 字）", code=4001, http_status=400)
+    student = require_own_student(db, user)
+    intent = classify_intent(content)
+
+    if session_id is not None:
+        session = db.get(StudentChatSession, session_id)
+        if session is None or session.student_id != student.id:
+            raise ApiError("会话不存在或无权访问", code=4001, http_status=404)
+    else:
+        session = StudentChatSession(student_id=student.id, title=content[:30], last_intent=intent)
+        db.add(session)
+        db.flush()
+
+    user_msg = StudentChatMessage(
+        session_id=session.id, student_id=student.id, role="user", content=content, intent_code=intent
+    )
+    db.add(user_msg)
+    db.flush()
+
+    analysis = analyze_emotion(content, db=db)
+    psych_service.add_record(
+        db, student.id, content, analysis, source="chat", session_id=session.id, message_id=user_msg.id
+    )
+    high = psych_service.process_high_risk(db, student, content, analysis, operator_id=user.id)
+    psych_service.update_profile(db, student.id, analysis, force_high=bool(high.get("triggered")))
+
+    reply_text: str
+    data: dict[str, Any] = {}
+    actions: list[dict[str, Any]] = []
+    followup: str | None = None
+    intent_label_override: str | None = None
+
+    flow = _active_flow(db, student.id, session.id)
+
+    # 明确的“新意图”应打断旧的槽位流程，避免用户切换话题后被困在旧流程中
+    if flow is not None:
+        force_new = intent in ("human_handover", "referral", "leave_request", "feedback_submit")
+        if flow.flow_type != intent and intent in (
+            "progress_query", "overseas_life", "upselling", "exam_apply", "custom_reminder", "life_interest"
+        ):
+            force_new = True
+        if intent == "academic_query" and (
+            flow.flow_type not in ("academic_query", "exam_apply")
+            or any(k in content for k in ["查询", "查一下", "查查", "看看我的"])
+        ):
+            force_new = True
+        # 明确的情绪信号应打断槽位流程，优先安抚与情绪追问
+        if intent == "emotion_chat" and any(k in content for k in MOOD_SIGNAL_KEYWORDS):
+            force_new = True
+        if force_new:
+            _close_flow(db, flow, "superseded")
+            flow = None
+
+    # 高危场景：强制人工介入，不进入普通流程
+    if high.get("triggered"):
+        if flow is not None:
+            _close_flow(db, flow, "interrupted")
+        reply_text = _high_risk_reply(analysis, high)
+        if high.get("business_risks"):
+            reply_text += "\n\n【安全提示】" + _high_risk_reply(analysis, high)
+        data = {
+            "suggestions": analysis["suggestions"],
+            "resources": PSYCH_RESOURCES,
+            "handover": high.get("handover"),
+        }
+        actions = []
+    elif flow is not None and not any(k in content for k in CANCEL_FLOW_KEYWORDS):
+        res = _handle_active_flow(db, user, student, flow, content)
+        reply_text, data, actions = res["reply"], res.get("data", {}), res.get("actions", [])
+        intent = FLOW_INTENTS.get(flow.flow_type, intent)
+        intent_label_override = INTENT_LABELS.get(intent)
+    elif flow is not None and any(k in content for k in CANCEL_FLOW_KEYWORDS):
+        _close_flow(db, flow, "cancelled")
+        reply_text = "好的，已取消当前操作。如果你需要查考务、申请考试、设置提醒或聊聊天，随时告诉我。"
+    elif intent == "referral":
+        res = _referral_reply()
+        reply_text, data, actions = res["reply"], res["data"], res["actions"]
+    elif intent == "leave_request":
+        reply_text = "请假申请由教务服务模块提供，本助手不代办。请在请假入口提交申请，审批结果会通过通知中心告知你；如有考试/论文节点冲突，我可以帮你查询。"
+        data = {"note": "leave_request 属于俊钦模块，本服务仅做引导，不写入其数据"}
+    elif intent == "feedback_submit":
+        reply_text = "售后反馈/投诉工单由反馈模块提供，本入口不代办。请前往反馈入口提交，提交后可在“我的反馈”查看处理进度；如涉及心理压力，也可以在这里和我聊聊。"
+        data = {"note": "feedback_submit 属于俊钦模块，本服务仅做引导，不写入其数据"}
+    elif intent == "human_handover":
+        handover = psych_service.open_handover(
+            db,
+            student,
+            source_type="manual",
+            reason="学生主动要求转接人工",
+            detail=content[:500],
+            operator_id=user.id,
+        )
+        role_label = {"teacher": "负责老师", "consultant": "负责顾问", "manager": "管理员"}.get(
+            handover.get("target_role"), "负责老师/顾问"
+        )
+        target = handover.get("target_name") or "工作人员"
+        reply_text = (
+            f"好的，已为你转接人工服务，{role_label}（{target}）会尽快联系你。"
+            "在等待期间如果情绪很难受，也可以拨打心理援助热线 12356。"
+        )
+        data = {"handover": handover}
+        actions = []
+    elif intent == "academic_query":
+        res = _start_academic_query(db, student, session.id, content)
+        reply_text, data, actions = res["reply"], res.get("data", {}), res.get("actions", [])
+    elif intent == "exam_apply":
+        res = _start_exam_apply(db, student, session.id, content)
+        reply_text, data, actions = res["reply"], res.get("data", {}), res.get("actions", [])
+    elif intent == "custom_reminder":
+        res = _start_custom_reminder(db, student, session.id, content, user)
+        reply_text, data, actions = res["reply"], res.get("data", {}), res.get("actions", [])
+    elif intent == "life_interest":
+        res = _start_life_interest(db, student, session.id, content, user)
+        reply_text, data, actions = res["reply"], res.get("data", {}), res.get("actions", [])
+    elif intent == "progress_query":
+        res = _progress_reply(db, student)
+        reply_text, data, actions = res["reply"], res["data"], res["actions"]
+    elif intent == "overseas_life":
+        res = _life_reply(db, student, content)
+        reply_text, data, actions = res["reply"], res["data"], res["actions"]
+    elif intent == "upselling":
+        res = _upsell_reply(db, user, student, content)
+        reply_text, data, actions = res["reply"], res["data"], res["actions"]
+    else:
+        # 情绪关怀 + 心理高危
+        if analysis["risk_level"] in ("high", "medium"):
+            fallback = _high_risk_reply(analysis, high) if analysis["risk_level"] == "high" else (
+                "听起来你现在有些" + analysis["emotion_tag"] + "，谢谢你愿意说出来。"
+                "可以试着先做几次深呼吸，把担心的事情写下来；也建议你和班主任或学校心理老师约一次谈话。\n"
+                + "\n".join(f"· {s}" for s in analysis["suggestions"][:3])
+                + "\n如果你愿意，也可以继续跟我说说发生了什么。"
+            )
+        else:
+            fallback = (
+                "我在听，也谢谢你和我说这些。"
+                + ("看到你状态不错，继续保持～" if analysis["emotion_tag"] in ("积极", "平稳") else "")
+                + "如果有什么具体困扰（比如考试、进度、想家），也可以直接问我；想和老师聊聊可以随时预约学校心理老师。"
+            )
+        llm = llm_invoke(
+            "emotion_chat",
+            prompt=(
+                "你是齐镁学生的心理关怀助手，遵循：不做医学诊断、不替代专业咨询、不承诺保密例外、"
+                "涉及生命安全风险必须明确告知人工介入与危机处理方式。"
+                f"学生情绪标签={analysis['emotion_tag']}，程度={analysis.get('emotion_degree')}，"
+                f"评分={analysis['emotion_score']}，风险={analysis['risk_level']}。"
+                f"学生说：{content}"
+            ),
+            fallback_text=fallback,
+            allow_fallback=True,
+        )
+        reply_text = llm.get("reply") or fallback
+        if analysis["risk_level"] == "high":
+            reply_text = _high_risk_reply(analysis, high) + (
+                "\n\n请记住：AI 不能替代专业心理咨询或医疗诊断；如你有立即的生命危险，请拨打 110/120 或前往最近医院急诊。"
+            )
+        data = {
+            "suggestions": analysis["suggestions"],
+            "resources": PSYCH_RESOURCES,
+        }
+        # 负面情绪：先查最近成绩，再追问是否因成绩不理想；同时推送 PC 消息提醒
+        if not high.get("triggered"):
+            followup = psych_service.build_mood_followup(db, student, analysis)
+            if followup:
+                reply_text = reply_text.rstrip() + "\n\n" + followup
+                try:
+                    psych_service.notify_emotion_care(db, student, followup)
+                except Exception:  # noqa: BLE001
+                    logger.exception("notify emotion care failed")
+                data["emotion_followup"] = followup
+
+    # 所有模块类回答都附带对应页面地址（前端渲染为可点击链接）
+    page_view = {
+        "academic_query": "academic",
+        "exam_apply": "academic",
+        "custom_reminder": "academic",
+        "progress_query": "progress",
+        "overseas_life": "life",
+        "life_interest": "life",
+        "upselling": "upsell",
+        "referral": "upsell",
+        "emotion_chat": "psych",
+        "human_handover": "psych",
+    }.get(intent)
+    for action in actions:
+        url = action.get("url") or ""
+        if url.startswith("/qimei/student/"):
+            action["url"] = "/qimei/?view=" + url.rsplit("/", 1)[-1]
+    if page_view:
+        page_url = f"/qimei/?view={page_view}"
+        if not any(a.get("url") == page_url for a in actions):
+            actions.append({"type": "link", "label": "打开对应页面", "url": page_url})
+        if page_url not in reply_text:
+            reply_text = reply_text.rstrip() + f"\n\n🔗 对应页面：{page_url}"
+
+    assistant_msg = StudentChatMessage(
+        session_id=session.id, student_id=student.id, role="assistant", content=reply_text, intent_code=intent
+    )
+    db.add(assistant_msg)
+    session.last_intent = intent
+    session.update_time = now()
+    db.add(session)
+    db.commit()
+    db.refresh(assistant_msg)
+
+    profile = db.scalar(select(StudentPsychProfile).where(StudentPsychProfile.student_id == student.id))
+    risk_level = profile.risk_level if profile else analysis["risk_level"]
+
+    return {
+        "session_id": session.id,
+        "message_id": assistant_msg.id,
+        "intent": intent,
+        "intent_label": intent_label_override or INTENT_LABELS.get(intent, intent),
+        "reply": reply_text,
+        "emotion": {
+            "emotion_tag": analysis["emotion_tag"],
+            "emotion_degree": analysis.get("emotion_degree"),
+            "emotion_score": analysis["emotion_score"],
+            "risk_level": analysis["risk_level"],
+            "risk_label": RISK_LABELS.get(analysis["risk_level"], analysis["risk_level"]),
+            "keywords": analysis["keywords"],
+        },
+        "risk": {
+            "triggered": bool(high.get("triggered")),
+            "business_types": high.get("business_risks", []),
+            "teacher_notified": bool(high.get("notified")),
+            "current_risk_level": risk_level,
+            "handover": high.get("handover"),
+        },
+        "suggestions": analysis["suggestions"],
+        "resources": PSYCH_RESOURCES,
+        "notice": AI_NOTICE,
+        "actions": actions,
+        "data": data,
+    }
+
+
+def list_sessions(db: Session, user: AuthUser) -> list[dict[str, Any]]:
+    if not user.is_student:
+        raise ApiError("聊天记录仅本人可见", code=4001, http_status=403)
+    student = require_own_student(db, user)
+    rows = db.scalars(
+        select(StudentChatSession)
+        .where(StudentChatSession.student_id == student.id)
+        .order_by(StudentChatSession.update_time.desc(), StudentChatSession.id.desc())
+    ).all()
+    return [
+        {
+            "id": s.id,
+            "title": s.title,
+            "last_intent": s.last_intent,
+            "update_time": s.update_time.isoformat(sep=" ") if s.update_time else None,
+            "create_time": s.create_time.isoformat(sep=" ") if s.create_time else None,
+        }
+        for s in rows
+    ]
+
+
+def get_messages(db: Session, user: AuthUser, session_id: int) -> dict[str, Any]:
+    if not user.is_student:
+        raise ApiError("聊天记录仅本人可见", code=4001, http_status=403)
+    student = require_own_student(db, user)
+    session = db.get(StudentChatSession, session_id)
+    if session is None or session.student_id != student.id:
+        raise ApiError("会话不存在或无权访问", code=4001, http_status=404)
+    rows = db.scalars(
+        select(StudentChatMessage)
+        .where(StudentChatMessage.session_id == session_id)
+        .order_by(StudentChatMessage.id.asc())
+    ).all()
+    return {
+        "session": {"id": session.id, "title": session.title, "last_intent": session.last_intent},
+        "messages": [
+            {
+                "id": m.id,
+                "role": m.role,
+                "content": m.content,
+                "intent": m.intent_code,
+                "create_time": m.create_time.isoformat(sep=" ") if m.create_time else None,
+            }
+            for m in rows
+        ],
+    }

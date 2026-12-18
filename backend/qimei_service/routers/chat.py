@@ -1,0 +1,42 @@
+"""学生端“学生智能助手”对话路由（心理/学业/进度/生活/增值 一问直达）。"""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from db import get_db
+from deps import AuthUser, require_student_user
+from exceptions import ok
+from services import chat_service
+
+router = APIRouter(prefix="/chat", tags=["chat"])
+
+
+class ChatRequest(BaseModel):
+    content: str
+    session_id: int | None = None
+
+
+@router.post("/messages")
+def send_message(
+    body: ChatRequest,
+    user: AuthUser = Depends(require_student_user),
+    db: Session = Depends(get_db),
+):
+    return ok(chat_service.handle_chat(db, user, content=body.content, session_id=body.session_id))
+
+
+@router.get("/sessions")
+def sessions(user: AuthUser = Depends(require_student_user), db: Session = Depends(get_db)):
+    items = chat_service.list_sessions(db, user)
+    return ok({"items": items, "total": len(items)})
+
+
+@router.get("/sessions/{session_id}/messages")
+def messages(
+    session_id: int,
+    user: AuthUser = Depends(require_student_user),
+    db: Session = Depends(get_db),
+):
+    return ok(chat_service.get_messages(db, user, session_id))
