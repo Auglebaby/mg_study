@@ -52,12 +52,18 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    db = Database(settings)
     if audit_service is None:
         if settings.mock_base_services:
-            audit_service = AuditService(settings, MockAuditClient(), audit_model=MockAuditClient.audit_model)
+            audit_service = AuditService(
+                settings, MockAuditClient(), audit_model=MockAuditClient.audit_model, db=db
+            )
         else:
-            audit_service = AuditService(settings, DifyAuditClient(settings), audit_model=settings.audit_model_name)
-    db = Database(settings)
+            audit_service = AuditService(
+                settings, DifyAuditClient(settings), audit_model=settings.audit_model_name, db=db
+            )
+    elif getattr(audit_service, "db", None) is None:
+        audit_service.db = db
     if write_ops_service is None:
         write_ops_service = WriteOpsService(settings, db, audit_service)
     if source_service is None:

@@ -89,7 +89,7 @@
 
 > **调用方必须判断 `data.audit_status == "approved"` 才继续写库**；不要只看 `code == 0`，因为 `pending` 也是 code 0。
 
-`data` 字段：`audit_status`、`audit_model`、`audit_reason`、`risk_level`（low/medium/high）、`violations`（如 `AUDIT_MODEL_SAME_AS_PRIMARY`、`PROMPT_INJECTION_SUSPECTED`、`LOW_CONFIDENCE`、`NEEDS_HUMAN`、`AUDIT_LLM_UNAVAILABLE`、`AUDIT_OUTPUT_INVALID`）、`suggested_fix`、`confidence`、`latency_ms`、`request_id`、`prompt_version`、`truncated`、`audit_log_id`（预留，当前为 null）。
+`data` 字段：`audit_status`、`audit_model`、`audit_reason`、`risk_level`（low/medium/high）、`violations`（如 `AUDIT_MODEL_SAME_AS_PRIMARY`、`PROMPT_INJECTION_SUSPECTED`、`LOW_CONFIDENCE`、`NEEDS_HUMAN`、`AUDIT_LLM_UNAVAILABLE`、`AUDIT_OUTPUT_INVALID`）、`suggested_fix`、`confidence`、`latency_ms`、`request_id`、`prompt_version`、`truncated`、`audit_log_id`（本次审计写入 `ai_audit_log` 的主键，落库失败时为 null）。
 
 ## 接口：M3-12 写操作安全
 
@@ -231,7 +231,7 @@ python -m backend.zenan_service.scripts.seed_demo_lead
 
 ## 已知边界
 
-- `audit_log_id` 目前不由本服务落库：EX-01 审计日志与 `ai_audit_log` 归 `junjie_service` 的 `/api/junjie/audit/check` 汇总补齐（尚未接入，联调时对接）。写操作侧的审计判定已复用 EX-01 的 AuditService（Mock 或真实 Dify 一致），记录 `audit_reason` / `audit_violations` / `audit_status` 到 `write_operation_log`，并预留 `audit_log_id` 字段。
+- `audit_log_id` 由本服务 `AuditService` 落库 `ai_audit_log`（先插 pending 行拿 id，模型判定后回填结论与脱敏快照；写库失败不阻断审计，返回 null 并记日志）。写操作侧确认时会回填 `write_operation_log.audit_log_id`。`ai_audit_log` 表 Owner 仍是 `junjie`，联调时以其 `/api/junjie/audit/check` 为最终口径。
 - 写操作网关只内置了示例 Action（`crm_lead` 状态流转）；其他改库动作按 `services/write_actions.py` 的 `WriteAction` 协议新增并注册到 `ActionRegistry`（只写 Owner 自己的表）。
 - M1 阶段输入的文件/音频不落盘（不留 `file_url`），需要留档/回放后续再补；Excel/CSV 导入暂未做行级必填列校验与失败清单；PDF 仅支持文字版（不做 OCR）；LLM 抽取需要 Dify EX-02 工作流（`dify/zenan/EX-02_profile_extract.yml`），真实 Dify 未联调；语音转写走 Dify 内置 `/audio-to-text`，需要 Dify 工作空间配置默认 STT 模型；M1-03 画像研判暂停（等用户给具体规则）。
 - 单测只在 SQLite 上验证，未在真实 MySQL 上执行 `sql/zenan_ddl.sql` 与 Dify 联调。

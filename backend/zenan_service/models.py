@@ -112,6 +112,27 @@ class WriteOperationEvent(Base):
     create_time = Column(DateTime, nullable=False, default=datetime.now, server_default=func.now())
 
 
+class AiAuditLog(Base):
+    """操作审计与 AI 日志表 ai_audit_log（完整 DDL 见 sql/base_sql / docs/db_init.sql）。"""
+
+    __tablename__ = "ai_audit_log"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id = Column(BigIntPK, primary_key=True, autoincrement=True)
+    module_name = Column(String(64), nullable=False)
+    operator_id = Column(BigInt, nullable=True)
+    action_type = Column(String(32), nullable=False)
+    target_table = Column(String(64), nullable=True)
+    target_id = Column(BigInt, nullable=True)
+    primary_model = Column(String(64), nullable=True)
+    audit_model = Column(String(64), nullable=True)
+    audit_status = Column(String(16), nullable=False, default="pending")
+    audit_reason = Column(Text, nullable=True)
+    manual_override = Column(Boolean, nullable=False, default=False)
+    payload_snapshot = Column(JSON, nullable=True)
+    create_time = Column(DateTime, nullable=False, default=datetime.now, server_default=func.now())
+
+
 class CustomerSource(Base):
     """客户信息来源表 customer_source（Owner: zenan，完整 DDL 见 docs/db_init.sql）。"""
 

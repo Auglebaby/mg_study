@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS `write_operation_log` (
     `audit_reason` TEXT,
     `audit_risk_level` VARCHAR(16) DEFAULT NULL,
     `audit_violations` JSON DEFAULT NULL,
-    `audit_log_id` BIGINT UNSIGNED DEFAULT NULL COMMENT '预留：俊杰审计服务落 ai_audit_log 后回填',
+    `audit_log_id` BIGINT UNSIGNED DEFAULT NULL COMMENT '本次审计写入 ai_audit_log 的主键（AuditService 回填）',
     `audit_json` JSON DEFAULT NULL,
     `result_json` JSON DEFAULT NULL,
     `error_message` TEXT,

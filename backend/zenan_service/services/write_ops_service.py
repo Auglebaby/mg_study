@@ -117,6 +117,8 @@ class WriteOpsService:
         self.audit_service = audit_service
         self.registry = registry or build_default_registry()
         self._db_ready = False
+        if getattr(audit_service, "db", None) is None:
+            audit_service.db = db
 
     # ---------- 对外方法 ----------
     def catalog(self) -> list[dict[str, Any]]:
