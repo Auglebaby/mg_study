@@ -92,6 +92,11 @@ class Settings:
     max_upload_bytes: int = 5242880
     max_audio_bytes: int = 10485760
 
+    # M1-05 自然语言规则修改（Dify 工作流：把修改指令转成结构化规则）
+    rule_edit_app_name: str = "EX-04_rule_edit"
+    rule_edit_api_key: str = ""
+    rule_edit_timeout_seconds: float = 30.0
+
     @property
     def dify_base_url_normalized(self) -> str:
         """去掉末尾斜杠并保证以 /v1 结尾。"""
@@ -147,4 +152,7 @@ class Settings:
             asr_timeout_seconds=max(_env_float("ZENAN_ASR_TIMEOUT_SECONDS", 60.0), 1.0),
             max_upload_bytes=max(_env_int("ZENAN_MAX_UPLOAD_BYTES", 5242880), 1),
             max_audio_bytes=max(_env_int("ZENAN_MAX_AUDIO_BYTES", 10485760), 1),
+            rule_edit_app_name=_env_str("ZENAN_RULE_EDIT_APP_NAME", "EX-04_rule_edit"),
+            rule_edit_api_key=_env_str("DIFY_API_KEY_ZENAN_RULE_EDIT"),
+            rule_edit_timeout_seconds=max(_env_float("ZENAN_RULE_EDIT_TIMEOUT_SECONDS", 30.0), 1.0),
         )

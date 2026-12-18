@@ -28,7 +28,7 @@ class Base(DeclarativeBase):
 
 
 class CrmLead(Base):
-    """意向客户表 crm_lead 的子集映射（Owner: zenan，完整 DDL 见 sql/base_sql）。"""
+    """意向客户表 crm_lead 映射（Owner: zenan，完整 DDL 见 sql/base_sql）。"""
 
     __tablename__ = "crm_lead"
     __table_args__ = MYSQL_TABLE_ARGS
@@ -36,13 +36,38 @@ class CrmLead(Base):
     id = Column(BigIntPK, primary_key=True, autoincrement=True)
     customer_name = Column(String(64), nullable=False)
     contact_info = Column(String(128), nullable=True)
+    gender = Column(String(8), nullable=True)
+    age = Column(Integer, nullable=True)
+    education_level = Column(String(64), nullable=True)
+    intended_country = Column(String(128), nullable=True)
+    intended_major = Column(String(128), nullable=True)
+    background_info = Column(Text, nullable=True)
     status = Column(String(16), nullable=False, default="new")
     customer_profile_id = Column(BigInt, nullable=True)
+    source_channel = Column(String(64), nullable=True)
     owner_employee_id = Column(BigInt, nullable=False)
+    last_contact_time = Column(DateTime, nullable=True)
     lost_reason = Column(String(255), nullable=True)
     remark = Column(Text, nullable=True)
+    merged_into_id = Column(BigInt, nullable=True)
+    is_merged = Column(Integer, nullable=False, default=0)
     create_time = Column(DateTime, nullable=True, server_default=func.now())
     update_time = Column(DateTime, nullable=True, server_default=func.now())
+
+
+class CrmFollowUp(Base):
+    """客户跟进记录表 crm_follow_up（Owner: zenan）。"""
+
+    __tablename__ = "crm_follow_up"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id = Column(BigIntPK, primary_key=True, autoincrement=True)
+    lead_id = Column(BigInt, nullable=False)
+    employee_id = Column(BigInt, nullable=False)
+    follow_type = Column(String(16), nullable=True)
+    content = Column(Text, nullable=False)
+    next_plan = Column(String(255), nullable=True)
+    create_time = Column(DateTime, nullable=False, default=datetime.now, server_default=func.now())
 
 
 class WriteOperationLog(Base):
@@ -256,5 +281,175 @@ class ProfileEvalSnapshot(Base):
     rule_version = Column(String(64), nullable=True)
     catalog_version = Column(String(32), nullable=True)
     input_hash = Column(String(64), nullable=True)
+    input_json = Column(JSON, nullable=True)
     result_json = Column(JSON, nullable=False)
     create_time = Column(DateTime, nullable=False, default=datetime.now, server_default=func.now())
+
+
+class ProfileReview(Base):
+    """M1-05 人工复核记录：承载复核任务、改判结论、误判样本标记。"""
+
+    __tablename__ = "profile_review"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id = Column(BigIntPK, primary_key=True, autoincrement=True)
+    subject_type = Column(String(16), nullable=False)
+    subject_id = Column(BigInt, nullable=False)
+    product_line = Column(String(128), nullable=True)
+    rule_id = Column(BigInt, nullable=True)
+    snapshot_id = Column(BigInt, nullable=True)
+    auto_result_json = Column(JSON, nullable=True)
+    override_result_json = Column(JSON, nullable=True)
+    review_status = Column(String(16), nullable=False, default="pending")
+    review_decision = Column(String(16), nullable=True)
+    review_note = Column(Text, nullable=True)
+    is_misjudgment = Column(Boolean, nullable=False, default=False)
+    reviewer_id = Column(BigInt, nullable=True)
+    reviewer_role = Column(String(16), nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
+    created_by = Column(BigInt, nullable=True)
+    create_time = Column(DateTime, nullable=False, default=datetime.now, server_default=func.now())
+    update_time = Column(DateTime, nullable=False, default=datetime.now, onupdate=datetime.now, server_default=func.now())
+
+
+class ProfileReviewConfig(Base):
+    """M1-05 抽样复核配置（单行配置，id=1）。"""
+
+    __tablename__ = "profile_review_config"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id = Column(BigIntPK, primary_key=True, autoincrement=True)
+    enabled = Column(Boolean, nullable=False, default=True)
+    sample_rate = Column(Float, nullable=False, default=0.1)
+    product_line = Column(String(128), nullable=True)
+    sample_mode = Column(String(32), nullable=False, default="random")
+    confidence_threshold = Column(Float, nullable=True)
+    updated_by = Column(BigInt, nullable=True)
+    update_time = Column(DateTime, nullable=False, default=datetime.now, onupdate=datetime.now, server_default=func.now())
+
+
+class CustomerReport(Base):
+    """M1-06 单客户报告（与评估快照分离，可多版本）。"""
+
+    __tablename__ = "customer_report"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id = Column(BigIntPK, primary_key=True, autoincrement=True)
+    subject_type = Column(String(16), nullable=False)
+    subject_id = Column(BigInt, nullable=False)
+    product_line = Column(String(128), nullable=True)
+    rule_id = Column(BigInt, nullable=True)
+    report_json = Column(JSON, nullable=False)
+    llm_mode = Column(String(16), nullable=True)
+    generated_by = Column(BigInt, nullable=True)
+    create_time = Column(DateTime, nullable=False, default=datetime.now, server_default=func.now())
+
+
+class CustomerMergeLog(Base):
+    """M1-07 归并留痕：保留被合并记录的原始快照。"""
+
+    __tablename__ = "customer_merge_log"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id = Column(BigIntPK, primary_key=True, autoincrement=True)
+    entity_type = Column(String(16), nullable=False, default="lead")
+    source_id = Column(BigInt, nullable=False)
+    target_id = Column(BigInt, nullable=False)
+    snapshot_json = Column(JSON, nullable=True)
+    operator_id = Column(BigInt, nullable=True)
+    request_id = Column(String(64), nullable=True)
+    create_time = Column(DateTime, nullable=False, default=datetime.now, server_default=func.now())
+
+
+class ComplianceRetentionConfig(Base):
+    """M1-08 数据留存期配置。"""
+
+    __tablename__ = "compliance_retention_config"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id = Column(BigIntPK, primary_key=True, autoincrement=True)
+    data_type = Column(String(32), nullable=False, unique=True)
+    retention_days = Column(Integer, nullable=False, default=365)
+    enabled = Column(Boolean, nullable=False, default=True)
+    updated_by = Column(BigInt, nullable=True)
+    update_time = Column(DateTime, nullable=False, default=datetime.now, onupdate=datetime.now, server_default=func.now())
+
+
+class ComplianceAccessLog(Base):
+    """M1-08 敏感数据访问/导出授权留痕。"""
+
+    __tablename__ = "compliance_access_log"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id = Column(BigIntPK, primary_key=True, autoincrement=True)
+    operator_id = Column(BigInt, nullable=True)
+    operator_role = Column(String(16), nullable=True)
+    action = Column(String(32), nullable=False)
+    target_table = Column(String(64), nullable=True)
+    target_id = Column(String(64), nullable=True)
+    fields_json = Column(JSON, nullable=True)
+    purpose = Column(String(255), nullable=True)
+    create_time = Column(DateTime, nullable=False, default=datetime.now, server_default=func.now())
+
+
+class ComplianceAuthorization(Base):
+    """M1-08 客户数据使用授权登记。"""
+
+    __tablename__ = "compliance_authorization"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id = Column(BigIntPK, primary_key=True, autoincrement=True)
+    subject_type = Column(String(16), nullable=False, default="lead")
+    subject_id = Column(BigInt, nullable=True)
+    auth_type = Column(String(32), nullable=False, default="service_scope")
+    auth_ref = Column(String(128), nullable=True)
+    scope = Column(String(255), nullable=True)
+    granted_by = Column(String(128), nullable=True)
+    granted_at = Column(DateTime, nullable=True)
+    expires_at = Column(DateTime, nullable=True)
+    status = Column(String(16), nullable=False, default="active")
+    remark = Column(Text, nullable=True)
+    create_time = Column(DateTime, nullable=False, default=datetime.now, server_default=func.now())
+
+
+class BatchJob(Base):
+    """M1-10 批量任务主表。"""
+
+    __tablename__ = "batch_job"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id = Column(BigIntPK, primary_key=True, autoincrement=True)
+    job_type = Column(String(32), nullable=False)
+    status = Column(String(16), nullable=False, default="pending")
+    total = Column(Integer, nullable=False, default=0)
+    processed = Column(Integer, nullable=False, default=0)
+    succeeded = Column(Integer, nullable=False, default=0)
+    failed = Column(Integer, nullable=False, default=0)
+    params_json = Column(JSON, nullable=True)
+    created_by = Column(BigInt, nullable=True)
+    created_role = Column(String(16), nullable=True)
+    error_message = Column(Text, nullable=True)
+    started_at = Column(DateTime, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+    create_time = Column(DateTime, nullable=False, default=datetime.now, server_default=func.now())
+    update_time = Column(DateTime, nullable=False, default=datetime.now, onupdate=datetime.now, server_default=func.now())
+
+
+class BatchJobItem(Base):
+    """M1-10 批量任务单条：单条失败隔离与重试留痕。"""
+
+    __tablename__ = "batch_job_item"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id = Column(BigIntPK, primary_key=True, autoincrement=True)
+    job_id = Column(BigInt, nullable=False, index=True)
+    item_index = Column(Integer, nullable=False, default=0)
+    item_data_json = Column(JSON, nullable=True)
+    status = Column(String(16), nullable=False, default="pending")
+    result_json = Column(JSON, nullable=True)
+    error_message = Column(Text, nullable=True)
+    attempts = Column(Integer, nullable=False, default=0)
+    started_at = Column(DateTime, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+    create_time = Column(DateTime, nullable=False, default=datetime.now, server_default=func.now())
+    update_time = Column(DateTime, nullable=False, default=datetime.now, onupdate=datetime.now, server_default=func.now())

@@ -245,10 +245,14 @@ def build_default_registry() -> ActionRegistry:
     from backend.zenan_service.services.profile_actions import (
         ProfileFieldUpdateAction,
         ProfileMergeAction,
+        ProfileReviewDecideAction,
+        ProfileRuleUpdateAction,
     )
 
     registry = ActionRegistry()
     registry.register(CrmLeadUpdateStatusAction())
     registry.register(ProfileFieldUpdateAction())
     registry.register(ProfileMergeAction())
+    registry.register(ProfileRuleUpdateAction())
+    registry.register(ProfileReviewDecideAction())
     return registry

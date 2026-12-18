@@ -1,8 +1,9 @@
-# EX-01_audit_review / EX-02_profile_extract — Dify 工作流（独立模型审计 / 信息抽取）
+# EX-01_audit_review / EX-02_profile_extract / EX-04_rule_edit — Dify 工作流（独立模型审计 / 信息抽取 / 规则修改）
 
-本目录放两个 Dify 工作流 DSL（`version: 0.5.0`），可在 Dify 共享实例里直接导入：
+本目录放三个 Dify 工作流 DSL（`version: 0.5.0`），可在 Dify 共享实例里直接导入：
 - `EX-01_audit_review.yml`：独立模型审计（只读复核，见下文）。
 - `EX-02_profile_extract.yml`：M1-02 信息抽取的 LLM 通道（只抽取，不推荐、不写库，见文末）。
+- `EX-04_rule_edit.yml`：M1-05 规则修改的 LLM 通道（把自然语言修改意见转成结构化规则草案，只出草案、不写库，见文末）。
 
 ## EX-01_audit_review — 独立模型审计工作流（Dify）
 
@@ -145,6 +146,48 @@ M1-01 的语音输入直接调用 Dify 内置接口 `POST {dify_base_url}/v1/aud
 2. 用工作空间里任意一个可用应用的 API Key（可复用 EX-02 的 key，或单独建一个空应用）配 `DIFY_API_KEY_ZENAN_ASR`；`ZENAN_ASR_APP_NAME` 只作 `asr_model` 标识，可改成实际 STT 模型名。
 3. 支持的音频格式：mp3/mp4/mpeg/mpga/m4a/wav/webm；后台默认大小上限 10MB（`ZENAN_MAX_AUDIO_BYTES`，Dify 官方另有限制，按实例为准）。
 4. 语音转写完成后的文本会继续走 EX-02 LLM 抽取（`auto_extract=true` 时）并写回 `customer_source.parse_result.extraction`。
+
+## EX-04_rule_edit — 规则修改工作流（Dify）
+
+`EX-04_rule_edit.yml` 是 M1-05 自然语言规则修改的 LLM 通道：把人工复核时提出的修改意见，在保留原规则结构的前提下生成新的完整 `rule_content` 草案。它**只出草案、不写库**；写库必须再走 M3-12 写操作网关（`profile.rule.update`，preview → confirm → 独立模型审计 → 落库并留 `profile_rule` 修改日志）。
+
+流程：
+
+```
+开始(instruction, rule_json, match_prompt, product_line) → 整理修改输入(Code: brief JSON) → 规则修改模型(LLM) → 结果规范化(Code) → 结束
+```
+
+开始节点输入变量：
+
+| 变量 | 类型 | 必填 | 来源（后台） |
+| --- | --- | --- | --- |
+| instruction | paragraph | 是 | 人工修改意见（自然语言，如“把双元制年龄上限从 35 改为 34”） |
+| rule_json | paragraph | 是 | 当前 `profile_rule.rule_content` 的 JSON 字符串 |
+| match_prompt | paragraph | 否 | 当前 `profile_rule.match_prompt`（供模型理解匹配语义，不修改） |
+| product_line | text-input | 否 | 产品线名称，便于模型确认规则上下文 |
+
+结束节点输出：
+
+- `edited_rule`：JSON 字符串，修改后的完整 `rule_content`
+- `summary`：模型对本次修改的说明（无法修改时写明原因）
+- `model`：模型名标识（DSL 内固定 `deepseek-v4-flash`；若换模型需同步改该常量）
+
+系统提示词存档：`backend/zenan_service/prompts/rule_edit_system_v1.md`（与 DSL 的 LLM 节点 system 文本保持一致，改一处必须同步另一处）。
+
+导入与配置步骤：
+
+1. Dify 共享实例 → 工作室 → 导入 DSL → 选 `dify/zenan/EX-04_rule_edit.yml`。导入后 App 名应为 `EX-04_rule_edit`（若重名可改名，但需同步 `ZENAN_RULE_EDIT_APP_NAME`）。
+2. 打开「规则修改模型」节点，确认模型为 `langgenius/deepseek/deepseek` / `deepseek-v4-flash`（实例里不存在时重新选择即可）。
+3. 发布工作流。
+4. 应用「访问 API」创建应用级 API Key（`app-` 开头）。
+5. 配置环境变量（根 `.env` 或 `backend/zenan_service/.env`）：
+   - `DIFY_BASE_URL=http://<共享实例>`
+   - `DIFY_API_KEY_ZENAN_RULE_EDIT=app-****`（专用 key，不回退审计 key）
+   - `ZENAN_RULE_EDIT_APP_NAME=EX-04_rule_edit`
+   - `MOCK_BASE_SERVICES=false`
+6. 重启 `zenan_service`，调 `POST /api/zenan/profile/reviews/{review_id}/rule-edit/draft`（不传 `proposed_rule_content`）验证 `data.mode == "dify"`；草案仍需走 `/api/zenan/write-ops/preview` + `/confirm` 才会落库。
+
+独立测试工作流（不经后台）：在 Dify「运行」面板填 `instruction` 和 `rule_json`（可留空 `match_prompt`/`product_line`），预期 `outputs.edited_rule` 为完整规则 JSON 字符串、`outputs.summary` 有说明。
 
 ## 维护约定
 

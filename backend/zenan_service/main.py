@@ -21,6 +21,8 @@ from backend.zenan_service.errors import WriteOpsError  # noqa: E402
 from backend.zenan_service.routers.audit import router as audit_router  # noqa: E402
 from backend.zenan_service.routers.extraction import compat_router as extraction_compat_router, router as extraction_router  # noqa: E402
 from backend.zenan_service.routers.profile import router as profile_router  # noqa: E402
+from backend.zenan_service.routers.reviews import router as reviews_router  # noqa: E402
+from backend.zenan_service.routers.recommendation import router as recommendation_router  # noqa: E402
 from backend.zenan_service.routers.sources import router as sources_router  # noqa: E402
 from backend.zenan_service.routers.write_ops import router as write_ops_router  # noqa: E402
 from backend.zenan_service.services.audit_dify_client import DifyAuditClient, MockAuditClient  # noqa: E402
@@ -28,6 +30,8 @@ from backend.zenan_service.services.audit_service import AuditService  # noqa: E
 from backend.zenan_service.services.extraction_service import ExtractionService  # noqa: E402
 from backend.zenan_service.services.profile_rule_service import ProfileRuleService  # noqa: E402
 from backend.zenan_service.services.profile_evidence_service import ProfileEvidenceService  # noqa: E402
+from backend.zenan_service.services.profile_review_service import ProfileReviewService  # noqa: E402
+from backend.zenan_service.services.recommendation_service import RecommendationService  # noqa: E402
 from backend.zenan_service.services.source_service import SourceService  # noqa: E402
 from backend.zenan_service.services.write_ops_service import WriteOpsService  # noqa: E402
 
@@ -48,6 +52,8 @@ def create_app(
     extraction_service: Optional[ExtractionService] = None,
     profile_rule_service: Optional[ProfileRuleService] = None,
     profile_evidence_service: Optional[ProfileEvidenceService] = None,
+    recommendation_service: Optional[RecommendationService] = None,
+    profile_review_service: Optional[ProfileReviewService] = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     app = FastAPI(title="zenan_service", version=settings.service_version)
@@ -79,6 +85,14 @@ def create_app(
         profile_rule_service = ProfileRuleService(db)
     if profile_evidence_service is None:
         profile_evidence_service = ProfileEvidenceService(db)
+    if recommendation_service is None:
+        recommendation_service = RecommendationService(
+            db, profile_evidence_service, profile_rule_service
+        )
+    if profile_review_service is None:
+        profile_review_service = ProfileReviewService(
+            db, settings, evidence_service=profile_evidence_service
+        )
     app.state.settings = settings
     app.state.audit_service = audit_service
     app.state.db = db
@@ -87,12 +101,16 @@ def create_app(
     app.state.extraction_service = extraction_service
     app.state.profile_rule_service = profile_rule_service
     app.state.profile_evidence_service = profile_evidence_service
+    app.state.recommendation_service = recommendation_service
+    app.state.profile_review_service = profile_review_service
     app.include_router(audit_router)
     app.include_router(write_ops_router)
     app.include_router(sources_router)
     app.include_router(extraction_router)
     app.include_router(extraction_compat_router)
     app.include_router(profile_router)
+    app.include_router(recommendation_router)
+    app.include_router(reviews_router)
 
     @app.get("/health")
     def health():
@@ -110,6 +128,8 @@ def create_app(
                 "extraction": "enabled",
                 "profile_rule_engine": "enabled",
                 "profile_evidence": "enabled",
+                "product_recommendation": "enabled",
+                "profile_review": "enabled",
                 "llm_extract_mode": "mock" if settings.mock_base_services else "dify",
             },
         }

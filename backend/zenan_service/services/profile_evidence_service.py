@@ -841,6 +841,9 @@ def write_snapshot(
 ) -> int:
     products = evaluation.get("products") or []
     main = _main_product(products)
+    raw_inputs = inputs if inputs is not None else evaluation
+    # 落库前做一次 JSON 归一化（datetime 等转字符串），保证 input_json 可写入 MySQL JSON 列
+    safe_inputs = json.loads(_canonical(raw_inputs))
     row = ProfileEvalSnapshot(
         subject_type=subject_type,
         subject_id=int(subject_id),
@@ -848,7 +851,8 @@ def write_snapshot(
         rule_id=(main or {}).get("rule_id"),
         rule_version=(main or {}).get("rule_version"),
         catalog_version=evaluation.get("catalog_version") or DIMENSION_CATALOG_VERSION,
-        input_hash=_input_hash(inputs if inputs is not None else evaluation),
+        input_hash=_input_hash(raw_inputs),
+        input_json=safe_inputs,
         result_json=evaluation,
     )
     session.add(row)

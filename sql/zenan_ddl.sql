@@ -108,8 +108,245 @@ CREATE TABLE IF NOT EXISTS `profile_eval_snapshot` (
     `rule_version` VARCHAR(64) DEFAULT NULL COMMENT '主产品规则版本',
     `catalog_version` VARCHAR(32) DEFAULT NULL COMMENT '维度目录版本',
     `input_hash` VARCHAR(64) DEFAULT NULL COMMENT '评估输入摘要 sha256',
+    `input_json` JSON DEFAULT NULL COMMENT '评估输入原文（字段/证据/规则版本），供回测重算',
     `result_json` JSON NOT NULL COMMENT 'evaluate_profile 完整结果',
     `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
     KEY `idx_subject_time` (`subject_type`, `subject_id`, `create_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='M1-03 画像评估快照（Owner: zenan）';
+
+-- ============================================================
+-- M1-04 ~ M1-10 / M3-01 ~ M3-03（Owner: zenan，只增不改 base 表结构；
+-- crm_lead 的扩展列为 zenan 业务所需，使用 information_schema 做幂等追加）
+-- ============================================================
+SET @col_exists := (
+    SELECT COUNT(*) FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'crm_lead' AND COLUMN_NAME = 'merged_into_id'
+);
+SET @sql := IF(
+    @col_exists = 0,
+    'ALTER TABLE `crm_lead` ADD COLUMN `merged_into_id` BIGINT UNSIGNED DEFAULT NULL COMMENT ''合并目标线索ID（被合并时写入）''',
+    'SELECT 1'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+SET @col_exists := (
+    SELECT COUNT(*) FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'crm_lead' AND COLUMN_NAME = 'is_merged'
+);
+SET @sql := IF(
+    @col_exists = 0,
+    'ALTER TABLE `crm_lead` ADD COLUMN `is_merged` TINYINT(1) NOT NULL DEFAULT 0 COMMENT ''是否已合并到其他线索 1=是''',
+    'SELECT 1'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+SET @sql := IF(
+    (SELECT COUNT(*) FROM information_schema.STATISTICS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'crm_lead' AND INDEX_NAME = 'idx_merged_into') = 0,
+    'ALTER TABLE `crm_lead` ADD KEY `idx_merged_into` (`merged_into_id`)',
+    'SELECT 1'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+CREATE TABLE IF NOT EXISTS `profile_review` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `subject_type` VARCHAR(16) NOT NULL COMMENT 'potential | formal',
+    `subject_id` BIGINT UNSIGNED NOT NULL,
+    `product_line` VARCHAR(128) DEFAULT NULL,
+    `rule_id` BIGINT UNSIGNED DEFAULT NULL,
+    `snapshot_id` BIGINT UNSIGNED DEFAULT NULL COMMENT '抽样来源的 profile_eval_snapshot.id',
+    `auto_result_json` JSON DEFAULT NULL COMMENT '复核时的自动评估结果快照',
+    `override_result_json` JSON DEFAULT NULL COMMENT '人工改判结论',
+    `review_status` VARCHAR(16) NOT NULL DEFAULT 'pending' COMMENT 'pending | reviewed',
+    `review_decision` VARCHAR(16) DEFAULT NULL COMMENT 'approved | overridden | rejected',
+    `review_note` TEXT,
+    `is_misjudgment` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否误判样本 1=是',
+    `reviewer_id` BIGINT UNSIGNED DEFAULT NULL,
+    `reviewer_role` VARCHAR(16) DEFAULT NULL,
+    `reviewed_at` DATETIME DEFAULT NULL,
+    `created_by` BIGINT UNSIGNED DEFAULT NULL,
+    `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    KEY `idx_subject` (`subject_type`, `subject_id`),
+    KEY `idx_status` (`review_status`),
+    KEY `idx_misjudgment` (`is_misjudgment`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='M1-05 人工复核与改判记录（Owner: zenan）';
+
+CREATE TABLE IF NOT EXISTS `profile_review_config` (
+    `id` BIGINT UNSIGNED NOT NULL,
+    `enabled` TINYINT(1) NOT NULL DEFAULT 1,
+    `sample_rate` DOUBLE NOT NULL DEFAULT 0.1 COMMENT '抽样比例 0-1',
+    `product_line` VARCHAR(128) DEFAULT NULL COMMENT '为空表示全部产品线',
+    `sample_mode` VARCHAR(32) NOT NULL DEFAULT 'random' COMMENT 'random | low_confidence | high_risk | mixed',
+    `confidence_threshold` DOUBLE DEFAULT NULL COMMENT '低置信度抽样阈值（默认 0.6）',
+    `updated_by` BIGINT UNSIGNED DEFAULT NULL,
+    `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='M1-05 抽样复核配置（Owner: zenan）';
+
+CREATE TABLE IF NOT EXISTS `customer_report` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `subject_type` VARCHAR(16) NOT NULL COMMENT 'potential | formal',
+    `subject_id` BIGINT UNSIGNED NOT NULL,
+    `product_line` VARCHAR(128) DEFAULT NULL,
+    `rule_id` BIGINT UNSIGNED DEFAULT NULL,
+    `report_json` JSON NOT NULL COMMENT '报告正文（不含内部维度权重）',
+    `llm_mode` VARCHAR(16) DEFAULT NULL COMMENT 'dify | mock / template',
+    `generated_by` BIGINT UNSIGNED DEFAULT NULL,
+    `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    KEY `idx_subject_time` (`subject_type`, `subject_id`, `create_time`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='M1-06 客户画像报告（Owner: zenan）';
+
+CREATE TABLE IF NOT EXISTS `customer_merge_log` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `entity_type` VARCHAR(16) NOT NULL DEFAULT 'lead',
+    `source_id` BIGINT UNSIGNED NOT NULL,
+    `target_id` BIGINT UNSIGNED NOT NULL,
+    `snapshot_json` JSON DEFAULT NULL COMMENT '被合并记录合并前快照',
+    `operator_id` BIGINT UNSIGNED DEFAULT NULL,
+    `request_id` VARCHAR(64) DEFAULT NULL,
+    `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    KEY `idx_entity` (`entity_type`, `source_id`),
+    KEY `idx_target` (`entity_type`, `target_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='M1-07 客户归并留痕（Owner: zenan）';
+
+CREATE TABLE IF NOT EXISTS `compliance_retention_config` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `data_type` VARCHAR(32) NOT NULL COMMENT 'customer_source | lead | profile',
+    `retention_days` INT NOT NULL DEFAULT 365,
+    `enabled` TINYINT(1) NOT NULL DEFAULT 1,
+    `updated_by` BIGINT UNSIGNED DEFAULT NULL,
+    `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_data_type` (`data_type`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='M1-08 留存期配置（Owner: zenan）';
+
+CREATE TABLE IF NOT EXISTS `compliance_access_log` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `operator_id` BIGINT UNSIGNED DEFAULT NULL,
+    `operator_role` VARCHAR(16) DEFAULT NULL,
+    `action` VARCHAR(32) NOT NULL COMMENT 'view | list | export | writeback 等',
+    `target_table` VARCHAR(64) DEFAULT NULL,
+    `target_id` VARCHAR(64) DEFAULT NULL,
+    `fields_json` JSON DEFAULT NULL,
+    `purpose` VARCHAR(255) DEFAULT NULL,
+    `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    KEY `idx_operator_time` (`operator_id`, `create_time`),
+    KEY `idx_target` (`target_table`, `target_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='M1-08 数据访问/导出留痕（Owner: zenan）';
+
+CREATE TABLE IF NOT EXISTS `compliance_authorization` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `subject_type` VARCHAR(16) NOT NULL DEFAULT 'lead',
+    `subject_id` BIGINT UNSIGNED DEFAULT NULL,
+    `auth_type` VARCHAR(32) NOT NULL DEFAULT 'service_scope',
+    `auth_ref` VARCHAR(128) DEFAULT NULL COMMENT '授权凭证/协议编号',
+    `scope` VARCHAR(255) DEFAULT NULL,
+    `granted_by` VARCHAR(128) DEFAULT NULL,
+    `granted_at` DATETIME DEFAULT NULL,
+    `expires_at` DATETIME DEFAULT NULL,
+    `status` VARCHAR(16) NOT NULL DEFAULT 'active' COMMENT 'active | revoked | expired',
+    `remark` TEXT,
+    `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    KEY `idx_subject` (`subject_type`, `subject_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='M1-08 客户数据授权登记（Owner: zenan）';
+
+CREATE TABLE IF NOT EXISTS `batch_job` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `job_type` VARCHAR(32) NOT NULL COMMENT 'extract_source | evaluate_subject | generate_report 等',
+    `status` VARCHAR(16) NOT NULL DEFAULT 'pending' COMMENT 'pending | running | completed | partial_success | failed | cancelled',
+    `total` INT NOT NULL DEFAULT 0,
+    `processed` INT NOT NULL DEFAULT 0,
+    `succeeded` INT NOT NULL DEFAULT 0,
+    `failed` INT NOT NULL DEFAULT 0,
+    `params_json` JSON DEFAULT NULL,
+    `created_by` BIGINT UNSIGNED DEFAULT NULL,
+    `created_role` VARCHAR(16) DEFAULT NULL,
+    `error_message` TEXT,
+    `started_at` DATETIME DEFAULT NULL,
+    `finished_at` DATETIME DEFAULT NULL,
+    `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    KEY `idx_job_type` (`job_type`, `create_time`),
+    KEY `idx_status` (`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='M1-10 批量任务（Owner: zenan）';
+
+CREATE TABLE IF NOT EXISTS `batch_job_item` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `job_id` BIGINT UNSIGNED NOT NULL,
+    `item_index` INT NOT NULL DEFAULT 0,
+    `item_data_json` JSON DEFAULT NULL,
+    `status` VARCHAR(16) NOT NULL DEFAULT 'pending' COMMENT 'pending | success | failed',
+    `result_json` JSON DEFAULT NULL,
+    `error_message` TEXT,
+    `attempts` INT NOT NULL DEFAULT 0,
+    `started_at` DATETIME DEFAULT NULL,
+    `finished_at` DATETIME DEFAULT NULL,
+    `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    KEY `idx_job_index` (`job_id`, `item_index`),
+    KEY `idx_status` (`job_id`, `status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='M1-10 批量任务明细（Owner: zenan）';
+
+SET @col_exists := (
+    SELECT COUNT(*) FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'profile_eval_snapshot' AND COLUMN_NAME = 'input_json'
+);
+SET @sql := IF(
+    @col_exists = 0,
+    'ALTER TABLE `profile_eval_snapshot` ADD COLUMN `input_json` JSON DEFAULT NULL COMMENT ''评估输入原文（字段/证据/规则版本），供回测重算''',
+    'SELECT 1'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+SET @col_exists := (
+    SELECT COUNT(*) FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'profile_review' AND COLUMN_NAME = 'snapshot_id'
+);
+SET @sql := IF(
+    @col_exists = 0,
+    'ALTER TABLE `profile_review` ADD COLUMN `snapshot_id` BIGINT UNSIGNED DEFAULT NULL COMMENT ''抽样来源的 profile_eval_snapshot.id''',
+    'SELECT 1'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+SET @col_exists := (
+    SELECT COUNT(*) FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'profile_review' AND COLUMN_NAME = 'override_result_json'
+);
+SET @sql := IF(
+    @col_exists = 0,
+    'ALTER TABLE `profile_review` ADD COLUMN `override_result_json` JSON DEFAULT NULL COMMENT ''人工改判结论''',
+    'SELECT 1'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+SET @col_exists := (
+    SELECT COUNT(*) FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'profile_review_config' AND COLUMN_NAME = 'sample_mode'
+);
+SET @sql := IF(
+    @col_exists = 0,
+    'ALTER TABLE `profile_review_config` ADD COLUMN `sample_mode` VARCHAR(32) NOT NULL DEFAULT ''random'' COMMENT ''random | low_confidence | high_risk | mixed''',
+    'SELECT 1'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+SET @col_exists := (
+    SELECT COUNT(*) FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'profile_review_config' AND COLUMN_NAME = 'confidence_threshold'
+);
+SET @sql := IF(
+    @col_exists = 0,
+    'ALTER TABLE `profile_review_config` ADD COLUMN `confidence_threshold` DOUBLE DEFAULT NULL COMMENT ''低置信度抽样阈值（默认 0.6）''',
+    'SELECT 1'
+);
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+INSERT IGNORE INTO `profile_review_config` (`id`, `enabled`, `sample_rate`) VALUES (1, 1, 0.1);
+INSERT IGNORE INTO `compliance_retention_config` (`data_type`, `retention_days`, `enabled`) VALUES
+ ('customer_source', 365, 1),
+ ('lead', 730, 1),
+ ('profile', 730, 1);

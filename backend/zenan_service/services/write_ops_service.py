@@ -730,6 +730,9 @@ class WriteOpsService:
                 "purpose": plan.summary,
             }
         ]
+        audit_params = plan.metadata.get("resolved_params")
+        if not isinstance(audit_params, dict):
+            audit_params = params
         return {
             "request_id": log.request_id,
             "operation_kind": log.operation_kind or "normal",
@@ -750,7 +753,7 @@ class WriteOpsService:
             "changes": plan.changes,
             "before": plan.before,
             "after": plan.after,
-            "params": params,
+            "params": audit_params,
             "reason": log.reason or "",
             "user_input": log.user_message or "",
             "user_confirmation": user_confirmation or "",
