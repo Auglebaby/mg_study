@@ -124,6 +124,16 @@ def test_chat_session_can_continue_across_channels(client, app):
     assert first["source_channel"] == "h5"
     assert second["source_channel"] == "h5"
     assert second["channel"] == "mini_program"
+
+    # 清除服务内存会话，模拟服务重启后从数据库恢复首次来源。
+    app.state.chat._sessions.pop(session_id)
+    resumed = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": session_id, "message": "继续咨询", "channel": "wecom"},
+    ).json()["data"]
+    assert resumed["source_channel"] == "h5"
+    assert resumed["channel"] == "wecom"
+
     ticket = next(
         item
         for item in app.state.handoff.list_tickets()

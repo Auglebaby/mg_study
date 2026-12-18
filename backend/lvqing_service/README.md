@@ -103,7 +103,7 @@ python -m uvicorn backend.lvqing_service.main:app --host 127.0.0.1 --port 8003 -
 | 知识库 | GET | `/knowledge/stats`、`/knowledge/manifest`、`/knowledge/search` | M2-01/05 |
 | 意图 | POST | `/intent/classify` | M2-04 |
 | 意图 | GET | `/intents` | M2-04 |
-| 对话 | POST | `/chat/message` | M2-04/05/06/09/10/11/14 |
+| 对话 | POST | `/chat/message` | M2-04/05/06/09/10/11/13/14 |
 | 对话 | GET/DELETE | `/chat/history/{session_id}`、`/chat/session/{session_id}` | M2-05 |
 | 项目 | GET | `/projects`、`/projects/{id}` | M2-03 |
 | 推荐 | POST | `/recommend` | M2-06 |

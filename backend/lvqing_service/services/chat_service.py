@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..errors import AppError
-from ..models import ChatMessage, ChatSession
+from ..models import ChatMessage, ChatSession, LvqingChatSessionChannel
 from ..utils import mask_text, now_shanghai
 from .event_service import EventService, phone_or_email
 from .external import ExternalClients
@@ -110,15 +110,23 @@ class ChatService:
 
     # ---------------- 会话状态 ----------------
     def _get_state(
-        self, session_id: str, user_id: Optional[int], channel: str
+        self, db: Session, session_id: str, user_id: Optional[int], channel: str
     ) -> Dict[str, Any]:
         with self._lock:
             state = self._sessions.get(session_id)
             if state is None:
+                persisted_channel = (
+                    db.query(LvqingChatSessionChannel)
+                    .filter(LvqingChatSessionChannel.session_id == session_id)
+                    .first()
+                )
+                source_channel = (
+                    persisted_channel.source_channel if persisted_channel else channel
+                )
                 state = {
                     "session_id": session_id,
                     "user_id": user_id,
-                    "source_channel": channel,
+                    "source_channel": source_channel,
                     "last_channel": channel,
                     "history": [],
                     "slots": {},
@@ -136,6 +144,7 @@ class ChatService:
             elif user_id is not None:
                 state["user_id"] = user_id
             state["last_channel"] = channel
+            state["channel_record_needs_update"] = True
             return state
 
     def get_history(self, session_id: str, limit: int = 30) -> List[Dict[str, str]]:
@@ -186,6 +195,20 @@ class ChatService:
             sess.visitor_name = state["slots"].get("name") or sess.visitor_name
             sess.visitor_contact = state["slots"].get("contact") or sess.visitor_contact
             sess.last_message_time = now
+            channel_record = (
+                db.query(LvqingChatSessionChannel)
+                .filter(LvqingChatSessionChannel.session_id == state["session_id"])
+                .first()
+            )
+            if channel_record is None:
+                channel_record = LvqingChatSessionChannel(
+                    session_id=state["session_id"],
+                    source_channel=state.get("source_channel") or "web",
+                    last_channel=state.get("last_channel") or "web",
+                )
+                db.add(channel_record)
+            else:
+                channel_record.last_channel = state.get("last_channel") or "web"
             db.add(
                 ChatMessage(
                     session_id=state["session_id"],
@@ -557,7 +580,7 @@ class ChatService:
         if not message:
             raise AppError("消息内容不能为空", code=4001)
         started = time.perf_counter()
-        state = self._get_state(session_id, user_id, channel)
+        state = self._get_state(db, session_id, user_id, channel)
         with self._lock:
             state["slots"] = extract_slots(message, state["slots"])
             classification = classify(message, state["context"])
