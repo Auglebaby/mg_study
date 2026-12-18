@@ -175,20 +175,21 @@ EducationServiceSystem/
 | **EX-02 读库数据清洗脱敏** | 统一 Repository/Schema 读库清洗与手机号/邮箱掩码、双不可见隔离 | **已完成** (`3a5a3c7`) | 已覆盖单测与接口实机检验 |
 | **Web 工作台与微信前端** | `frontend/junqin_web/`、`frontend/wechat_app/`（轻量适配与后端驱动权限隐藏） | **本阶段完成** (`3a5a3c7`) | 后期将统一重新设计一版全站风格一致的 UI |
 | **远程 Dify 5 应用集成** | `http://192.168.2.137` 导入 5 应用、8 标签归类、3 工具发布、主路由绑定与 `GATEWAY_HOST` 回调配置 | **已完成并全链路验收通过** | 4 大场景均命中 `source="dify"`（22 次真实回调全 200），Web/公众号/H5 浏览器实机走查 0 报错；`GATEWAY_HOST` 已同步至 `origin/dev`（`1af36d6`） |
-| **企微自建应用与 CVM 反代** | `app/adapters/wecom.py`、`app/api/v1/wecom.py`、`app/services/wecom.py`、`scripts/setup_cvm_wecom_proxy.sh`、`scripts/start_local_tunnel.ps1` | **后端与 CVM 反代已就绪** | AES 加解密/异步 Dify/演示切换/H5 卡片/业务推送与 92 项 `pytest` 全过；CVM Nginx 反代与 SSH 隧道实测通过，待填企微应用参数联调真手机 |
+| **企微自建应用与 CVM 反代** | `app/adapters/wecom.py`、`app/api/v1/wecom.py`、`app/services/wecom.py`、`scripts/setup_cvm_wecom_proxy.sh`、`scripts/start_local_tunnel.ps1` | **已实机真手机打通** | AES 加解密/异步 Dify/演示切换/H5 卡片/业务推送与 92 项 `pytest` 全过；CVM Nginx 反代、SSH 隧道与真手机微信插件双向对话已实测通过 |
+| **团队 SQL 与使用说明交付** | `sql/junqin_ddl.sql`、`sql/junqin_seed.sql` 及 `docs/模块功能使用说明/` 下 5 份 `*_使用说明.md` | **已完成并实库/源码核验通过** | 严格遵守只增不改删与 0–9 章节规范；临时库 39 表及种子幂等验证通过 |
 
 ### 6.2 团队 6 人远端进度对齐（基于 `origin/*` 分支实况）
 | 成员 | 远端分支 | 最新提交 | 当前客观进展 | 与俊钦联调依赖 |
 | :--- | :--- | :--- | :--- | :--- |
-| **俊钦 (`junqin`)** | `origin/dev` / `origin/feat/junqin` | `40824e0` / `3a5a3c7` | 底座与迁移指南已合入 `dev`，个人模块、走查修缮与 Dify 远端部署已完成 | 输出网关与统一鉴权上下文底座 |
-| **杨泽楠 (`zenan`)** | `origin/feat/zenan`（已合入 `origin/dev`） | `40824e0` | 已合入 `dev`，含 DDL/测试数据与业务代码 | 前端 `M1`/`M3` 占位后续接 `8002` |
-| **吕庆 (`lvqing`)** | `origin/feat/lvqing` | `40a6241` | 已迁移至 `feat/lvqing` 并同步 `dev` 基线 | 后续联调模型降级（`8003`）与客服入口 |
+| **俊钦 (`junqin`)** | `origin/dev` / `origin/feat/junqin` | `1af36d6` / `feat/junqin` | 底座与 `GATEWAY_HOST` 已合入 `dev`，个人模块、远程 Dify、真机企微、增量 SQL 与 5 份使用说明全部就绪 | 输出网关与统一鉴权上下文底座 |
+| **杨泽楠 (`zenan`)** | `origin/feat/zenan`（已合入 `origin/dev`） | `71d0761` | 已合入部分核心模块并持续推进 `M1-03` 规则引擎与 API | 前端 `M1`/`M3` 占位后续接 `8002` |
+| **吕庆 (`lvqing`)** | `origin/feat/lvqing` | `1c3093f` | 已合入客服相关服务并完成 MySQL 通道验证 | 后续联调模型降级（`8003`）与客服入口 |
 | **文浩 (`wenhao`)** | `origin/feat/wenhao` | `183b14f` | 已迁移至 `feat/wenhao` 并同步 `dev` 指南，业务服务待合入 | **核心依赖**：通知中心 `M0-08`（`8004`），当前走 Mock |
 | **俊杰 (`junjie`)** | `origin/feat/junjie` | `bbaf217` | 已迁移至 `feat/junjie` 并对齐 Dify EX-01 契约 | **核心依赖**：写前审计 `M0-04`（`8005`），当前走 Mock |
-| **齐镁 (`qimei`)** | `origin/feat/qimei` | `e2d9631` | 已提交六模块、学生智能助手与 P0 阳光服务链 | 共用学生域只读联动与 `8006` 网关预留 |
+| **齐镁 (`qimei`)** | `origin/feat/qimei` | `3a43f9b` | 已持续提交申请中心、AI 文书、全生命周期等模块 | 共用学生域只读联动与 `8006` 网关预留 |
 
 ### 6.3 后续关键里程碑
-1. 远程 Dify（`http://192.168.2.137`）已完成 5 份应用导入、标签归类、`deepseek-v4-flash` 绑定与全链路 `source="dify"` 真联调验收（`GATEWAY_HOST` 默认 `127.0.0.1`，联调远程 Dify 时可在 `.env` 设为 `0.0.0.0`）。
+1. 远程 Dify（5 份应用）与未认证企微自建应用+CVM 双向通道均已实机打通；增量 SQL（`sql/junqin_ddl.sql` / `sql/junqin_seed.sql`）与 5 份使用说明文档已交付归档。
 2. 文浩（`8004`）与俊杰（`8005`）服务就绪后，将 `MOCK_BASE_SERVICES` 切换为 `false` 开展跨组真联调。
 3. 阶段后期统一重新设计并升级一版全站风格一致的前端 UI。
-4. 已完成未认证企业微信自建应用后端与固定公网 IP CVM Nginx 反代部署（支持微信插件单手机多角色演示与 H5 卡片跳转），待配置企微应用参数后完成真机实测（同时保留 `WECHAT_SANDBOX` 公众号测试号接入能力）。
+4. 按演示需要可选配 `WECHAT_MODE=WECHAT_SANDBOX` 接入微信公众平台测试号。
