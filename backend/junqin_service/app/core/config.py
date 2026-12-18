@@ -61,6 +61,14 @@ class Settings(BaseSettings):
     wecom_api_base: str = "https://qyapi.weixin.qq.com"
     wecom_proxy_token: str = Field(default="", repr=False)
     wecom_public_url: str = ""
+    wecom_card_mode: Literal["compatible", "rich"] = "compatible"
+    wecom_h5_bridge_enabled: bool = True
+    wecom_portal_config: str = ""
+    wecom_portal_overrides_path: str = ""
+    wecom_portal_api_token: str = Field(default="", repr=False)
+    wecom_media_dir: str = ""
+    wecom_max_upload_mb: int = Field(default=10, ge=1, le=50)
+    wecom_flow_keys: dict[str, str] = Field(default_factory=dict, repr=False)
     scan_interval: int = Field(default=300, ge=0)
     leave_timeout_minutes: int = Field(default=1440, ge=1)
     reminder_cooldown_minutes: int = Field(default=60, ge=1)

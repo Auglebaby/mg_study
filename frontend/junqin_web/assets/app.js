@@ -1,11 +1,12 @@
 import { $, esc, icon, action, empty, key, info } from './ui.js'
 import { endpoints, businessViews, business, detail, edits, change, creation, mutation, summaryCard, reviewConfirm, guide, results } from './business.js'
 import { visibleModules, welcome, signin, webLayout, mpLayout, account, mailbox, noticeTarget,
-  inbox, chat, integrations, logTable, reserved } from './panels.js'
+  inbox, chat, integrations, logTable, reserved, uploadPanel } from './panels.js'
 
 const mode = document.body.dataset.mode
 const compact = mode !== 'web'
 const storage = 'junqin-session'
+const bridge = '/wecom/h5-bridge/exchange'
 const dialog = $('#dialog')
 const s = {
   compact, user: null, role: null, token: sessionStorage.getItem(storage),
@@ -49,7 +50,7 @@ function open(title, body) {
 async function api(path, body, method = body ? 'POST' : 'GET') {
   const token = s.token
   const headers = { 'Content-Type':'application/json' }
-  if (token) headers['X-Session-Token'] = token
+  if (token && path !== bridge) headers['X-Session-Token'] = token
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), path === '/dify/chat' ? 55000 : 30000)
   try {
@@ -60,7 +61,7 @@ async function api(path, body, method = body ? 'POST' : 'GET') {
     const result = await res.json().catch(() => null)
     if (token !== s.token) throw new Error('身份已切换，请重新操作。')
     if (!res.ok || result?.code !== 0) {
-      if (res.status === 401 && token && path !== '/auth/login') logout()
+      if (res.status === 401 && token && path !== '/auth/login' && path !== bridge) logout()
       throw new Error(result?.message || '请求未完成，请检查输入并重试。')
     }
     return result.data
@@ -116,7 +117,7 @@ async function navigate(page, id = focusId) {
   if (!s.user) return
   close()
   document.body.classList.remove('nav-open')
-  const allowed = Object.hasOwn(s.views,page) || (compact && page === 'inbox')
+  const allowed = Object.hasOwn(s.views,page) || (compact && ['inbox','upload'].includes(page))
     || (s.modules.includes(page) && (!compact || ['manage','chat'].includes(page)))
   if (!allowed) {
     page = compact ? 'inbox' : s.modules[0]
@@ -126,7 +127,14 @@ async function navigate(page, id = focusId) {
   s.kind = page === 'manage' ? Object.keys(s.views)[0] : page
   // Web 综管的子页签随历史记录恢复，移动端仍用业务类型作路由。
   const route = compact ? page : s.page
-  history.replaceState(route === 'manage' ? { kind:s.kind } : null,'',`${location.pathname}#${route}`)
+  const attach = params.get('attach')
+  s.attachment = compact && s.role === 'student' && ['leave','feedback'].includes(page)
+    && /^https?:\/\//i.test(attach) && attach.length <= 512 ? attach : ''
+  params.delete('attach')
+  params.delete('view')
+  if (!id) params.delete('id')
+  const query = compact && params.toString() ? '?' + params : ''
+  history.replaceState(route === 'manage' ? { kind:s.kind } : null,'',`${location.pathname}${query}#${route}`)
   resetFilters()
   s.rows = []
   focusId = 0
@@ -182,15 +190,17 @@ async function load(id) {
   let html
   try {
     const requests = [api('/notifications')]
+    if (s.page === 'upload') requests.push(api('/wecom/media'),api('/wecom/portal'))
     if (Object.hasOwn(endpoints,s.kind)) requests.push(api(endpoints[s.kind]))
     if (s.page === 'integration') requests.push(api('/integration/health'),api('/integration/logs'))
-    const [notes, data, logs] = await Promise.all(requests)
+    const [notes, data, extra] = await Promise.all(requests)
     if (ticket !== revision) return
     s.notes = notes
     if (s.page === 'integration') {
-      html = integrations(data.connectors,logs)
-      scheduleRefresh(ticket,logs)
-    } else if (s.page === 'chat') html = chat(s)
+      html = integrations(data.connectors,extra)
+      scheduleRefresh(ticket,extra)
+    } else if (s.page === 'upload') html = uploadPanel(s,data,extra.max_upload_mb)
+    else if (s.page === 'chat') html = chat(s)
     else if (s.page === 'inbox' && compact) html = inbox(s)
     else if (Object.hasOwn(endpoints,s.kind)) {
       s.rows = data
@@ -257,6 +267,13 @@ async function ask(query) {
   }
 }
 
+function takeAttachment() {
+  const url = s.attachment
+  s.attachment = ''
+  $('#pending-attachment')?.remove()
+  return url
+}
+
 async function click(button) {
   const { action: name, value, id } = button.dataset
   if (name === 'role') return enter(await api('/demo/switch-role',{ role_code:value }))
@@ -291,6 +308,16 @@ async function click(button) {
     return
   }
   if (name === 'inbox') return navigate('inbox')
+  if (name === 'upload') return navigate('upload')
+  if (name === 'copy-link') {
+    try {
+      await navigator.clipboard.writeText(value)
+      toast('已复制材料链接。')
+    } catch {
+      window.prompt('请长按复制材料链接',value)
+    }
+    return
+  }
   if (name === 'notifications' || name === 'mailbox') {
     if (value === 'todos') s.todos = await api('/todos')
     else s.notes = await api('/notifications')
@@ -331,7 +358,7 @@ async function click(button) {
   }
   if (name === 'create') {
     const students = s.kind === 'scores' ? await api('/students') : []
-    open(...creation(s.kind,students))
+    open(...creation(s.kind,students,takeAttachment()))
     const form = dialog.querySelector('form')
     if (form) form.dataset.key = key()
   }
@@ -347,11 +374,35 @@ async function click(button) {
     }
   }
   if (name === 'detail') return open(...detail(s.kind,record(id),s.user))
-  if (edits.includes(name)) return open(...change(name,record(id),s.kind))
+  if (edits.includes(name)) {
+    open(...change(name,record(id),s.kind,name === 'supplement' ? takeAttachment() : ''))
+  }
+}
+
+async function uploadFile(form) {
+  const field = form.elements.file
+  const file = field.files[0]
+  const ext = file.name.slice(file.name.lastIndexOf('.')).toLowerCase()
+  if (!field.accept.split(',').includes(ext)) throw new Error('请选择支持的文件格式。')
+  const limit = Number(form.dataset.maxMb)
+  if (!file.size || file.size > limit * 1024 * 1024) throw new Error(`请选择非空且不超过 ${limit} MB 的文件。`)
+  const data_base64 = await new Promise((resolve,reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result.split(',')[1])
+    reader.onerror = () => reject(new Error('读取文件失败，请重新选择。'))
+    reader.readAsDataURL(file)
+  })
+  if (!form.isConnected) return
+  await api('/wecom/media/upload',{ filename:file.name, content_type:file.type || 'application/octet-stream', data_base64 })
+  if (form.isConnected) {
+    toast('已上传，可在最近上传中使用。')
+    await load()
+  }
 }
 
 async function submit(form) {
   const name = form.dataset.form
+  if (name === 'upload') return uploadFile(form)
   const data = Object.fromEntries([...new FormData(form)].map(([k,v]) => [k,k === 'password' ? v : v.trim()]))
   if (name === 'login') return enter(await api('/auth/login',{ ...data, login_channel:compact ? 'wechat_h5' : 'web' }))
   if (name === 'chat') return ask(data.query)
@@ -472,6 +523,25 @@ window.addEventListener('focus', async () => {
 
 async function start() {
   try {
+    if (params.has('ticket') || params.has('attach')) {
+      const url = new URL(location.href)
+      url.searchParams.delete('ticket')
+      url.searchParams.delete('attach')
+      history.replaceState(history.state,'',url)
+    }
+    if (params.has('ticket')) {
+      const ticket = params.get('ticket')
+      params.delete('ticket')
+      let user
+      try {
+        user = await api(bridge,{ ticket })
+      } catch {
+        params.delete('attach')
+        throw new Error('免密登录失败，票据可能已过期。请重新打开企微卡片或手动登录。')
+      }
+      initialTarget = user.view || initialTarget
+      return await enter(user)
+    }
     if (s.token) return await enter(await api('/auth/me'),false)
     s.demoEnabled = (await api('/auth/options')).demo_enabled
     if (s.demoEnabled) await enter(await api('/demo/switch-role',{ role_code:'student' }),false)

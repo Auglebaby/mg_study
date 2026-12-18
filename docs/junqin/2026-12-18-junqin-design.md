@@ -63,11 +63,14 @@ EducationServiceSystem/
 │       ├── sql/
 │       │   ├── 01_junqin_patch.sql   # 幂等增量列/索引与 4 张专属表（对齐 ai_audit_log）
 │       │   └── 02_junqin_seed.sql    # 补充 5 通道连接器与超时/销假演示样本（复用团队账号）
-│       ├── scripts/                  # 企微 CVM Nginx 反代与 SSH 反向隧道脚本
+│       ├── config/
+│       │   └── wecom_portal.json     # 企微 Bot 2.0 中性菜单、六角色预设与多流程路由配置
+│       ├── scripts/                  # 企微 CVM Nginx 反代、SSH 隧道与菜单同步脚本
 │       │   ├── setup_cvm_wecom_proxy.sh
-│       │   └── start_local_tunnel.ps1
-│       ├── app/                      # 分层源码（core / api(含 wecom) / schemas / services / repositories / adapters / clients / scheduler）
-│       └── tests/                    # 单元与网关/契约/MySQL/Dify/企微测试（92 passed）
+│       │   ├── start_local_tunnel.ps1
+│       │   └── sync_wecom_menu.py
+│       ├── app/                      # 分层源码（core / api(含 wecom) / schemas / services(含 wecom_portal, wecom_media) / repositories / adapters / clients / scheduler）
+│       └── tests/                    # 单元与网关/契约/MySQL/Dify/企微 Bot 2.0 测试（125 passed）
 ├── sql/
 │   ├── junqin_ddl.sql                # 团队规范增量 DDL（4 表+增量列/索引，保留 ON UPDATE 自动刷新）
 │   └── junqin_seed.sql               # 团队规范幂等演示种子（5 通道+超时/投诉示例）
@@ -155,7 +158,7 @@ EducationServiceSystem/
 4. **微信端选型 C（测试一致性优先）**：不申请也不使用真实上线公众号与小程序，以公众号模拟为主 + 兼容美观的移动 H5 为辅，保留日后直接切换微信公众平台测试号（`WECHAT_SANDBOX`）的一致性。
 5. **M3-08 请假双入口闭环**：老师/班主任审批请假支持“助手对话审批（含二次确认）+ 网页表单审批”双入口，审批流完全在自建系统内部闭环。
 6. **定时扫库与 `todo_item` 联动**：回调通知直调文浩 `M0-08`；“请假超时提醒 / 投诉待跟进催办”由俊钦定时扫库触发，通知同时顺带幂等维护 `todo_item`（`MOCK_BASE_SERVICES=true` 时本地写库，`false` 时不越权直写）。
-7. **M0-05 移动微信/企微自建应用与交互式故障对账**：原基线以无企微环境下的移动微信模拟器与兼容网页实现；在此基础上现已补充打通个人免费未认证企业微信自建应用 + 腾讯云 CVM 固定公网出口 Nginx 反代，支持真手机企微及个人微信插件双向收发 Dify 对话与 H5 卡片。外部系统仍支持本地模拟并在 Demo 内置可交互故障注入开关（手动触发超时/失败 → 3 次退避重试 → 对账补偿看板）。
+7. **M0-05 移动微信/企微自建应用（Bot 2.0）与交互式故障对账**：原基线以无企微环境下的移动微信模拟器与兼容网页实现；在此基础上现已补充打通个人免费未认证企业微信自建应用 + 腾讯云 CVM 固定公网出口 Nginx 反代，支持真手机企微及个人微信插件双向收发 Dify 对话与 H5 卡片，并升级为双端兼容「镁学助手 2.0」：中性 3×5 底部 `click` 菜单 + 后端按角色/权限裁剪下发、聊天自助绑定与 120 秒单次免密 H5 票据、独立 JSON + 外部/Dify HTTP 令牌热改各角色预设问题、按角色/个体多流程路由表预留队友入口、企微原生/H5 多格式文件收发落盘。外部系统仍支持本地模拟并在 Demo 内置可交互故障注入开关（手动触发超时/失败 → 3 次退避重试 → 对账补偿看板）。
 8. **前端现阶段定位**：当前仅作接口对接与权限显隐的轻量适配，不做复杂视觉重构；后期会另行重新设计一版全站风格统一的 UI。
 
 ---
@@ -163,7 +166,7 @@ EducationServiceSystem/
 ## 五、质量把关、审查与推送节奏
 
 1. **Git 基线与隔离初始化**：完成 `origin/dev` 对齐、可复用底座推入 `dev`、清理 `origin/feat` 后切出规范分支 `feat/junqin`（保留 `junqin` 作备份）与环境隔离。
-2. **工程落地与自测**：完成数据库重建、网关、业务后端、轻量前端适配、Dify 5 份 DSL、企微 CVM 适配与团队增量 SQL/使用说明，自测通过 `ruff`、`pytest`（92 passed）、双端口实机冒烟、远程 Dify 真联调、真手机企微插件实测及 Playwright 界面校验。
+2. **工程落地与自测**：完成数据库重建、网关、业务后端、轻量前端适配、Dify 5 份 DSL、企微 CVM 与 Bot 2.0 升级、团队增量 SQL/使用说明，自测通过 `ruff`、`pytest`（125 passed）、双端口实机冒烟、远程 Dify 真联调、真手机企微插件实测及 Playwright 界面校验。
 3. **独立审计与 Review**：核查工作区隔离、`TEAM_DEV_GUIDE.md` 契约合规性、无过度防御性代码、无密钥泄露。
 4. **提交与推送**：以 `<type>(junqin): <描述>` 规范提交到 `feat/junqin`，并推送 `git push origin feat/junqin`。
 
@@ -182,7 +185,7 @@ EducationServiceSystem/
 | **EX-02 读库数据清洗脱敏** | 统一 Repository/Schema 读库清洗与手机号/邮箱掩码、双不可见隔离 | **已完成** (`3a5a3c7`) | 已覆盖单测与接口实机检验 |
 | **Web 工作台与微信前端** | `frontend/junqin_web/`、`frontend/wechat_app/`（轻量适配与后端驱动权限隐藏） | **本阶段完成** (`3a5a3c7`) | 后期将统一重新设计一版全站风格一致的 UI |
 | **远程 Dify 5 应用集成** | `http://192.168.2.137` 导入 5 应用、8 标签归类、3 工具发布、主路由绑定与 `GATEWAY_HOST` 回调配置 | **已完成并全链路验收通过** | 4 大场景均命中 `source="dify"`（22 次真实回调全 200），Web/公众号/H5 浏览器实机走查 0 报错；`GATEWAY_HOST` 已同步至 `origin/dev`（`1af36d6`） |
-| **企微自建应用与 CVM 反代** | `app/adapters/wecom.py`、`app/api/v1/wecom.py`、`app/services/wecom.py`、`scripts/setup_cvm_wecom_proxy.sh`、`scripts/start_local_tunnel.ps1` | **已实机真手机打通** | AES 加解密/异步 Dify/演示切换/H5 卡片/业务推送与 92 项 `pytest` 全过；CVM Nginx 反代、SSH 隧道与真手机微信插件双向对话已实测通过 |
+| **企微自建应用与 Bot 2.0** | `wecom` 适配器/路由/门户/媒体、`config/wecom_portal.json`、`scripts/{setup_cvm_wecom_proxy.sh,start_local_tunnel.ps1,sync_wecom_menu.py}`、H5 免密票据与 `?view=upload` | **真手机基础链路已打通；Bot 2.0 本地闭环 125 项测试通过** | 中性 3×5 菜单、预设热更新 API、多流程路由、120s 免密 H5 与多格式文件上传已完成本地及 Playwright 验证；待在 CVM 同步线上菜单并真机复验新版菜单/文件链路 |
 | **团队 SQL 与使用说明交付** | `sql/junqin_ddl.sql`、`sql/junqin_seed.sql` 及 `docs/模块功能使用说明/` 下 5 份 `*_使用说明.md` | **已完成并实库/源码核验通过** | 严格遵守只增不改删（含两张集成表 `ON UPDATE` 时间戳自动刷新）与 0–9 章节规范；临时库 39 表及种子幂等验证通过 |
 
 ### 6.2 团队 6 人远端进度对齐（基于 `origin/*` 分支实况）

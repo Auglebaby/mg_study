@@ -29,6 +29,26 @@ def invoke(path, key, body):
         return {}
 
 
+def upload_file(key, uid, filename, content_bytes, content_type) -> str | None:
+    if not key:
+        return None
+    try:
+        response = httpx.post(
+            f"{settings.dify_base_url.rstrip('/')}/v1/files/upload",
+            headers={"Authorization": f"Bearer {key}"},
+            data={"user": f"uid_{uid}"},
+            files={"file": (filename, content_bytes, content_type)},
+            timeout=settings.dify_timeout,
+            trust_env=False,
+        )
+        response.raise_for_status()
+        data = response.json()
+        file_id = data.get("id") if isinstance(data, dict) else None
+        return file_id if isinstance(file_id, str) and file_id.strip() else None
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+        return None
+
+
 def workflow(key, uid, inputs):
     result = invoke("workflows/run", key, {"inputs": inputs, "user": f"uid_{uid}"}).get(
         "data"

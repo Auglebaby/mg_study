@@ -57,6 +57,7 @@ function identity({ user, compact }) {
 const demoButtons = role => tabs(demos, role, 'role')
 export function account(s) {
   return `<div class="account">${s.user ? identity(s) : ''}
+    ${s.compact && s.user ? action('upload',icon('file')+' 材料上传','soft') : ''}
     ${s.demoEnabled ? '<h3>切换演示身份</h3>' + demoButtons(s.role) : ''}
     ${action('login',icon('user')+' 登录账号','outline')}
     ${s.mode === 'WECHAT_SANDBOX' ? action('oauth','绑定微信账号','soft') : ''}
@@ -126,7 +127,8 @@ export function reserved(page) {
 export function mpLayout(s, html) {
   const owner = s.role === 'student'
   const home = s.page === 'inbox'
-  const head = home ? '留学服务智能助手' : s.page === 'chat' ? '智能助手' : titles[s.kind] || '留学服务'
+  const head = home ? '留学服务智能助手' : s.page === 'chat' ? '智能助手'
+    : s.page === 'upload' ? '材料上传' : titles[s.kind] || '留学服务'
   const now = new Date().toTimeString().slice(0,5)
   const items = Object.entries(s.views).map(([k,v]) => `<a href="#${k}">${v}</a>`).join('')
   const webLinks = s.modules.filter(k => k === 'integration' || Object.hasOwn(future,k))
@@ -146,10 +148,35 @@ export function mpLayout(s, html) {
             + action('customer','智能客服（吕庆）','','data-value="lvqing"') : ''}</div></div>
       ${s.modules.includes('chat') ? `<div><a href="#chat">${icon('chat',16)} 智能助手</a></div>` : ''}
       <div>${action('popup','通知与账号'+icon('down',13),'','data-value="personal"')}
-        <div hidden id="personal">${action('inbox','通知消息','')}
+        <div hidden id="personal">${action('inbox','通知消息','') + action('upload','材料上传','')}
           ${owner ? '' : action('mailbox','我的待办','','data-value="todos"')}
           ${action('account',s.demoEnabled ? '切换身份' : '账号','') + action('login','登录','')}</div></div>
     </nav>`
+}
+
+const formats = '.png,.jpg,.jpeg,.webp,.gif,.pdf,.doc,.docx,.xls,.xlsx,.txt,.amr,.mp3,.wav,.m4a'
+export function uploadPanel(s,files,maxMb) {
+  const can = permission => s.role === 'student' && s.user.capabilities.includes(permission)
+  const entries = files.map(file => {
+    const url = new URL(file.download_url,location.origin).href
+    const use = (view,label) => `<a class="text" href="?view=${view}&amp;attach=${encodeURIComponent(url)}">${label}</a>`
+    return `<li class="record"><div class="record-text">
+      <div class="subject"><strong>${esc(file.filename)}</strong></div>
+      <p class="hint">${date(file.created_at)} · ${Math.ceil(file.size / 1024)} KB</p>
+      <div class="tools">${action('copy-link','复制链接','soft',`data-value="${esc(url)}"`)}
+        ${s.views.leave && can('leave.create') ? use('leave','用于请假') : ''}
+        ${s.views.feedback && (can('feedback.supplement') || can('feedback.create')) ? use('feedback','用于投诉') : ''}
+      </div></div></li>`
+  }).join('')
+  return `<section class="panel">
+    <form data-form="upload" data-max-mb="${maxMb}">
+      ${field('选择材料',input('file',`type="file" required accept="${formats}"`))}
+      <p class="hint">单个文件不超过 ${maxMb} MB。支持 ${formats.replaceAll('.','').replaceAll(',','、').toUpperCase()}。</p>
+      <footer><button class="primary">${icon('file')}上传材料</button></footer>
+    </form>
+    <h2>最近上传</h2><p class="hint">持有链接的人可下载文件，请谨慎分享。</p>
+    ${entries ? `<ul>${entries}</ul>` : empty('暂无上传材料')}
+  </section>`
 }
 
 export function inbox(s) {

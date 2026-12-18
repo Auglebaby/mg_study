@@ -234,6 +234,8 @@ export function business(s) {
       <section class="panel list">
         <header><h2>${compact ? '' : icon('records',20)}${titles[kind]}<small id="total" aria-live="polite">${count}</small></h2>
           ${controls}</header>
+        ${s.attachment ? `<p id="pending-attachment" class="summary">已选择材料。${kind === 'leave'
+          ? '点击「申请请假」带入证明链接。' : '点击「补充材料」或「提交投诉」带入附件链接。'}</p>` : ''}
         ${tab}
         <div id="results">${body}</div>
       </section>
@@ -269,17 +271,21 @@ export function detail(kind, row, user) {
     ${detailHtml}<footer>${controls(kind,row,user)}</footer>`]
 }
 
-export function creation(kind, students) {
+const attachmentField = (value, label = '附件链接（选填）') => field(label,
+  input('attachment_url',`type="url" maxlength="512" placeholder="https://" value="${esc(value)}"`))
+
+export function creation(kind, students, attachment) {
   if (kind === 'leave') return ['申请请假', form('create',
     field('请假类型', `<select name="leave_type">${options(leaveTypes)}</select>`)
     + `<div class="pair">${field('开始时间',input('start_time','type="datetime-local" required'))}
       ${field('结束时间',input('end_time','type="datetime-local" required'))}</div>`
     + field('申请事由',area('reason','请说明请假事由','maxlength="1000" required'))
-    + field('证明链接（选填）',input('attachment_url','type="url" maxlength="512" placeholder="https://"')), '预览申请')]
+    + attachmentField(attachment,'证明链接（选填）'), '预览申请')]
   if (kind === 'feedback') return ['提交投诉', form('create',
     field('工单类型',`<select name="ticket_type">${options(ticketTypes)}</select>`)
     + field('标题（选填）',input('title','maxlength="120" placeholder="简述需要解决的问题"'))
     + field('问题描述',area('content','请描述发生时间、具体情况和希望得到的帮助','maxlength="3000" required'))
+    + (attachment ? attachmentField(attachment) : '')
     + action('summary',icon('chat',16)+' 预览摘要与分类','text') + '<div id="summary"></div>', '预览工单')]
   if (!students.length) return ['录入成绩',empty('没有可录入成绩的学生')]
   const choices = Object.fromEntries(students.map(s => [s.id, `${s.real_name} · ${s.student_no || s.id}`]))
@@ -300,20 +306,20 @@ const messages = {
   processing: ['确认接手这张工单？', '确认接单'],
   resolved: ['回填解决方案', '预览解决方案',field('解决方案',area('solution','请写明处理结果与后续安排','required maxlength="2000"'))],
   closed: ['确认结束这张工单？', '确认结案'],
-  supplement: ['补充材料','提交补充', field('补充说明',area('content','补充说明与附件至少填写一项','maxlength="1500"'))
-    + field('附件链接（选填）',input('url','type="url" placeholder="https://" maxlength="512"'))],
+  supplement: ['补充材料','提交补充', field('补充说明',area('content','补充说明与附件至少填写一项','maxlength="1500"'))],
   rate: ['满意度评价', '提交评价', `<fieldset><legend>对本次处理满意吗？</legend><div class="stars">
     ${[1,2,3,4,5].map(n=>`<label><input type="radio" name="satisfaction" value="${n}" required><span>★</span>${n} 星</label>`).join('')}
     </div></fieldset>`],
   edit: ['修改成绩', '预览修改',scoreInput + field('修改原因',input('remark','required maxlength="255"'))],
 }
 export const edits = Object.keys(messages)
-export function change(name, row, kind) {
+export function change(name, row, kind, attachment) {
   const [title, submit, inputs = ''] = messages[name]
   const brief = kind === 'leave' ? [['请假时间',range(row)],['申请事由',row.reason]]
     : kind === 'scores' ? [['课程',row.course_name],['原成绩',row.score]]
     : [['工单',row.title],['问题',row.detail || row.content],['解决方案',row.solution]]
-  return [title, form(name,info([['学生',row.student_name],...brief]) + inputs, submit,row.id)]
+  const extra = name === 'supplement' ? attachmentField(attachment) : ''
+  return [title, form(name,info([['学生',row.student_name],...brief]) + inputs + extra, submit,row.id)]
 }
 
 export function reviewConfirm(row, data, kind) {
@@ -328,6 +334,10 @@ export function reviewConfirm(row, data, kind) {
 
 export function mutation(name, body, row, kind) {
   const endpoint = endpoints[kind]
+  if (kind === 'feedback' && body.attachment_url) {
+    const { attachment_url, ...rest } = body
+    body = { ...rest, attachment_urls:[attachment_url] }
+  }
   if (name === 'create') {
     if (kind === 'leave' && body.start_time >= body.end_time) throw new Error('结束时间应晚于开始时间。')
     return [endpoint,body]
@@ -339,10 +349,6 @@ export function mutation(name, body, row, kind) {
   if (name === 'approve' && !body.approval_comment && body.status === 'rejected') throw new Error('驳回时请填写审批意见。')
   if (name === 'approve') return [path + '/preview',payload]
   if (name === 'confirm') return [path + '/approve',payload]
-  if (name === 'supplement') {
-    if (!body.content && !body.url) throw new Error('请补充说明或添加附件链接。')
-    if (body.url) payload.attachment_urls = [body.url]
-    delete payload.url
-  }
+  if (name === 'supplement' && !body.content && !body.attachment_urls) throw new Error('请补充说明或添加附件链接。')
   return [`${path}/${name}`,payload]
 }

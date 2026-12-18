@@ -29,7 +29,7 @@ H5 = "/wechat_app/h5/?view=leave&id=1"
 
 
 @pytest.fixture(autouse=True)
-def configured(monkeypatch):
+def configured(monkeypatch, tmp_path):
     aes_key = base64.b64encode(secrets.token_bytes(32)).decode().rstrip("=")
     for name, value in {
         "wecom_enabled": True,
@@ -41,6 +41,11 @@ def configured(monkeypatch):
         "wecom_api_base": "https://proxy.invalid/qyapi",
         "wecom_proxy_token": secrets.token_hex(),
         "wecom_public_url": "https://demo.invalid/",
+        "wecom_card_mode": "compatible",
+        "wecom_h5_bridge_enabled": True,
+        "wecom_flow_keys": {},
+        "wecom_portal_config": "",
+        "wecom_portal_overrides_path": str(tmp_path / "overrides.json"),
     }.items():
         monkeypatch.setattr(settings, name, value)
     monkeypatch.setattr(wecom, "_expiry", 0.0)

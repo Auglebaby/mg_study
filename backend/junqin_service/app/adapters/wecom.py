@@ -3,8 +3,10 @@
 import base64
 import hashlib
 import hmac
+import json
 import secrets
 import time
+from email.message import Message
 from threading import Lock
 
 import httpx
@@ -69,7 +71,7 @@ def decrypt(encrypted: str) -> str:
     return frame[20:end].decode()
 
 
-def _request(path, params, body=None):
+def _download(path, params, body=None, max_bytes=None):
     headers = {}
     if settings.wecom_proxy_token:
         headers["X-Proxy-Token"] = settings.wecom_proxy_token
@@ -84,10 +86,24 @@ def _request(path, params, body=None):
     # Client logs full query strings at INFO, including corpsecret/access_token.
     with httpx.HTTPTransport(trust_env=False) as transport:
         response = transport.handle_request(request)
-        if response.status_code != 200:
-            raise DeliveryFailure(f"企微服务返回 HTTP {response.status_code}")
-        response.read()
-        data = response.json()
+        try:
+            if response.status_code != 200:
+                raise DeliveryFailure(f"企微服务返回 HTTP {response.status_code}")
+            content = bytearray()
+            for chunk in response.iter_bytes():
+                if max_bytes is not None and len(content) + len(chunk) > max_bytes:
+                    raise DeliveryFailure("企微文件超过大小限制")
+                content.extend(chunk)
+            return response.headers, bytes(content)
+        finally:
+            response.close()
+
+
+def _parse_json(content):
+    try:
+        data = json.loads(content)
+    except ValueError:
+        raise DeliveryFailure("企微服务响应格式错误") from None
     if not isinstance(data, dict):
         raise DeliveryFailure("企微服务响应格式错误")
     if data.get("errcode"):
@@ -95,6 +111,11 @@ def _request(path, params, body=None):
     if data.get("invaliduser") or data.get("unlicenseduser"):
         raise DeliveryFailure("企微收件人不可用")
     return data
+
+
+def _request(path, params, body=None):
+    _, content = _download(path, params, body)
+    return _parse_json(content)
 
 
 _token_lock = Lock()
@@ -116,6 +137,32 @@ def access_token() -> str:
             _cached_token = data["access_token"]
             _expiry = now + max(0, int(data["expires_in"]) - 120)
         return _cached_token
+
+
+def download_media(media_id, max_bytes):
+    headers, content = _download(
+        "/cgi-bin/media/get",
+        {"access_token": access_token(), "media_id": media_id},
+        max_bytes=max_bytes,
+    )
+    content_type = headers.get("content-type", "application/octet-stream").split(";")[0]
+    if "json" in content_type.lower() or content.lstrip().startswith(b'{"errcode"'):
+        _parse_json(content)
+        raise DeliveryFailure("企微未返回有效文件")
+    message = Message()
+    message["Content-Disposition"] = headers.get("content-disposition", "")
+    return message.get_filename("") or "", content, content_type
+
+
+def sync_menu(menu_payload):
+    try:
+        return _request(
+            "/cgi-bin/menu/create",
+            {"access_token": access_token(), "agentid": settings.wecom_agent_id},
+            {"button": menu_payload["button"]},
+        )
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError):
+        raise DeliveryFailure("企微菜单同步失败，请检查连接配置") from None
 
 
 def _send(userid, kind, message):
@@ -148,6 +195,10 @@ def send_textcard(userid, title, description, url, btntxt="查看详情"):
         "textcard",
         {"title": title, "description": description, "url": url, "btntxt": btntxt},
     )
+
+
+def send_template_card(userid, card):
+    _send(userid, "template_card", card)
 
 
 def push(userid, title, content, target_url=None):

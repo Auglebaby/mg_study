@@ -240,9 +240,11 @@ def bind_wechat(db, user_id, open_id, union_id):
     return openid(db, user_id) == open_id
 
 
-def wecom_userid(db, user_id):
+def wecom_userid(db, user_id, *, lock=False):
     db.execute(
-        "SELECT wecom_userid FROM sys_user WHERE id=%s AND status='normal'", (user_id,)
+        "SELECT wecom_userid FROM sys_user WHERE id=%s AND status='normal'"
+        + (" FOR UPDATE" if lock else ""),
+        (user_id,),
     )
     return (db.fetchone() or {}).get("wecom_userid")
 
@@ -261,7 +263,8 @@ def bind_wecom(db, user_id, wecom_id):
     if not wecom_id or rows.get(user_id) != "normal":
         return False
     db.execute(
-        "UPDATE sys_auth_session SET revoked=1 WHERE user_id IN %s AND login_channel='wecom' AND revoked=0",
+        """UPDATE sys_auth_session SET revoked=1 WHERE user_id IN %s
+           AND login_channel IN ('wecom','wecom_h5') AND revoked=0""",
         (tuple(rows),),
     )
     db.execute(
