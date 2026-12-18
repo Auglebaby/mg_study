@@ -133,6 +133,23 @@ class AiAuditLog(Base):
     create_time = Column(DateTime, nullable=False, default=datetime.now, server_default=func.now())
 
 
+class ProfileRule(Base):
+    """客户画像判定规则表 profile_rule（Owner: zenan，完整 DDL 见 sql/base_sql）。"""
+
+    __tablename__ = "profile_rule"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id = Column(BigIntPK, primary_key=True, autoincrement=True)
+    product_line = Column(String(128), nullable=False)
+    rule_name = Column(String(128), nullable=False)
+    rule_content = Column(JSON, nullable=True)
+    match_prompt = Column(Text, nullable=True)
+    priority = Column(Integer, nullable=False, default=0)
+    status = Column(Integer, nullable=False, default=1)
+    create_time = Column(DateTime, nullable=False, default=datetime.now, server_default=func.now())
+    update_time = Column(DateTime, nullable=False, default=datetime.now, onupdate=datetime.now, server_default=func.now())
+
+
 class CustomerSource(Base):
     """客户信息来源表 customer_source（Owner: zenan，完整 DDL 见 docs/db_init.sql）。"""
 

@@ -20,11 +20,13 @@ from backend.zenan_service.db import Database  # noqa: E402
 from backend.zenan_service.errors import WriteOpsError  # noqa: E402
 from backend.zenan_service.routers.audit import router as audit_router  # noqa: E402
 from backend.zenan_service.routers.extraction import compat_router as extraction_compat_router, router as extraction_router  # noqa: E402
+from backend.zenan_service.routers.profile import router as profile_router  # noqa: E402
 from backend.zenan_service.routers.sources import router as sources_router  # noqa: E402
 from backend.zenan_service.routers.write_ops import router as write_ops_router  # noqa: E402
 from backend.zenan_service.services.audit_dify_client import DifyAuditClient, MockAuditClient  # noqa: E402
 from backend.zenan_service.services.audit_service import AuditService  # noqa: E402
 from backend.zenan_service.services.extraction_service import ExtractionService  # noqa: E402
+from backend.zenan_service.services.profile_rule_service import ProfileRuleService  # noqa: E402
 from backend.zenan_service.services.source_service import SourceService  # noqa: E402
 from backend.zenan_service.services.write_ops_service import WriteOpsService  # noqa: E402
 
@@ -43,6 +45,7 @@ def create_app(
     write_ops_service: Optional[WriteOpsService] = None,
     source_service: Optional[SourceService] = None,
     extraction_service: Optional[ExtractionService] = None,
+    profile_rule_service: Optional[ProfileRuleService] = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     app = FastAPI(title="zenan_service", version=settings.service_version)
@@ -70,17 +73,21 @@ def create_app(
         source_service = SourceService(settings, db)
     if extraction_service is None:
         extraction_service = ExtractionService(settings)
+    if profile_rule_service is None:
+        profile_rule_service = ProfileRuleService(db)
     app.state.settings = settings
     app.state.audit_service = audit_service
     app.state.db = db
     app.state.write_ops_service = write_ops_service
     app.state.source_service = source_service
     app.state.extraction_service = extraction_service
+    app.state.profile_rule_service = profile_rule_service
     app.include_router(audit_router)
     app.include_router(write_ops_router)
     app.include_router(sources_router)
     app.include_router(extraction_router)
     app.include_router(extraction_compat_router)
+    app.include_router(profile_router)
 
     @app.get("/health")
     def health():
@@ -96,6 +103,7 @@ def create_app(
                 "write_ops": "enabled",
                 "source_input": "enabled",
                 "extraction": "enabled",
+                "profile_rule_engine": "enabled",
                 "llm_extract_mode": "mock" if settings.mock_base_services else "dify",
             },
         }
