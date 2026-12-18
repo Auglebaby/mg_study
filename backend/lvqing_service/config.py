@@ -169,7 +169,12 @@ class Settings:
 
     @classmethod
     def from_env(cls, env_file: Optional[Path] = None) -> "Settings":
-        _load_env_file(env_file or (REPO_ROOT / ".env"))
+        if env_file is not None:
+            _load_env_file(env_file)
+        else:
+            # 先读服务私有配置，再读仓库公共配置；已存在的系统环境变量优先。
+            _load_env_file(SERVICE_DIR / ".env")
+            _load_env_file(REPO_ROOT / ".env")
         s = cls()
         s.mock_base_services = _env_bool("MOCK_BASE_SERVICES", True)
         s.db_fallback_to_sqlite = _env_bool("LVQING_DB_FALLBACK", True)
