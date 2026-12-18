@@ -1,6 +1,6 @@
-# zenan_service — 独立模型审计 + 写操作安全 + 信息抽取 + 画像规则引擎 + 产品推荐 + 人工复核 + 结果输出 + 查重归并 + 合规脱敏 + 效果统计服务
+# zenan_service — 独立模型审计 + 写操作安全 + 信息抽取 + 画像规则引擎 + 产品推荐 + 人工复核 + 结果输出 + 查重归并 + 合规脱敏 + 效果统计 + 批量任务服务
 
-智选留学平台的应用服务之一（紫南同学负责，端口 `8002`），包含十一个功能模块：
+智选留学平台的应用服务之一（紫南同学负责，端口 `8002`），包含十二个功能模块：
 
 1. **EX-01 独立模型审计**：在主模型（M1/M2/M3…）完成操作后，由**独立审计模型**只读复核，返回 `approved` / `rejected` / `pending`；只有 `approved` 才允许调用方继续写库。审计模型**不直连大模型**，走 Dify 共享实例里的 `EX-01_audit_review` 工作流（模型走 Dify 的模型配置）。Dify 侧文件见 `dify/zenan/EX-01_audit_review.yml`，使用说明见 `dify/zenan/README.md`。
 2. **M3-12 写操作安全机制**：所有改库操作走「预案 preview（只读）→ 用户确认 confirm（一次性令牌）→ 独立模型审计 → 事务写库 → 操作日志 → 可选补偿」。助手（LLM）只能生成预案，不能直接写库。
@@ -13,6 +13,7 @@
 9. **M1-07 客户查重与归并**：按「姓名 + 手机号双重认证」查重（只读工具，支持单查/对线索查/批量查），疑似重复由顾问确认后经 M3-12 网关把来源线索合并进目标线索并留痕（不删原记录、跟进记录迁移、来源保留）。
 10. **M1-08 数据脱敏与合规**：所有 JSON 列表/详情/日志响应与 Excel 导出统一脱敏（手机号/邮箱/证件号/微信等，兼容各服务字段名）；按角色控制查看权限，明文仅在 admin/manager + 处理目的 + 有效授权时经 reveal 接口返回并留痕；客户数据授权登记/撤销/有效期；研判原始文件与日志留存期配置与到期清理（dry_run/执行）。
 11. **M1-09 效果统计与规则迭代**：只读统计处理量、符合率、字段缺失率、人工改判率、各规则触发分布；按 ISO 周输出误判 badcase；把候选规则（`rule_content` 或规则库 `rule_id`）回放到历史快照做对比回测（不改库、不写审计）。
+12. **M1-10 批量任务与失败处理**：大批量 Excel/CSV（按行）与 PDF/文档（按文件）建异步批量任务并轮询进度；单条失败隔离（独立 try/except + 独立事务）；只重试失败条目（`attempts` 留痕）；失败清单导出 Excel（输入摘要脱敏）。
 
 > 面向使用者的操作说明：
 > - EX-01：[docs/模块功能使用说明/EX-01_独立模型审计_使用说明.md](../../docs/模块功能使用说明/EX-01_独立模型审计_使用说明.md)
@@ -26,6 +27,7 @@
 > - M1-07：[docs/模块功能使用说明/M1-07_客户查重与归并_使用说明.md](../../docs/模块功能使用说明/M1-07_客户查重与归并_使用说明.md)
 > - M1-08：[docs/模块功能使用说明/M1-08_数据脱敏与合规_使用说明.md](../../docs/模块功能使用说明/M1-08_数据脱敏与合规_使用说明.md)
 > - M1-09：[docs/模块功能使用说明/M1-09_效果统计与规则迭代_使用说明.md](../../docs/模块功能使用说明/M1-09_效果统计与规则迭代_使用说明.md)
+> - M1-10：[docs/模块功能使用说明/M1-10_批量任务与失败处理_使用说明.md](../../docs/模块功能使用说明/M1-10_批量任务与失败处理_使用说明.md)
 
 ## 调用链
 
@@ -297,7 +299,27 @@
 - 错误：日期非法/`start_date>end_date`/参数越界/规则校验失败 → 400/`4001`；`rule_id` 不存在 → 404/`4040`。
 - 回测只产出对比结论，不改规则库；改规则请走 M1-05 的 `profile.rule.update` 写操作网关。
 
-其他接口：`GET /health` 返回 `{"code":0,"message":"ok","data":{"status":"ok","service":"zenan_service","version":"0.1.0","audit_mode":"mock|dify","audit_app":"EX-01_audit_review","write_ops":"enabled","source_input":"enabled","extraction":"enabled","profile_rule_engine":"enabled","product_recommendation":"enabled","profile_review":"enabled","result_output":"enabled","compliance":"enabled","effect_stats":"enabled","llm_extract_mode":"mock|dify"}}`。
+## 接口：M1-10 批量任务与失败处理
+
+前缀 `/api/zenan/batch`：
+
+| 接口 | 方法 | 作用 |
+| --- | --- | --- |
+| `/jobs` | POST | 按条目 JSON 创建批量任务（`extract_source` / `evaluate_subject` / `generate_report`），`items` 1–1000 条，`run_async` 默认 true |
+| `/jobs/excel` | POST | 上传 Excel/CSV，每行一条 `extract_source` 任务（异步） |
+| `/jobs/files` | POST | 上传多个 pdf/docx/txt/md/xlsx/csv，每文件一条 `extract_source` 任务（异步） |
+| `/jobs` | GET | 任务列表（`status` / `job_type` / `limit`≤100 / `offset`） |
+| `/jobs/{job_id}` | GET | 轮询进度与条目状态（`include_items` 默认 true） |
+| `/jobs/{job_id}/retry` | POST | 只重跑失败条目（可指定 `item_ids`），`attempts` 递增 |
+| `/jobs/{job_id}/cancel` | POST | 取消未结束任务 |
+| `/jobs/{job_id}/failed-items` | GET | 失败条目查看（`input_summary` 已脱敏） |
+| `/jobs/{job_id}/failures/export` | GET | 失败清单 xlsx 下载（响应头 `X-Batch-Failed-Count`） |
+
+- 任务状态：`pending / running / completed / partial_success / failed / cancelled`；条目状态 `pending / success / failed`。
+- 每条独立异常隔离与独立事务，单条失败不拖垮整批；运行中重试 → 409/`4090`；已结束任务取消 → 400/`4001`。
+- 边界：后台线程在服务进程内，重启后未完成的 `running` 任务不会自动续跑；任务历史无自动清理；批量接口未接入登录态鉴权（沿用现有路由风格）。
+
+其他接口：`GET /health` 返回 `{"code":0,"message":"ok","data":{"status":"ok","service":"zenan_service","version":"0.1.0","audit_mode":"mock|dify","audit_app":"EX-01_audit_review","write_ops":"enabled","source_input":"enabled","extraction":"enabled","profile_rule_engine":"enabled","product_recommendation":"enabled","profile_review":"enabled","result_output":"enabled","compliance":"enabled","effect_stats":"enabled","batch_jobs":"enabled","llm_extract_mode":"mock|dify"}}`。
 
 ## 配置
 
@@ -351,7 +373,7 @@ cd backend\zenan_service; python main.py
 ## 验证
 
 ```powershell
-# 1. 单测（148 项：EX-01 审计 + M3-12 写操作安全 + M1-01/M1-02 输入抽取 + M1-03 画像规则引擎与证据账本 + M1-04 推荐 + M1-05 人工复核 + M1-06 报告导出与回写 + M1-07 查重归并 + M1-08 脱敏合规 + M1-09 效果统计与回测）
+# 1. 单测（156 项：EX-01 审计 + M3-12 写操作安全 + M1-01/M1-02 输入抽取 + M1-03 画像规则引擎与证据账本 + M1-04 推荐 + M1-05 人工复核 + M1-06 报告导出与回写 + M1-07 查重归并 + M1-08 脱敏合规 + M1-09 效果统计与回测 + M1-10 批量任务与失败处理）
 python -m pytest backend\zenan_service\tests -q
 
 # 2. 健康检查（Mock 模式下 audit_mode=mock）
@@ -392,6 +414,7 @@ Invoke-RestMethod "http://127.0.0.1:8002/api/zenan/profile/rules?status=1"
 - M1-03 二期已交付：证据账本 `profile_evidence`、评估快照 `profile_eval_snapshot`、M1-02 自动写证据与缓存回写、`profile.field.update` / `profile.merge` 两个写操作、只读查询接口；M1-04 推荐已交付；历史快照/证据自动清理未做。
 - M1-05 已交付：抽样复核、人工复核任务与结论、误判样本集、规则修改草案（EX-04）与 `profile.rule.update` 写操作；真实 Dify/MySQL 冒烟已通过（冒烟数据已清理，规则 v1.0.0 保持启用）。未做定时抽样、前端复核卡片、规则库回滚 UI。
 - M1-06 已交付：报告生成/落库、16 列 Excel 导出、EX-05 润色与模板回退、`crm.lead.upsert_from_report` 回写动作；真实 Dify 下 EX-05 部分请求偶发 `invalid_output`（自动回退模板，重试即可）；未做前端报告页/确认卡片、Word/PDF 模板、润色自动重试、报告定时生成。
+- M1-10 已交付：批量任务（`batch_job`/`batch_job_item`）、Excel/CSV 按行与文件按个的 `extract_source`、`evaluate_subject`、`generate_report`、后台线程执行、进度轮询、失败隔离、失败重试（`attempts` 留痕）、取消、失败清单 xlsx 导出；真实 MySQL + Dify 冒烟已通过（冒烟数据已清理）。未做前端进度/下载页、任务历史清理、跨进程调度与重启续跑、并发度配置。
 - M1-04 已交付：产品目录（代码静态）与动态推荐接口；未做 RAG 产品问答（产品目录体量小，先用代码保证确定性）；推荐接口当前未接入登录态鉴权，`external` 视角不返回内部维度权重/规则 id。
 - 单测在 SQLite 上验证；`sql/zenan_ddl.sql`、规则同步与写操作/审计冒烟已在本地真实 MySQL 8.0（`education_service_demo`）执行；多进程并发压测未做。
 - 聊天意图识别、确认回合处理器、前端确认卡片不在本服务；LLM 只能调 `preview`，`confirm`/`cancel`/`compensate` 由编排层或管理员调用。
