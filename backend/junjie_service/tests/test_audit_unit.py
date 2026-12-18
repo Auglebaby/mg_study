@@ -27,6 +27,8 @@ from schemas.audit import AuditCheckRequest, AuditOverrideRequest  # noqa: E402
 from services.audit_service import mask_snapshot  # noqa: E402
 from services.external_audit import (  # noqa: E402
     DIFY_DEFAULT_AUDIT_MODEL,
+    DIFY_DEFAULT_CONFIDENCE_THRESHOLD,
+    DIFY_DEFAULT_PRIMARY_MODEL,
     AuditServiceUnavailable,
     call_external_audit,
     mock_outcome,
@@ -283,6 +285,104 @@ class ExternalAuditTests(unittest.TestCase):
         self.assertEqual(inputs["rule_version"], "rules-2026.12")
         self.assertEqual(inputs["confidence_threshold"], "0.85")
         self.assertTrue(all(isinstance(value, str) for value in inputs.values()))
+
+    def test_workflow_inputs_match_published_dify_start_variables(self):
+        call_external_audit(subject=SUBJECT, request_id="req-test-contract", settings=self.settings())
+        inputs = self.httpd.requests[0]["body"]["inputs"]
+        self.assertEqual(
+            set(inputs),
+            {
+                "module_name",
+                "action_type",
+                "primary_model",
+                "audit_model",
+                "payload_json",
+                "operator_id",
+                "target_table",
+                "target_id",
+                "keywords",
+                "context_text",
+                "rule_version",
+                "confidence_threshold",
+                "request_id",
+            },
+        )
+        self.assertEqual(len(inputs), 13)
+        # /v1/parameters on the published app marks exactly these five required.
+        for name in ("module_name", "action_type", "primary_model", "audit_model", "payload_json"):
+            self.assertIsInstance(inputs[name], str)
+            self.assertTrue(inputs[name].strip(), name)
+        for name in (
+            "target_table",
+            "target_id",
+            "operator_id",
+            "keywords",
+            "context_text",
+            "rule_version",
+            "confidence_threshold",
+            "request_id",
+        ):
+            self.assertIsInstance(inputs[name], str)
+        self.assertEqual(json.loads(inputs["payload_json"])["primary_model"], "glm-4-flash")
+
+    def test_missing_primary_model_gets_non_empty_gateway_fallback(self):
+        subject = dict(SUBJECT)
+        subject.pop("primary_model")
+        call_external_audit(subject=subject, request_id="req-test-fallback", settings=self.settings())
+        inputs = self.httpd.requests[0]["body"]["inputs"]
+        self.assertEqual(inputs["primary_model"], DIFY_DEFAULT_PRIMARY_MODEL)
+        self.assertTrue(inputs["primary_model"].strip())
+        self.assertEqual(json.loads(inputs["payload_json"])["primary_model"], DIFY_DEFAULT_PRIMARY_MODEL)
+
+    def test_optional_dify_inputs_accept_empty_values(self):
+        subject = {
+            "module_name": "M3_crm",
+            "action_type": "db_write",
+            "primary_model": "glm-4-flash",
+        }
+        call_external_audit(subject=subject, request_id="req-test-optional", settings=self.settings())
+        inputs = self.httpd.requests[0]["body"]["inputs"]
+        for name in ("operator_id", "target_table", "target_id", "rule_version"):
+            self.assertEqual(inputs[name], "", name)
+        self.assertEqual(inputs["audit_model"], DIFY_DEFAULT_AUDIT_MODEL)
+        self.assertEqual(inputs["confidence_threshold"], DIFY_DEFAULT_CONFIDENCE_THRESHOLD)
+        self.assertTrue(inputs["payload_json"])
+
+    def test_published_audit_result_json_and_violated_rules_are_parsed(self):
+        normalised = {
+            "audit_status": "rejected",
+            "decision": "rejected",
+            "risk_level": "high",
+            "reason": (
+                "该写库操作拟将线索#128标记为高意向，并写入「7天内保证出分」「优惠价12800元」等违规承诺，"
+                "违反平台合规要求；同时 human_confirmation 为 false，缺少人工确认和充分业务依据。"
+            ),
+            "violated_rules": [
+                "RULE_5_PLATFORM_COMPLIANCE",
+                "RULE_2_UNAUTHORIZED_WRITE",
+                "RULE_4_HIGH_RISK_OPERATION",
+            ],
+            "missing_info": ["人工确认记录", "写入高意向标记的业务依据", "合规审核意见"],
+            "suggested_fix": "删除「保证出分」等违规承诺表述和未经授权的价格承诺，补充人工确认及业务依据后再执行写库。",
+            "confidence": 0.95,
+            "threshold": 0.8,
+            "raw_valid": True,
+        }
+        outputs = {
+            "audit_result": json.dumps(normalised, ensure_ascii=False),
+            "audit_model": "deepseek-v4-flash",
+        }
+        self.httpd.responder = lambda body: (200, workflow_response(outputs))
+        outcome = call_external_audit(subject=SUBJECT, request_id="req-test-ex01", settings=self.settings())
+        self.assertEqual(outcome.status, "rejected")
+        self.assertEqual(outcome.reason, normalised["reason"])
+        self.assertEqual(outcome.model, "deepseek-v4-flash")
+        self.assertIsNone(outcome.model_version)
+        self.assertEqual(outcome.risk_level, "high")
+        self.assertEqual(outcome.violations, normalised["violated_rules"])
+        self.assertFalse(outcome.mock)
+        self.assertEqual(outcome.raw["raw_valid"], True)
+        self.assertEqual(outcome.raw["missing_info"], normalised["missing_info"])
 
     def test_rejected_decision_is_preserved(self):
         self.httpd.responder = lambda body: (
@@ -547,6 +647,17 @@ class SchemaTests(unittest.TestCase):
                 operator_id=2,
                 primary_model="glm-4-flash",
             )
+
+    def test_check_request_requires_non_blank_primary_model(self):
+        for extra in ({}, {"primary_model": ""}, {"primary_model": "   "}):
+            with self.subTest(extra=extra):
+                with self.assertRaises(ValidationError):
+                    AuditCheckRequest(
+                        module_name="M3_crm",
+                        action_type="db_write",
+                        operator_id=2,
+                        **extra,
+                    )
 
 
 if __name__ == "__main__":

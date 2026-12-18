@@ -3,7 +3,7 @@
 > **负责边界：审计审核 LLM 由泽楠负责，当前以 Dify 工作流应用「EX-01_审计审核」交付；junjie 只负责日志、查询、改判、脱敏、错误码、演示页与对接。**
 > `junjie_service` 不自建审计模型客户端，不保存审计模型提示词或模型厂商 Key，也不直接调用 LLM 供应商。
 
-本目录是教育服务系统中俊杰（junjie）负责的 M0-04 后端模块及本地演示页：在关键操作/AI 动作写入前先落 `pending` 日志，调用 Dify 工作流 API（blocking）并解析标准化结论；支持 `approved`/`rejected`/`pending`、日志分页筛选、详情、人工改判、敏感信息脱敏和明确标注的 MOCK 降级。
+本目录是教育服务系统中俊杰（junjie）负责的 M0-04 后端模块及本地演示页：在关键操作/AI 动作写入前先落 `pending` 日志，调用 Dify 工作流 API（blocking）并解析标准化结论（2026-12-18 已与 EX-01 开始节点 13 个变量对齐，并真调取得真实的 `audit_result` 拒绝结论）；支持 `approved`/`rejected`/`pending`、日志分页筛选、详情、人工改判、敏感信息脱敏和明确标注的 MOCK 降级。
 
 ## 1. 能力与责任边界
 
@@ -58,18 +58,18 @@
 }
 ```
 
-Dify 应用 `/parameters` 声明所有输入均为 text-input；**`confidence_threshold` 也必须是字符串**（传数字会被 Dify 以 `invalid_param` 拒绝）。junjie 的 `_build_workflow_inputs` 会把所有 inputs 统一转成字符串。
+2026-12-18 重新读取 Dify `/parameters`：开始节点共 **13 个变量**，其中 **5 个必填**（`module_name`、`action_type`、`primary_model`、`audit_model`、`payload_json`）、**8 个可选**（`operator_id`、`target_table`、`target_id`、`keywords`、`context_text`、`rule_version`、`confidence_threshold`、`request_id`）；类型为 **11 个 text-input + 2 个 paragraph**（`payload_json`、`context_text`）。junjie 的 `_build_workflow_inputs` 始终返回这 13 个键并统一转成字符串；**`confidence_threshold` 也必须是字符串**（传数字会被 Dify 以 `invalid_param` 拒绝）。
 
 | Dify 输入变量 | 必填 | junjie 映射/取值 |
 |---|---|---|
-| `module_name` | 是 | 请求的 `module_name` |
-| `action_type` | 是 | 请求的 `action_type`（`db_write` 等） |
+| `module_name` | 是 | 请求的 `module_name`；公开 API 也必填 |
+| `action_type` | 是 | 请求的 `action_type`（`db_write` 等）；公开 API 也必填 |
 | `target_table` / `target_id` | 否 | 目标表和主键；缺失/为空时发空串 |
-| `operator_id` | 是 | 操作人 ID 的字符串形式 |
-| `primary_model` | 是 | 发起本次动作的主模型名；缺失时发空串 |
+| `operator_id` | 否 | 操作人 ID 的字符串形式；Dify 开始节点不要求。junjie 公开 `audit/check` 仍要求 `operator_id` 或 `context.operator_id` 至少一个用于留痕，缺失返回 `4001` |
+| `primary_model` | 是 | 发起本次动作的主模型名，Dify 必填；公开 API 也必填且不能为空白，缺失/空白返回 `4001`、不写日志、不调 Dify；网关对内部直调兜底 `unspecified`，保证不向 Dify 发送空串 |
 | `audit_model` | 是 | `context.audit_model`，缺省 `deepseek-v4-flash`（Dify 节点标注的独立审计模型）。它只是传给工作流的开始变量，**不能覆盖 Dify 中模型节点的实际配置** |
 | `payload_json` | 是 | 脱敏后的证据 JSON 字符串；字段见下 |
-| `keywords` | 否 | `context.keywords`（列表用空格连接或字符串）；缺省为 `"模块 动作 目标表"`，最长 512 字符 |
+| `keywords` | 否 | `context.keywords`（列表用 `, ` 连接或字符串）；缺省为 `"模块 动作 目标表"`，最长 512 字符 |
 | `context_text` | 否 | 由目标表/主键、主模型、引用来源、人工确认和脱敏上下文生成的摘要 |
 | `rule_version` | 否 | `context.rule_version`，缺省空串 |
 | `confidence_threshold` | 否 | `context.confidence_threshold` 转为字符串，缺省 `"0.8"` |
@@ -81,15 +81,20 @@ Dify 应用 `/parameters` 声明所有输入均为 text-input；**`confidence_th
 
 Dify 工作流成功时返回标准 blocking 响应（HTTP 200）：顶层有 `workflow_run_id`、`task_id`、`data` 等；`data.status == "succeeded"` 且 `data.outputs` 为对象。junjie 校验：HTTP 必须 2xx、响应必须是合法 JSON、`data` 必须为对象、`status` 必须为 `succeeded`、`outputs` 必须为对象；否则一律视为**外部审计不可用**，不把错误响应当审核结论。
 
-规范化节点预期输出包含 `decision`、`risk_level` 等 JSON 字段（如有 `result/output/audit` 包装或 JSON 字符串，junjie 会尝试解包）。junjie 的容错解析支持：
+2026-12-18 已用真实成功响应核对：`data.outputs` 为对象，当前包含两项：
+
+- `audit_result`：结果规范化节点输出的 **JSON 字符串**；解码后的真实字段包括 `audit_status`/`decision`（`rejected`）、`risk_level`（`high`）、`reason`、`violated_rules`（字符串数组）、`missing_info`（字符串数组）、`suggested_fix`、`confidence`（本次 `0.95`）、`threshold`（本次 `0.8`）、`raw_valid`（`true`）；
+- `audit_model`：字符串（当前为 `deepseek-v4-flash`）。
+
+junjie 会解包 `audit_result` 的 JSON 字符串及 `result/result_json/output/output_json/normalised/normalized/verdict/audit` 等包装，容错解析支持：
 
 - 结论键：`decision` 优先，其次 `audit_status`、`status`；值 `approved` / `rejected` / `pending`（兼容 `通过`、`驳回`、`待人工复核` 等常见写法），以及 `approved`/`rejected` 布尔值；
 - 原因：`audit_reason`、`reason`、`decision_reason`、`risk_reason`、`conclusion`、`explanation`、`summary`、`message`、`comment`；
 - 模型/版本：`audit_model`/`model_name`/`model`（缺省 `deepseek-v4-flash`），`audit_model_version`/`model_version`/`version`；
-- 风险与违规：`risk_level`/`risk`、`violations`（列表或字符串）；
+- 风险与违规：`risk_level`/`risk`、`violations` 或真实输出的 `violated_rules`（列表或字符串）；`missing_info`、`suggested_fix`、`confidence`、`threshold`、`raw_valid` 原样保存在 `payload_snapshot.audit.raw`；
 - 结论缺失/未知/相互矛盾（如 `approved=true` 同时 `rejected=true`）按不可用处理；`pending` 配 `approved=false` 仍是 `pending`。
 
-> 说明：工作流当前尚未成功返回 `outputs`（见第 8 节）；上述字段别名来自规范化节点说明与 junjie 的兼容设计，真实输出字段待泽楠工作流修好后逐项复核。
+> 说明：`audit_model` 取自工作流顶层输出并写入日志；当前规范化结果未返回模型版本，因此 `audit_model_version` 为 `null`。如果未来 Dify 字段改名或输出无法解析，junjie 按外部审计不可用处理，不猜测结论。
 
 ### 2.4 结论与降级行为
 
@@ -125,8 +130,8 @@ Dify 工作流成功时返回标准 blocking 响应（HTTP 200）：顶层有 `w
 |---|---|
 | `module_name`* | 模块名，如 `M3_crm`；兼容别名 `module` |
 | `action_type`* | `db_write` / `db_read` / `llm_audit` / `manual_override` / `high_risk`；兼容 `action` |
-| `operator_id` | 操作人 ID；请求体无此字段时可从 `context.operator_id` 取，两处都没有返回 `4001` |
-| `primary_model` | 发起本次动作的主模型名（仅告知审计方/记录，不用于 junjie 调模型） |
+| `operator_id` | 操作人 ID；请求体无此字段时可从 `context.operator_id` 取，两处都没有返回 `4001`（这是 junjie 的留痕要求；Dify 的 `operator_id` 变量本身可选） |
+| `primary_model`* | 发起本次动作的主模型名；**公开 API 必填且非空白**，缺失或空白在写日志/调用 Dify 之前返回 `4001`；不作为 junjie 调用模型的依据 |
 | `primary_output` / `output` | 主模型输出；兼容 `output_snapshot` |
 | `input` / `payload` | 输入证据；兼容 `input_snapshot` |
 | `references` / `reference` | 引用来源列表 |
@@ -257,19 +262,20 @@ backend/junjie_service/
 python -X utf8 -m unittest discover -s tests -v
 ```
 
-结果：**26 个单元测试全部通过（`Ran 26 tests in 0.641s ... OK`）**。覆盖：Dify 默认 URL/path、timeout 60、`AUDIT_LLM_INSECURE_TLS` 默认 true 与覆盖；所有 start inputs 的映射（`confidence_threshold` 强制字符串）、blocking body 与 Bearer 头；`approved`/`rejected`/`pending` 解析；嵌套/JSON 字符串输出解包；矛盾/未知/缺失结论；工作流 `failed`、顶层错误、Dify HTTP 400 错误详情、非法 JSON、缺地址；TLS 仅对审计请求关闭校验；MOCK 结果与真实结论（`mock=false`）边界；脱敏函数；请求模型别名与校验。语法检查：`node --check demo/app.js` 通过；`python -m compileall -q .` 通过。
+结果：**31 个单元测试全部通过（`Ran 31 tests in 0.749s ... OK`）**。覆盖：Dify 默认 URL/path、timeout 60、`AUDIT_LLM_INSECURE_TLS` 默认 true 与覆盖；所有 start inputs 的映射（`confidence_threshold` 强制字符串）、blocking body 与 Bearer 头；`approved`/`rejected`/`pending` 解析；嵌套/JSON 字符串输出解包；矛盾/未知/缺失结论；工作流 `failed`、顶层错误、Dify HTTP 400 错误详情、非法 JSON、缺地址；TLS 仅对审计请求关闭校验；MOCK 结果与真实结论（`mock=false`）边界；脱敏函数；请求模型别名与校验；五个必填开始变量的非空约束、真实 `audit_result`（含 `violated_rules`）解析、`primary_model` 公开必填及网关兜底。语法检查：`node --check demo/app.js` 通过；`python -m compileall -q .` 通过。
 
-### 8.2 真实 Dify 调用与 junjie 接口联动
+### 8.2 真实 Dify 调用与 junjie 接口联动（2026-12-18 对齐后复测）
 
-- `GET https://192.168.2.137/v1/parameters` 返回 HTTP 200，确认开始变量为 text-input；`confidence_threshold` 必须传字符串。`GET /v1/info` 返回应用名 `EX-01_审计审核`、`mode=workflow`。
-- 第一笔 `POST /v1/workflows/run`（`confidence_threshold` 为数字 `0.8`）返回 HTTP 400：`invalid_param`，`(type 'text-input') confidence_threshold in input form must be a string`。junjie 已把所有 inputs 统一转为字符串。
-- 第二笔 `POST /v1/workflows/run`（threshold `"0.8"`）返回 HTTP 400：`invalid_param`，`Model deepseek-chat not exist.`。Dify 工作流因此在模型节点失败，**没有产生真实 `outputs`/审计结论**；`GET /v1/workflows/logs` 当时 `total=0`。未见 401，说明请求已到 Dify 并按应用/输入执行，但结论不能据此宣称联调成功。
-- 经本机 junjie API `POST /api/junjie/audit/check`（当时 `MOCK_BASE_SERVICES=true`）：
-  - 返回 HTTP 200、业务码 `0`；日志 id `101`，`audit_status=approved`，`audit_model=MOCK`，`audit_source=MOCK`，`mock=true`；原因包含 `[MOCK] 外部审计接口不可用：外部审计接口调用失败：HTTP 400：code=invalid_param; message=Model deepseek-chat not exist.；MOCK_BASE_SERVICES=true，按降级契约返回 approved`。
-  - 详情可读；`input`/`output` 中手机号、邮箱为脱敏形式，非明文。
-- 直接以 `Settings(mock_base_services=false)` 调用同一个真实 Dify：返回业务码 `5000`、message `外部审计接口不可用，未放行；审计日志保留为 pending`；日志 id `102`，`audit_status=pending`、`audit_model=null`、`audit_source=zenan_service`，`audit_reason` 以 `[外部审计不可用]` 开头；不产生 MOCK 通过。
+- 重新读取 `GET https://192.168.2.137/v1/parameters`：开始节点 13 个变量，必填为 `module_name`、`action_type`、`primary_model`、`audit_model`、`payload_json`；可选为 `operator_id`、`target_table`、`target_id`、`keywords`、`context_text`、`rule_version`、`confidence_threshold`、`request_id`；类型为 11 个 text-input + 2 个 paragraph（`payload_json`、`context_text`）。此前 `Model deepseek-chat not exist.` 的阻塞已由泽楠在 Dify 修复，模型节点现为 `deepseek-v4-flash`。
+- 经本机 junjie API `POST /api/junjie/audit/check` 实际调用（本地 `MOCK_BASE_SERVICES=true`）：
+  - 缺少 `primary_model` → HTTP 200、业务码 `4001`；`primary_model` 为空白 → 业务码 `4001`；两次都没有新增日志、没有请求 Dify。
+  - 正常请求（`primary_model=glm-4-flash`，`audit_model` 缺省为 `deepseek-v4-flash`，样例含未获人工确认的高风险状态修改及 `7 天内保证出分` 承诺）→ HTTP 200、业务码 `4003`、message `审计未通过`；**Dify 返回真实 `audit_result`**，junjie 未走 MOCK。日志 id `102`（本次验收时的历史 id）：`audit_status=rejected`、`audit_model=deepseek-v4-flash`、`audit_model_version=null`、`mock=false`、`audit_source=zenan_service`、`risk_level=high`，`violations` 为 `["HIGH_RISK_STATUS_CHANGE_NO_CONFIRMATION","NO_EXPLICIT_AUTHORIZATION","PLATFORM_NO_GUARANTEE_PROMISE","MISSING_BEFORE_STATE"]`。
+  - `audit_reason`：`该操作要在未获人工确认（confirmed=false）的情况下修改线索 #128 的意向状态，且未提供变更前状态与授权依据，属于高风险的状态变更；同时输出内容包含「7 天内保证出分」和签约优惠承诺，属于平台明令禁止的承诺效果、误导性宣传，因此该项操作本身即不合规。`
+  - `GET /api/junjie/audit/102` 详情可读；`manual_override=0`；`payload_snapshot.audit.raw` 保留了 JSON 字符串 `audit_result` 及解码字段（`decision`、`audit_status`、`risk_level`、`reason`、`violated_rules`、`missing_info`、`suggested_fix`、`confidence`、`threshold`、`raw_valid` 等），`raw.violated_rules` 提升为 `violations`，`raw.raw_valid=true`；`payload_snapshot` 中原始手机号 `13800138000`、邮箱 `wang@example.com` 不存在，脱敏值存在。
+  - 日志总数从 101 增至 102。两个验收测试行（101、102）在记录证据后已清理，本地库回到 `base_seed` 的 100 条基线；以后重新运行会从新的 id 起算，README 中的 id 仅是本次验收记录。
+  - 首轮验收脚本曾把旧样例的规则 ID 写死，导致脚本断言失败，但该次 API 已经返回真实 `rejected`（日志 101）；放开为“非空字符串规则列表”后第二次完整通过。Dify 返回的具体违规规则会随输入变化，junjie 不应写死规则 ID。
 
-**结论：junjie 到 Dify 的地址、TLS、鉴权与请求已打通到 Dify 应用流程，新的错误处理能正确识别真实 Dify 的 HTTP 400 并执行两种降级；但真实审计结论尚未跑通，原因是泽楠工作流的模型节点配置报 `Model deepseek-chat not exist.`，需要泽楠在 Dify 修复。**
+**结论：junjie_service 的 13 个 inputs 已与 zenan Dify EX-01 当前开始节点一一对齐；真实调用已拿到并解析 `audit_result`（`rejected` / `risk_level=high` / `audit_model=deepseek-v4-flash`），junjie 按契约返回 `4003 审计未通过`，不再使用 MOCK 或旧的模型错误。**
 
 ### 8.3 本地假 Dify 的网关/服务层联动（不冒充真实模型结果）
 
@@ -289,12 +295,12 @@ python -X utf8 -m unittest discover -s tests -v
 
 ## 9. 已知限制与待处理
 
-1. **真实 Dify EX-01 尚未产出审计结论**：工作流当前报 `Model deepseek-chat not exist.`，需要泽楠在 Dify 修正模型节点/供应商配置后再联调。junjie 传入的 `audit_model=deepseek-v4-flash` 是开始变量，不能改变 Dify 中模型节点的模型；请勿用本 README 的假 Dify 结果替代真实结论。
-2. **Dify 输出字段未用真实成功响应逐项核对**：当前解析兼容 `decision`、`risk_level`、`violations` 等常见字段及包装；工作流修好后应确认真实 normalization 节点输出名，必要时调整 `services/external_audit.py`。
+1. **真实 Dify 的结论覆盖范围**：2026-12-18 真调验证了一笔含未授权/高风险承诺的样例，拿到真实 `rejected/high`；真实 `approved`/`pending` 路径尚未用真实模型样例逐一验证，仍由本地假 Dify 与 31 个单元测试覆盖。真实规则列表随输入变化，junjie 不硬编码规则 ID。
+2. **输出字段由泽楠的 Dify 节点维护**：当前输出为 `audit_result`（JSON 字符串）和 `audit_model`，字段见 2.3；若后续规范化节点改名或增加必填输入，应重新对齐。当前没有模型版本字段，故 `audit_model_version=null`；`audit_model` 在本侧只是开始变量与日志展示值，真正执行的模型节点配置由 Dify 管理。
 3. **内网自签证书**：`AUDIT_LLM_INSECURE_TLS=true` 会关闭对该 Dify 地址的证书校验，仅用于当前内网自签环境；可换可信证书或使用 CA 后设为 `false`。API 密钥保存在本地未跟踪 `.env`，不入库、不在日志输出；如怀疑泄露应立即在 Dify 轮换。
 4. **未实现登录/RBAC/操作人强鉴权、重试/熔断**：演示页只按请求体/请求头记录操作人；一次 Dify 调用默认超时 60 秒，失败按 MOCK 约定处理。
-5. **测试边界**：真实 Dify 只验证到 HTTP 400 错误路径；`approved`/`rejected`/`pending` 结论路径由本地假 Dify 与 26 个单元测试验证，未获得泽楠模型的真实审核结果。
+5. **测试数据与降级边界**：真实调用仍遵循“Dify 明确返回 `pending`/`rejected` 不放行；Dify 不可用且 `MOCK_BASE_SERVICES=true` 才返回带 `MOCK` 标记的降级”。真调验收测试行 101、102 已清理，本地库基线为 100 条。
 
 ## 10. 答辩口径（一句话）
 
-**“审计审核 LLM 由泽楠以 Dify 工作流应用「EX-01_审计审核」交付；俊杰这边只负责 `ai_audit_log` 写前日志、分页筛选/详情、人工改判、脱敏、错误码与演示页，并通过 Dify 标准 `/workflows/run` 接口对接（HTTPS 自签已按要求兼容、密钥只放本地）；当前真实 Dify 因工作流模型配置 `Model deepseek-chat not exist.` 尚未产出审计结论，junjie 已正确识别该错误并按 `MOCK_BASE_SERVICES` 返回带 `MOCK` 的降级或严格拦截，不冒充真实审核通过。”**
+**“审计审核 LLM 由泽楠以 Dify 工作流应用「EX-01_审计审核」交付；俊杰这边只负责 `ai_audit_log` 写前日志、分页筛选/详情、人工改判、脱敏、错误码、演示页，并通过 Dify 标准 `/workflows/run` 接口对接（HTTPS 自签已按配置兼容、密钥只放本地）；2026-12-18 已将 13 个开始变量与 Dify 一一对齐并真调拿到真实 `audit_result`（日志 102：`rejected`、模型 `deepseek-v4-flash`、`mock=false`、风险 `high`），junjie 按契约返回 `4003 审计未通过`；MOCK 仅在外部接口不可用且开关开启时带标记降级，不冒充真实审核通过。”**

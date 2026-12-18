@@ -30,6 +30,7 @@ from config import Settings
 logger = logging.getLogger("junjie.audit.external")
 
 DIFY_DEFAULT_AUDIT_MODEL = "deepseek-v4-flash"
+DIFY_DEFAULT_PRIMARY_MODEL = "unspecified"
 DIFY_DEFAULT_CONFIDENCE_THRESHOLD = "0.8"
 DIFY_WORKFLOW_USER = "junjie"
 
@@ -292,7 +293,11 @@ def _coerce_verdict(payload: dict[str, Any]) -> tuple[str, str, str, str | None,
     if risk_level is not None and not isinstance(risk_level, bool):
         risk_text = _as_text(risk_level) or None
 
+    # Dify's current EX-01 normaliser emits `violated_rules`; keep the older
+    # `violations` spelling first for compatibility with earlier integrations.
     raw_violations = payload.get("violations")
+    if raw_violations is None:
+        raw_violations = payload.get("violated_rules")
     violations: list[str] = []
     if isinstance(raw_violations, list):
         violations = [_as_text(item) for item in raw_violations if _as_text(item)]
@@ -351,7 +356,10 @@ def _build_workflow_inputs(subject: dict[str, Any], request_id: str) -> dict[str
     target_table = _as_text(subject.get("target_table"))
     target_id = _as_text(subject.get("target_id"))
     operator_id = _as_text(subject.get("operator_id"))
-    primary_model = _as_text(subject.get("primary_model"))
+    # `/api/junjie/audit/check` already rejects a missing/blank primary_model
+    # with 4001. Keep this non-empty fallback at the gateway boundary too so a
+    # direct internal caller can never send an empty Dify-required input.
+    primary_model = _as_text(subject.get("primary_model")) or DIFY_DEFAULT_PRIMARY_MODEL
     request_id_value = _first_text(request_id, context.get("request_id"))
 
     audit_model = _first_text(context.get("audit_model")) or DIFY_DEFAULT_AUDIT_MODEL
@@ -365,7 +373,7 @@ def _build_workflow_inputs(subject: dict[str, Any], request_id: str) -> dict[str
         "operator_id": subject.get("operator_id"),
         "target_table": subject.get("target_table"),
         "target_id": subject.get("target_id"),
-        "primary_model": subject.get("primary_model"),
+        "primary_model": primary_model,
         "audit_model": audit_model,
         "input": subject.get("input"),
         "output": subject.get("output"),
@@ -404,8 +412,9 @@ def _build_workflow_inputs(subject: dict[str, Any], request_id: str) -> dict[str
     confidence_threshold = _as_text(context.get("confidence_threshold")) or DIFY_DEFAULT_CONFIDENCE_THRESHOLD
     rule_version = _as_text(context.get("rule_version"))
 
-    # Dify declares every start input as text-input (including numeric-looking
-    # values); sending all values as strings avoids invalid_param rejections.
+    # Dify declares the start inputs as text-input/paragraph (11 text-input and
+    # 2 paragraph: payload_json, context_text); every value is sent as a string,
+    # including numeric-looking values, to avoid invalid_param rejections.
     return {
         "module_name": module_name,
         "action_type": action_type,
