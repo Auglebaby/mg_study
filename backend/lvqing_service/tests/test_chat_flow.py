@@ -51,6 +51,24 @@ def test_chat_multi_turn_recommend(client, app):
     )
 
 
+def test_chat_multi_intent_runs_primary_and_queues_secondary(client, app):
+    seed_business_data(app)
+    response = client.post(
+        "/api/lvqing/chat/message",
+        json={
+            "session_id": "s-multi-intent",
+            "message": "介绍一下你们公司地址，另外新加坡签证政策是什么",
+        },
+    )
+    data = response.json()["data"]
+    assert response.status_code == 200
+    assert data["is_multi"] is True
+    assert data["clarify"] is True
+    assert len(data["pending_intents"]) == 1
+    assert data["pending_intents"][0]["status"] == "awaiting_confirmation"
+    assert "具体问题" in data["reply"]
+
+
 def test_chat_event_clarify_and_register(client, app):
     seed_business_data(app)
     sid = "s-event"

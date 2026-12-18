@@ -23,6 +23,26 @@ from .recommend_service import recommend
 from .slot_service import clarify_question, extract_slots, missing_for_event
 
 logger = logging.getLogger("lvqing.chat")
+FOLLOW_UP_INTENTS = {
+    "company_inquiry",
+    "business_query",
+    "policy_query",
+    "course_recommend",
+    "event_register",
+    "faq",
+    "casual_chat",
+}
+
+
+def _pending_secondary_intents(classification: Dict[str, Any], primary: str) -> List[Dict[str, str]]:
+    labels = {
+        item["intent"]: item["label"] for item in classification.get("intents", [])
+    }
+    return [
+        {"intent": code, "label": labels.get(code, code), "status": "awaiting_confirmation"}
+        for code in classification.get("intent_codes", [])
+        if code in FOLLOW_UP_INTENTS and code != primary
+    ]
 
 CRISIS_REPLY = (
     "很抱歉听到您现在这么难受。您并不孤单，有人愿意听您说。\n"
@@ -539,6 +559,7 @@ class ChatService:
                 "citations": [],
                 "recommendations": [],
                 "clarify": False,
+                "pending_intents": [],
                 "tokens": 0,
             }
             llm_available = self.llm.is_available(db)
@@ -633,6 +654,17 @@ class ChatService:
                 ev_res = self._handle_event(db, state, resolved, primary)
                 result["reply"] = ev_res.get("reply", "")
                 result["handoff"] = ev_res.get("handoff")
+                result["pending_intents"] = _pending_secondary_intents(
+                    classification, primary
+                )
+                if result["pending_intents"]:
+                    labels = [item["label"] for item in result["pending_intents"]]
+                    result["reply"] += (
+                        "\n\n我先处理了活动问题。您还想继续了解“"
+                        + "、".join(labels)
+                        + "”吗？请回复具体问题，我会接着处理。"
+                    )
+                    result["clarify"] = True
                 state["clarify_count"] = 0
                 return self._finish(db, state, message, result, primary, classification, started)
 
@@ -673,10 +705,17 @@ class ChatService:
                     state["context"]["last_intent"] = classification["primary"]
                     return self._finish(db, state, message, result, classification["primary"], classification, started)
 
+            primary_normal = primary if primary in normal_codes else normal_codes[0]
+            result["pending_intents"] = _pending_secondary_intents(
+                classification, primary_normal
+            )
+            secondary_codes = [item["intent"] for item in result["pending_intents"]]
+            normal_codes = [primary_normal]
+
             segments: List[str] = []
             all_citations: List[Dict[str, Any]] = []
             all_recs: List[Dict[str, Any]] = []
-            for code in normal_codes[:3]:
+            for code in normal_codes:
                 if code == "course_recommend":
                     r = self._handle_recommend(db, state, resolved)
                     segments.append(r["reply"])
@@ -698,6 +737,14 @@ class ChatService:
                         result["handoff"] = r["handoff"]
 
             result["reply"] = "\n\n".join([s for s in segments if s])
+            if secondary_codes:
+                labels = [item["label"] for item in result["pending_intents"]]
+                result["reply"] += (
+                    "\n\n我先处理了主要问题。您还想继续了解“"
+                    + "、".join(labels)
+                    + "”吗？请回复具体问题，我会接着处理。"
+                )
+                result["clarify"] = True
             result["citations"] = all_citations
             result["recommendations"] = all_recs
             state["context"]["last_intent"] = primary
@@ -760,6 +807,7 @@ class ChatService:
             "handoff": result.get("handoff"),
             "lead_id": state.get("lead_id"),
             "clarify": bool(result.get("clarify")),
+            "pending_intents": result.get("pending_intents") or [],
             "mode": mode,
             "service_status": {
                 "llm_available": llm_available,
