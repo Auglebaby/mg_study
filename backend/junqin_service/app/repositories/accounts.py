@@ -32,11 +32,13 @@ def _account(row):
     return row
 
 
-def find_account(db, *, phone=None, username=None):
-    key, value = ("phone", phone) if phone else ("username", username)
+def find_account(db, *, phone=None, username=None, wecom_id=None):
+    condition, value = ("u.phone=%s", phone) if phone else ("u.username=%s", username)
+    if wecom_id is not None:
+        condition, value = "BINARY u.wecom_userid=%s", wecom_id
     db.execute(
-        IDENTITY.format(extra=",u.password_hash")
-        + f"WHERE {ACTIVE} AND u.{key}=%s LIMIT 2",
+        IDENTITY.format(extra="" if wecom_id is not None else ",u.password_hash")
+        + f"WHERE {ACTIVE} AND {condition} LIMIT 2",
         (value,),
     )
     rows = db.fetchall()

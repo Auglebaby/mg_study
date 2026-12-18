@@ -52,6 +52,15 @@ class Settings(BaseSettings):
     wechat_app_secret: str = Field(default="", repr=False)
     wechat_template_id: str = ""
     wechat_public_url: str = ""
+    wecom_enabled: bool = False
+    wecom_corp_id: str = ""
+    wecom_agent_id: int = 0
+    wecom_secret: str = Field(default="", repr=False)
+    wecom_token: str = Field(default="", repr=False)
+    wecom_encoding_aes_key: str = Field(default="", repr=False)
+    wecom_api_base: str = "https://qyapi.weixin.qq.com"
+    wecom_proxy_token: str = Field(default="", repr=False)
+    wecom_public_url: str = ""
     scan_interval: int = Field(default=300, ge=0)
     leave_timeout_minutes: int = Field(default=1440, ge=1)
     reminder_cooldown_minutes: int = Field(default=60, ge=1)

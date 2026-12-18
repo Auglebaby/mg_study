@@ -44,3 +44,53 @@ python -m venv .venv
 - `GET /api/junqin/integration/logs` 可查每次同步。外部 CRM、教务、OA 可在连接器表配置 `mode=REMOTE_HTTP` 和 `base_url`。使用 `auth_type=bearer` 时，在本机 `CONNECTOR_TOKENS` 中以 JSON 对象按通道编码提供令牌。默认使用模拟通道。
 - 见 [Dify 导入指南](../../dify/junqin/README.md)。对话和摘要缺少配置时使用本地逻辑。远端调用超时后请先核对记录，避免重复提交。可通过 `AUDIT_MOCK_USE_DIFY` 和 `DIFY_AUDIT_API_KEY` 接入独立审计工作流，输入 `content`，输出 `decision`。
 - 微信测试号需将 `WECHAT_MODE` 改为 `WECHAT_SANDBOX`，在本机填写 `WECHAT_APP_ID`、`WECHAT_APP_SECRET`、`WECHAT_TOKEN` 和 HTTPS 站点根地址 `WECHAT_PUBLIC_URL`。验签地址为 `/api/junqin/wechat/callback`。从公众号模拟器的账号菜单发起 OAuth，回调为 `/api/junqin/wechat/oauth/callback`。模板消息使用 `WECHAT_TEMPLATE_ID` 及字段 `title`、`content`，无模板时走客服文本。H5 菜单可指向 `/wechat_app/h5/?view=leave`、`?view=feedback` 或 `?view=scores`，通知附加 `&id=记录编号`。本地模拟无需微信配置。
+
+## 企业微信自建应用与腾讯云 CVM
+
+适用于未认证企业的受控演示。先在管理后台确认本企业可用的自建应用、接收消息、可信 IP 和微信插件功能，把演示成员加入应用可见范围。企微 App 与个人微信插件共用成员 UserID，个人微信侧需先按企业设置关联插件。实际收件能力以账号权限和设备实测为准。
+
+**先隔离演示环境。** 默认站点会把 `/` 下的请求转给整个网关，包括其他成员的 API。公网开放前请在入口限制可访问路径和来源，关闭快捷登录与固定验证码。仅在访问受限的独立演示库开启 `DEMO_ENABLED`，否则任何能使用应用的成员都可切换到管理员。脚本默认提供 HTTP，公网直连会明文传输应用 Secret、代理令牌和会话信息。使用真实凭据前请配置 HTTPS，或按下文用 SSH 保护出站请求。回调和 H5 仍需单独保护。
+
+### 1. 在 CVM 安装反代
+
+将 [setup_cvm_wecom_proxy.sh](scripts/setup_cvm_wecom_proxy.sh) 以 LF 换行复制到 Ubuntu/Debian 主机。准备独立随机代理令牌，保存在本地私有配置中。以下命令从终端隐式读取同一令牌，不把值写入历史。
+
+```bash
+read -rsp 'Proxy token: ' PROXY_TOKEN && echo
+export PROXY_TOKEN
+sudo --preserve-env=PROXY_TOKEN bash setup_cvm_wecom_proxy.sh
+unset PROXY_TOKEN
+curl -fsS http://127.0.0.1/proxy-health
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1/qyapi/cgi-bin/gettoken
+```
+
+预期依次得到 `ok` 和 `403`。默认 `LISTEN_PORT=80`、`TUNNEL_PORT=18000`，可将两项一并导出并加入 sudo 保留变量列表。脚本不使用 8010，仅停用冲突的发行版默认站点，遇到自定义冲突请换端口。站点文件含令牌，权限为 600，勿分享 `nginx -T` 输出。安全组只按需开放入口和受限 SSH，隧道端口仅监听回环。把 CVM 实际固定出口 IP 填入自建应用的可信 IP。
+
+### 2. 配置本机与隧道
+
+按 [服务环境变量示例](.env.example) 在仓库根目录私有 `.env` 填写以下值。尖括号表示占位符。
+
+| 配置 | 用途 |
+| --- | --- |
+| `WECOM_ENABLED` | 默认 `false`。设置为 `true` 后启用回调与企微通知，独立于 `WECHAT_MODE` |
+| `WECOM_CORP_ID`、`WECOM_AGENT_ID`、`WECOM_SECRET` | 企业 ID、应用数字 ID、自建应用 Secret |
+| `WECOM_TOKEN`、`WECOM_ENCODING_AES_KEY` | 应用接收消息页设置的 Token 与 43 位 EncodingAESKey |
+| `WECOM_API_BASE` | 直连默认 `https://qyapi.weixin.qq.com`。反代格式为 `http://<CVM_IP>/qyapi`，实际公网请改为 HTTPS 或 SSH 转发地址 |
+| `WECOM_PROXY_TOKEN` | 与 CVM 的 `PROXY_TOKEN` 一致，自动放入 `X-Proxy-Token`。直连企微时留空 |
+| `WECOM_PUBLIC_URL` | 对手机可达的站点根地址，如 `https://<域名>`，留空使用纯文本 |
+| `CVM_SSH_TARGET` | `<用户>@<CVM_IP>` 或本机 SSH 配置中的主机别名，支持脚本参数 `-Target` 覆盖 |
+
+按上方本地启动步骤运行服务和网关。远程对话沿用 `DIFY_BASE_URL`、`DIFY_API_KEY_JUNQIN`，已发布 Chatflow 的验签和执行节点需能回调网关。先核对 SSH 主机指纹并配置密钥登录，再在本目录另开 PowerShell。
+
+```powershell
+.\scripts\start_local_tunnel.ps1
+```
+
+隧道将 CVM 回环端口 18000 转到本机网关 8000，断线后每 5 秒重连，Ctrl+C 停止。自定义远端隧道端口时传 `-TunnelPort`。如需经 SSH 加密访问 HTTP 反代，可在另一个终端运行 `ssh.exe -N -T -L 127.0.0.1:18080:127.0.0.1:80 <SSH目标>`，将 `WECOM_API_BASE` 设为 `http://127.0.0.1:18080/qyapi`。配置变更后重启业务服务。
+
+### 3. 验证回调与消息
+
+1. 访问站点 `/api/junqin/wecom/mode`，检查 `data.enabled` 和 `data.configured` 均为真。此检查仅反映本地配置。管理后台接收消息 URL 填 `<WECOM_PUBLIC_URL>/api/junqin/wecom/callback`，保存时 GET 验签并返回明文。POST 验签解密后先回空文本，后台处理文本消息。
+2. 常规模式使用已绑定的 `sys_user.wecom_userid`。在隔离演示模式可发送「切换 张明宇」「切换 林班主任」「切换 张经理」「切换 管理员」「切换 陈顾问」。切换会替换目标账号绑定、撤销涉及账号的企微登录并重置对话。不要在共用业务库试切身份。
+3. 张明宇发送「我的请假和成绩」再回复「继续」。连续三次「我要请事假」可验证 H5 卡片。卡片仅包含站内链接，浏览器仍需登录相应身份。通知在事务提交后投递，有绑定时优先经企微发送，远端通知中心保留站内通知。无绑定时沿用原微信通道。
+4. `MsgId` 在单进程内去重 5 分钟，最多 4096 条。后台任务和登录令牌缓存在进程内，重启会丢失在途任务并按需重签。Dify 会话 ID 按企微成员和本地用户持久化到 `integration_sync_log` 入站回执，复用现有表，无需迁移。验证命令为 `.venv/Scripts/python.exe -m pytest -q tests/test_wecom.py`。

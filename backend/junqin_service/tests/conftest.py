@@ -31,6 +31,7 @@ def database():
                 "mock_base_services": True,
                 "audit_mock_use_dify": False,
                 "wechat_mode": "LOCAL_MOCK",
+                "wecom_enabled": False,
             }.items():
                 patch.setattr(settings, key, value)
             assert initialize() > 0

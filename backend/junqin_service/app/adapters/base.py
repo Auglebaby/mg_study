@@ -32,14 +32,7 @@ class BaseConnectorAdapter:
         error = None
         try:
             self._simulate()
-            if biz_type == "remote_notify":
-                result = self._post(
-                    settings.notification_url, idempotency_key, payload
-                ).json()
-                if result["code"] != 0 or result["data"]["send_status"] == "failed":
-                    raise DeliveryFailure("通知中心未接受消息")
-            else:
-                self.deliver(idempotency_key, biz_type, biz_id, payload)
+            self.deliver(idempotency_key, biz_type, biz_id, payload)
         except (TimeoutError, httpx.TimeoutException):
             error = "通道响应超时"
         except DeliveryFailure as exc:
@@ -96,7 +89,11 @@ class BaseConnectorAdapter:
         return response
 
     def deliver(self, key, biz_type, biz_id, payload):
-        if self.config["mode"] == "REMOTE_HTTP":
+        if biz_type == "remote_notify":
+            result = self._post(settings.notification_url, key, payload).json()
+            if result["code"] != 0 or result["data"]["send_status"] == "failed":
+                raise DeliveryFailure("通知中心未接受消息")
+        elif self.config["mode"] == "REMOTE_HTTP":
             token = None
             if self.config["auth_type"] != "none":
                 token = settings.connector_tokens.get(self.config["connector_code"])

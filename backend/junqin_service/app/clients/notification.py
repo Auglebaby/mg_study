@@ -32,6 +32,8 @@ def notify(
         "notification_type": notification_type,
     }
     routes = {"wechat": "wechat_mp", "email": "sms_email", "sms": "sms_email"}
+    if settings.wecom_enabled:
+        routes["wecom"] = "wechat_mp"
     if not settings.mock_base_services:
         # 仅写俊钦队列，提交后由 worker 调通知中心，重试沿用同一个幂等键。
         payload["channels"] = [payload.pop("channel")]

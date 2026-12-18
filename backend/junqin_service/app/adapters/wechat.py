@@ -9,10 +9,11 @@ from http.client import HTTPSConnection
 from threading import Lock
 from urllib.parse import urlencode
 
+from app.adapters import wecom
 from app.adapters.base import BaseConnectorAdapter, DeliveryFailure
 from app.core.config import settings
 from app.core.db import transaction
-from app.repositories.integration import openid
+from app.repositories.integration import openid, wecom_userid
 
 
 def signature_valid(signature, timestamp, nonce):
@@ -122,7 +123,28 @@ def _access_token():
 
 class WechatMpAdapter(BaseConnectorAdapter):
     def deliver(self, key, biz_type, biz_id, payload):
-        if settings.wechat_mode != "WECHAT_SANDBOX":
+        remote = biz_type == "remote_notify"
+        channels = payload.get("channels", [payload.get("channel", "wechat")])
+        if (
+            settings.wecom_enabled
+            and biz_type != "manual"
+            and {"wechat", "wecom"}.intersection(channels)
+        ):
+            with transaction() as db:
+                userid = wecom_userid(db, payload["user_id"])
+            if userid:
+                if remote:
+                    # 通知中心保留站内回执，外部消息只经企微投递一次。
+                    super().deliver(
+                        key, biz_type, biz_id, {**payload, "channels": ["system"]}
+                    )
+                return wecom.push(
+                    userid,
+                    payload["title"],
+                    payload["content"],
+                    payload.get("target_url"),
+                )
+        if remote or settings.wechat_mode != "WECHAT_SANDBOX":
             return super().deliver(key, biz_type, biz_id, payload)
         if biz_type == "manual":
             _access_token()  # A health probe never pushes a message to a real recipient.

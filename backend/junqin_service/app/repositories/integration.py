@@ -4,6 +4,8 @@ import json
 from uuid import uuid4
 
 from app.core.config import settings
+from app.core.security import digest
+from app.repositories import accounts
 from app.repositories.clean import clean
 
 _PUBLIC_LOG_FIELDS = """
@@ -178,7 +180,8 @@ def receipts(db, code):
            LEFT JOIN student_feedback_ticket t ON l.biz_type='student_feedback_ticket' AND t.id=l.biz_id
            LEFT JOIN notification_log n ON l.biz_type='notification_log' AND n.id=l.biz_id
            LEFT JOIN student_score s ON l.biz_type='student_score' AND s.id=l.biz_id
-           WHERE l.status IN ('success','failed') AND (%s IS NULL OR l.connector_code=%s)
+           WHERE l.direction='outbound' AND l.status IN ('success','failed')
+           AND (%s IS NULL OR l.connector_code=%s)
            AND l.biz_type <> %s ORDER BY l.id FOR UPDATE OF l SKIP LOCKED""",
         (
             code,
@@ -235,3 +238,68 @@ def bind_wechat(db, user_id, open_id, union_id):
         (open_id, union_id, user_id, open_id),
     )
     return openid(db, user_id) == open_id
+
+
+def wecom_userid(db, user_id):
+    db.execute(
+        "SELECT wecom_userid FROM sys_user WHERE id=%s AND status='normal'", (user_id,)
+    )
+    return (db.fetchone() or {}).get("wecom_userid")
+
+
+def find_user_by_wecom(db, wecom_id):
+    return accounts.find_account(db, wecom_id=wecom_id) if wecom_id else None
+
+
+def bind_wecom(db, user_id, wecom_id):
+    # 切换时旧账号和目标账号都要清除企微会话，保留 Web、公众号的登录及预览。
+    db.execute(
+        "SELECT id,status FROM sys_user WHERE id=%s OR BINARY wecom_userid=%s FOR UPDATE",
+        (user_id, wecom_id),
+    )
+    rows = {row["id"]: row["status"] for row in db.fetchall()}
+    if not wecom_id or rows.get(user_id) != "normal":
+        return False
+    db.execute(
+        "UPDATE sys_auth_session SET revoked=1 WHERE user_id IN %s AND login_channel='wecom' AND revoked=0",
+        (tuple(rows),),
+    )
+    db.execute(
+        """UPDATE integration_sync_log SET response_payload=NULL
+           WHERE direction='inbound' AND biz_type='wecom_conversation' AND biz_id IN %s""",
+        (tuple(rows),),
+    )
+    db.execute(
+        "UPDATE sys_user SET wecom_userid=NULL WHERE BINARY wecom_userid=%s",
+        (wecom_id,),
+    )
+    db.execute("UPDATE sys_user SET wecom_userid=%s WHERE id=%s", (wecom_id, user_id))
+    return True
+
+
+def conversation_key(wecom_id, user_id):
+    return "wecom:" + digest(
+        f"{settings.wecom_corp_id}:{settings.wecom_agent_id}:{wecom_id}:{user_id}"
+    )
+
+
+def wecom_conversation(db, key):
+    db.execute(
+        """SELECT response_payload->>'$.conversation_id' AS conversation_id
+           FROM integration_sync_log WHERE idempotency_key=%s""",
+        (key,),
+    )
+    return (db.fetchone() or {}).get("conversation_id")
+
+
+def remember_wecom(db, key, user_id, conversation_id):
+    # 每个绑定仅维护一条入站回执，不记录原文、企微账号或登录凭证。
+    db.execute(
+        """INSERT INTO integration_sync_log
+           (idempotency_key, connector_code, direction, biz_type, biz_id, action,
+            request_payload, response_payload, attempt_log, status, reconcile_status)
+           VALUES (%s,'wecom','inbound','wecom_conversation',%s,'chat',
+                   JSON_OBJECT(),JSON_OBJECT('conversation_id',%s),JSON_ARRAY(),'success','matched')
+           ON DUPLICATE KEY UPDATE response_payload=JSON_OBJECT('conversation_id',%s)""",
+        (key, user_id, conversation_id, conversation_id),
+    )

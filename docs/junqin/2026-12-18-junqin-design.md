@@ -174,7 +174,8 @@ EducationServiceSystem/
 | **M4-03 售后反馈与投诉工单** | 提交/直调 Dify 无状态摘要 4 分类/补充材料/结案评价/超期催办升级 | **已完成闭环并跑通远端 Dify** (`3a5a3c7`) | `192.168.2.137` 已绑定 `deepseek-v4-flash`，`summary_source=dify` 实测通过 |
 | **EX-02 读库数据清洗脱敏** | 统一 Repository/Schema 读库清洗与手机号/邮箱掩码、双不可见隔离 | **已完成** (`3a5a3c7`) | 已覆盖单测与接口实机检验 |
 | **Web 工作台与微信前端** | `frontend/junqin_web/`、`frontend/wechat_app/`（轻量适配与后端驱动权限隐藏） | **本阶段完成** (`3a5a3c7`) | 后期将统一重新设计一版全站风格一致的 UI |
-| **远程 Dify 5 应用集成** | `http://192.168.2.137` 导入 5 应用、8 标签归类、3 工具发布、主路由绑定与 `GATEWAY_HOST` 回调配置 | **已完成并全链路验收通过** | 4 大场景均命中 `source="dify"`（22 次真实回调全 200），`ruff` 45 文件与 `pytest` 78 项全过 |
+| **远程 Dify 5 应用集成** | `http://192.168.2.137` 导入 5 应用、8 标签归类、3 工具发布、主路由绑定与 `GATEWAY_HOST` 回调配置 | **已完成并全链路验收通过** | 4 大场景均命中 `source="dify"`（22 次真实回调全 200），Web/公众号/H5 浏览器实机走查 0 报错；`GATEWAY_HOST` 已同步至 `origin/dev`（`1af36d6`） |
+| **企微自建应用与 CVM 反代** | `app/adapters/wecom.py`、`app/api/v1/wecom.py`、`app/services/wecom.py`、`scripts/setup_cvm_wecom_proxy.sh`、`scripts/start_local_tunnel.ps1` | **后端与 CVM 反代已就绪** | AES 加解密/异步 Dify/演示切换/H5 卡片/业务推送与 92 项 `pytest` 全过；CVM Nginx 反代与 SSH 隧道实测通过，待填企微应用参数联调真手机 |
 
 ### 6.2 团队 6 人远端进度对齐（基于 `origin/*` 分支实况）
 | 成员 | 远端分支 | 最新提交 | 当前客观进展 | 与俊钦联调依赖 |
@@ -190,4 +191,4 @@ EducationServiceSystem/
 1. 远程 Dify（`http://192.168.2.137`）已完成 5 份应用导入、标签归类、`deepseek-v4-flash` 绑定与全链路 `source="dify"` 真联调验收（`GATEWAY_HOST` 默认 `127.0.0.1`，联调远程 Dify 时可在 `.env` 设为 `0.0.0.0`）。
 2. 文浩（`8004`）与俊杰（`8005`）服务就绪后，将 `MOCK_BASE_SERVICES` 切换为 `false` 开展跨组真联调。
 3. 阶段后期统一重新设计并升级一版全站风格一致的前端 UI。
-4. 按演示需要选配 `WECHAT_MODE=WECHAT_SANDBOX` 接入微信公众平台测试号。
+4. 已完成未认证企业微信自建应用后端与固定公网 IP CVM Nginx 反代部署（支持微信插件单手机多角色演示与 H5 卡片跳转），待配置企微应用参数后完成真机实测（同时保留 `WECHAT_SANDBOX` 公众号测试号接入能力）。
