@@ -100,7 +100,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     app = FastAPI(
         title="教育机构 AI 客服服务（lvqing）",
         version=settings.service_version,
-        description="M0-06/M0-10/M2-01/03/04/05/06/09/10/11/14",
+        description="M0-06/M0-10/M2-01/03/04/05/06/09/10/11/13/14",
         lifespan=lifespan,
     )
     app.state.settings = settings
