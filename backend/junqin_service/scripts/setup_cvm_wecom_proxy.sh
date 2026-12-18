@@ -55,7 +55,7 @@ server {
         proxy_pass https://qyapi.weixin.qq.com/;
     }
 
-    location / {
+    location /api/junqin/wecom/ {
         proxy_read_timeout 65s;
         proxy_set_header Host \$http_host;
         proxy_set_header X-Real-IP \$remote_addr;
@@ -63,6 +63,26 @@ server {
         proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_pass http://127.0.0.1:${TUNNEL_PORT};
     }
+
+    location /wechat_app/h5/ {
+        proxy_read_timeout 65s;
+        proxy_set_header Host \$http_host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_pass http://127.0.0.1:${TUNNEL_PORT};
+    }
+
+    location /junqin_web/assets/ {
+        proxy_read_timeout 65s;
+        proxy_set_header Host \$http_host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_pass http://127.0.0.1:${TUNNEL_PORT};
+    }
+
+    location / { return 404; }
 }
 EOF
 printf 'ClientAliveInterval 30\nClientAliveCountMax 3\n' >"$stage/keepalive"

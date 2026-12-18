@@ -1,4 +1,6 @@
+from app.clients.dify import strip_think
 from app.core.auth import CAPABILITIES
+from app.services import assistant
 
 CHAT = "/api/junqin/dify/chat"
 EXECUTE = "/api/junqin/internal/dify/execute"
@@ -8,6 +10,29 @@ def chat(client, session, query):
     response = client.post(CHAT, headers=session, json={"query": query})
     assert response.status_code == 200, response.text
     return response.json()["data"]
+
+
+def test_strip_think():
+    assert (
+        strip_think("\n<ThInK>甲\n乙</think>\n\n正文<think>丙</THINK>。\n") == "正文。"
+    )
+    assert strip_think(" \n<THINK>\n中文答复") == "中文答复"
+    assert strip_think("说明 <think> 标记的用途") == "说明 <think> 标记的用途"
+    assert strip_think("<think>只有推理</think>") == ""
+
+
+def test_dify_answer(client, headers, monkeypatch):
+    response = {
+        "answer": "<think>草稿</think>\n联系 13812340001",
+        "conversation_id": "c1",
+    }
+    monkeypatch.setattr(assistant, "invoke", lambda *args: response)
+    student = headers("student")
+    reply = chat(client, student, "你好")
+    assert reply["source"] == "dify" and reply["conversation_id"] == "c1"
+    assert reply["answer"] == "联系 138****0001"
+    response["answer"] = "<think>草稿</think>"
+    assert chat(client, student, "你好")["source"] == "local_rule"
 
 
 def test_resume_by_session(client, headers):

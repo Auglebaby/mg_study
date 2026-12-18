@@ -6,6 +6,33 @@
 USE education_service;
 SET NAMES utf8mb4;
 
+CREATE TABLE IF NOT EXISTS student_activation_code (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
+    code VARCHAR(32) NOT NULL COMMENT '一次性学籍绑定码',
+    student_id BIGINT UNSIGNED DEFAULT NULL COMMENT '已有学籍 ID，关联 student_info.id',
+    student_no VARCHAR(32) DEFAULT NULL COMMENT '学号',
+    phone VARCHAR(20) DEFAULT NULL COMMENT '限定激活手机号',
+    target_user_id BIGINT UNSIGNED DEFAULT NULL COMMENT '限定激活账号 ID，关联 sys_user.id',
+    school VARCHAR(128) DEFAULT NULL COMMENT '所在院校',
+    major VARCHAR(128) DEFAULT NULL COMMENT '专业',
+    grade VARCHAR(32) DEFAULT NULL COMMENT '年级',
+    abroad_country VARCHAR(64) DEFAULT NULL COMMENT '留学国家',
+    class_teacher_id BIGINT UNSIGNED DEFAULT NULL COMMENT '班主任账号 ID',
+    issued_by BIGINT UNSIGNED DEFAULT NULL COMMENT '签发人账号 ID',
+    status ENUM('unused','used','expired') NOT NULL DEFAULT 'unused' COMMENT '使用状态',
+    used_by_user_id BIGINT UNSIGNED DEFAULT NULL COMMENT '激活人账号 ID',
+    used_at DATETIME DEFAULT NULL COMMENT '激活时间',
+    expire_time DATETIME NOT NULL COMMENT '失效时间',
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_activation_code (code),
+    KEY idx_activation_phone (phone,student_no,status,expire_time),
+    KEY idx_activation_target (target_user_id,status),
+    KEY idx_activation_student (student_id,status),
+    KEY idx_activation_expiry (status,expire_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='学籍激活与绑定码';
+
 CREATE TABLE IF NOT EXISTS sys_auth_sms_code (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
     phone VARCHAR(20) NOT NULL COMMENT '登录手机号',

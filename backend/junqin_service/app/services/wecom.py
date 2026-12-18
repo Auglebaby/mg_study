@@ -1,6 +1,5 @@
 """企微身份绑定、对话路由、移动工作台及材料收发。"""
 
-import json
 import logging
 import re
 import secrets
@@ -38,6 +37,7 @@ _roles = {
     "陈顾问": "employee",
 }
 _role_names = {
+    "prospect": "注册潜客",
     "student": "学生",
     "team_leader": "班主任",
     "manager": "经理",
@@ -241,15 +241,8 @@ def _extra_chat(flow, query, uid, token):
             uid,
             {flow.get("input_field", "text"): clean(query)},
         )
-        if isinstance(outputs, dict) and outputs:
-            for field in ("answer", "text", "result", "summary", "output"):
-                value = outputs.get(field)
-                if isinstance(value, str) and value.strip():
-                    return clean(value)[:1200]
-            data = clean(outputs)
-            if data:
-                text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-                return clean(text)[:1200]
+        if answer := dify.workflow_answer(outputs):
+            return answer
     else:
         response = dify.invoke(
             "chat-messages",
@@ -260,8 +253,9 @@ def _extra_chat(flow, query, uid, token):
                 "query": clean(query),
             },
         )
-        if isinstance(response.get("answer"), str) and response["answer"].strip():
-            return clean(response["answer"])
+        answer = response.get("answer")
+        if isinstance(answer, str) and (answer := dify.strip_think(answer)):
+            return clean(answer)
     return f"{flow['name']}暂时无法响应，请稍后重试。"
 
 
@@ -312,7 +306,7 @@ def _chat(sender, text):
             return _changed
         if conversation := result.get("conversation_id"):
             repo.remember_wecom(db, key, uid, conversation)
-    return result["answer"]
+    return clean(dify.strip_think(result["answer"]))
 
 
 def _send_h5(sender, user, view, title, description, attachment=""):

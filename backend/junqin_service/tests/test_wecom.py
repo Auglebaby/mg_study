@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import re
 import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -17,7 +18,7 @@ from app.adapters import wecom
 from app.adapters.base import DeliveryFailure
 from app.api.v1 import wecom as callbacks
 from app.clients.notification import notify
-from app.core.config import settings
+from app.core.config import BASE, settings
 from app.core.db import transaction
 from app.repositories import accounts, integration
 from app.services import assistant
@@ -106,6 +107,26 @@ def post(client, payload):
     response = client.post(CALLBACK, **payload)
     assert response.status_code == 200 and response.content == b""
     assert response.headers["content-type"].startswith("text/plain")
+
+
+def test_cvm_proxy_allowlist():
+    script = (BASE / "scripts/setup_cvm_wecom_proxy.sh").read_text(encoding="utf-8")
+    site = script.split("<<EOF\n", 1)[1].split("\nEOF", 1)[0].replace("\\$", "$")
+    paths = ["/api/junqin/wecom/", "/wechat_app/h5/", "/junqin_web/assets/"]
+    assert sorted(re.findall(r"location (.+?) \{", site)) == sorted(
+        ["= /proxy-health", "/qyapi/", *paths, "/"]
+    )
+    assert r'return 200 "ok\n";' in site
+    assert 'if ($http_x_proxy_token != "${PROXY_TOKEN}") { return 403; }' in site
+    assert "location / { return 404; }" in site
+    for path in paths:
+        block = site.split(f"location {path} {{", 1)[1].split("\n    }", 1)[0]
+        assert "proxy_pass http://127.0.0.1:${TUNNEL_PORT};" in block
+        assert "proxy_read_timeout 65s;" in block
+        assert "proxy_set_header Host $http_host;" in block
+        assert "proxy_set_header X-Real-IP $remote_addr;" in block
+        assert "proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;" in block
+        assert "proxy_set_header X-Forwarded-Proto $scheme;" in block
 
 
 def test_crypto_and_handshake(client, monkeypatch):

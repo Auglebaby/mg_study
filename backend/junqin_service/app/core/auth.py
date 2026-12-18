@@ -7,7 +7,9 @@ from app.core.db import get_db
 from app.repositories.accounts import session_user
 from app.repositories.clean import clean
 
+STAFF_ROLES = frozenset({"employee", "team_leader", "manager", "admin"})
 MENUS = {
+    "prospect": ["portal", "assistant"],
     "student": ["leave", "feedback", "scores", "assistant"],
     "team_leader": ["enterprise", "assistant"],
     "manager": ["enterprise", "assistant"],
@@ -15,6 +17,7 @@ MENUS = {
     "admin": ["enterprise", "integration", "assistant"],
 }
 VISIBLE_MODULES = {
+    "prospect": ["portal", "chat", "M2"],
     "student": ["leave", "feedback", "scores", "chat", "M4"],
     "employee": ["manage", "chat", "M3"],
     "team_leader": ["manage", "chat", "M3", "M5"],
@@ -25,6 +28,7 @@ VISIBLE_MODULES = {
 READ = ["leave.view", "feedback.view", "score.view", "assistant.chat"]
 TEACHER = [*READ, "leave.approve", "feedback.follow", "score.create", "score.edit"]
 CAPABILITIES = {
+    "prospect": ["portal.view", "portal.activate_student", "assistant.chat"],
     "student": [
         *READ,
         "leave.create",
@@ -93,6 +97,7 @@ def profile(user):
         "visible_menus": MENUS[role],
         "visible_modules": VISIBLE_MODULES[role],
         "capabilities": CAPABILITIES[role],
+        "can_enter_student_center": role == "student",
         "demo_enabled": settings.demo_enabled,
     }
 

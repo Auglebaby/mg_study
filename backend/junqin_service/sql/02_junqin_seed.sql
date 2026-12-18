@@ -3,6 +3,9 @@
 SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci;
 START TRANSACTION;
 
+INSERT IGNORE INTO sys_role (role_code, role_name, description, status)
+VALUES ('prospect', '注册潜客', '官网注册潜在客户，激活学籍后转为正式学生', 1);
+
 UPDATE sys_user SET phone=contact_info
 WHERE (phone IS NULL OR phone='') AND contact_info REGEXP '^1[3-9][0-9]{9}$';
 

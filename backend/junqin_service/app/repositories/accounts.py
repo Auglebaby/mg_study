@@ -24,12 +24,34 @@ def _account(row):
     if not row:
         return None
     student = {name: row.pop(name) for name in STUDENT_FIELDS}
-    row["basic_profile"] = (
-        student
-        if row["role_code"] == "student"
-        else {"department": row["department"], "user_type": row["user_type"]}
-    )
+    if row["role_code"] == "student":
+        row["basic_profile"] = student
+    elif row["role_code"] == "prospect":
+        row["basic_profile"] = {}
+    else:
+        row["basic_profile"] = {
+            "department": row["department"],
+            "user_type": row["user_type"],
+        }
     return row
+
+
+def find_by_id(db, user_id):
+    db.execute(
+        IDENTITY.format(extra="") + f"WHERE {ACTIVE} AND u.id=%s",
+        (user_id,),
+    )
+    return _account(db.fetchone())
+
+
+def phone_taken(db, phone):
+    # 团队增量只加列，不回填既有用户的手机号。
+    db.execute(
+        """SELECT 1 FROM sys_user WHERE phone=%s
+        OR ((phone IS NULL OR phone='') AND contact_info=%s) LIMIT 1""",
+        (phone, phone),
+    )
+    return db.fetchone() is not None
 
 
 def find_account(db, *, phone=None, username=None, wecom_id=None):
@@ -88,19 +110,19 @@ def save_session(db, token, user, channel):
     )
 
 
-def save_code(db, phone, code):
+def save_code(db, phone, code, scene="login"):
     db.execute(
-        """INSERT INTO sys_auth_sms_code (phone,code,expire_time)
-        VALUES (%s,%s,NOW()+INTERVAL 5 MINUTE)""",
-        (phone, digest(code)),
+        """INSERT INTO sys_auth_sms_code (phone,code,scene,expire_time)
+        VALUES (%s,%s,%s,NOW()+INTERVAL 5 MINUTE)""",
+        (phone, digest(code), scene),
     )
 
 
-def consume_code(db, phone, code):
+def consume_code(db, phone, code, scene="login"):
     db.execute(
-        """SELECT id FROM sys_auth_sms_code WHERE phone=%s AND scene='login'
+        """SELECT id FROM sys_auth_sms_code WHERE phone=%s AND scene=%s
                  ORDER BY id DESC LIMIT 1 FOR UPDATE""",
-        (phone,),
+        (phone, scene),
     )
     row = db.fetchone()
     if not row:

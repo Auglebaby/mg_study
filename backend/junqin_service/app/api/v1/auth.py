@@ -19,7 +19,7 @@ def options():
 
 @router.post("/auth/sms/send")
 def sms(data: Phone, db: Annotated[object, Depends(get_db, scope="function")]):
-    return auth.send_sms(db, data.phone)
+    return auth.send_sms(db, data.phone, data.scene)
 
 
 @router.post("/auth/login")

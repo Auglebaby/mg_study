@@ -22,7 +22,7 @@ python -m venv .venv
 ```
 
 - 初始化空库依次执行 `docs/db_init.sql`、`docs/db_seed.sql`、`sql/01_junqin_patch.sql`、`sql/02_junqin_seed.sql`。已有完整基线且有用户时仅执行增量。脚本需要 DDL、创建过程及读写权限。设置了 `DEMO_PASSWORD` 会同步七个团队演示账号的密码哈希。仅用于本地开发，`--rebuild` 会清空本机 `education_service`，执行前请备份。
-- 35 张团队表加 4 张本地表。独立重放两份增量 SQL 会保留业务进度、密码和通道配置。测试使用随机创建的 `jq_test_*` 临时库，结束后移除。按团队规范单独验收增量时，另有根目录 `sql/junqin_ddl.sql` 与 `sql/junqin_seed.sql`，各功能模块 0–9 章节操作说明见 [模块功能使用说明目录](../../docs/模块功能使用说明/)。
+- 35 张团队表加 5 张本地表，其中 `student_activation_code` 保存一次性绑定码及学籍关联信息。独立重放两份增量 SQL 会保留业务进度、密码和通道配置。测试使用随机创建的 `jq_test_*` 临时库，结束后移除。按团队规范单独验收增量时，另有根目录 `sql/junqin_ddl.sql` 与 `sql/junqin_seed.sql`，各功能模块 0–9 章节操作说明见 [模块功能使用说明目录](../../docs/模块功能使用说明/)。
 - 快捷身份为张明宇 `stu_zhangmingyu`、陈顾问 `sales_chen`、林班主任 `teacher_lin`、张经理 `manager_zhang`、系统管理员 `admin`。另可用 `stu_lixinyi`、`stu_wanghaoyu` 登录。验证码 5 分钟内一次有效，业务请求使用 `X-Session-Token`。
 - `GET /api/junqin/auth/options` 仅公开演示开关。`POST /api/junqin/auth/verify-context` 供[共享客户端](../shared/README.md)校验身份与动作。学生摘要仅含最近更新的申请阶段和未来七天未完成的个人及通用截止事项数。`include_profile=false` 可跳过摘要查询。
 - 本地助手按登录会话暂存后续查询主题，回复「继续」查询下一项，回复「取消」清除本地队列和聊天预览。队列存于单进程内存，重启后清空。
@@ -38,7 +38,8 @@ python -m venv .venv
 
 ## 接口与接入约定
 
-- 五种身份按数据库复核。学生仅本人，班主任按名下学生或指派记录，普通员工仅指派工单，部门经理按班主任所在组织查看并处理二级升级工单。管理员可管理全部记录。学生端新申请须以学生本人提交。改分仅开放给班主任和管理员。
+- 六种身份按数据库复核。官网注册仅授予 `prospect`，请按 `role_code` 判断学籍权限。官网、工作台登录分别传 `portal_scope=portal`、`portal_scope=workbench`。注册、转正与对话示例见 [M0-05 使用说明](../../docs/模块功能使用说明/M0-05_系统集成适配层_使用说明.md) 第 3.2 节。
+- 学生仅本人，班主任按名下学生或指派记录，普通员工仅指派工单，部门经理按班主任所在组织查看并处理二级升级工单。管理员可管理全部记录。学生端新申请须以学生本人提交。改分仅开放给班主任和管理员。
 - `MOCK_BASE_SERVICES=true` 时打印 `[MOCK]`，本地规则审计写入 `ai_audit_log`，通知写入 `notification_log`，扫库维护 `todo_item`。微信、短信和邮件通过适配器投递。未设置该变量时兼容旧开关 `INTEGRATION_DEPENDENCY_MODE`。
 - `MOCK_BASE_SERVICES=false` 时调用 `junjie:8005/api/junjie/audit/check`，要求独立模型批准并提供日志编号。未获批准时中止写入。通知在业务提交后由后台线程通过 `wenhao:8004/api/wenhao/notify/send` 投递，携带幂等键。可通过 `AUDIT_URL`、`NOTIFICATION_URL` 指定地址。联调模式不直接写上述三张团队表。
 - `GET /api/junqin/integration/logs` 可查每次同步。外部 CRM、教务、OA 可在连接器表配置 `mode=REMOTE_HTTP` 和 `base_url`。使用 `auth_type=bearer` 时，在本机 `CONNECTOR_TOKENS` 中以 JSON 对象按通道编码提供令牌。默认使用模拟通道。
@@ -49,7 +50,7 @@ python -m venv .venv
 
 适用于未认证企业的受控演示。先在管理后台确认本企业可用的自建应用、接收消息、可信 IP 和微信插件功能，把演示成员加入应用可见范围。企微 App 与个人微信插件共用成员 UserID，个人微信侧需先按企业设置关联插件。实际收件能力以账号权限和设备实测为准。
 
-**先隔离演示环境。** 默认站点会把 `/` 下的请求转给整个网关，包括其他成员的 API。仅在访问受限的独立演示库开启 `DEMO_ENABLED`，否则任何能使用应用的成员都可切换到管理员。固定公网 IP 受控演示主路径采用 HTTP 反代（`/qyapi/` 由 `X-Proxy-Token` 鉴权）；若面向更广网络或使用真实凭据，建议按后文可选生产加固方案在公网入口限制可访问路径、关闭快捷登录与固定验证码、配置 HTTPS 或以 SSH 加密转发 `/qyapi/`。
+**先隔离演示环境。** 新版站点仅把 `/api/junqin/wecom/`、`/wechat_app/h5/`、`/junqin_web/assets/` 转至隧道。旧站点须重新部署脚本，先确认 `/`、`/junqin_web/` 均返回 404 再打开隧道。H5 的登录、请假、工单等其他 API 在该公网入口也会返回 404，完整业务演示请走可信网络。仅在访问受限的独立演示库开启 `DEMO_ENABLED`，否则任何能使用应用的成员都可切换到管理员。固定公网 IP 受控演示主路径采用 HTTP 反代（`/qyapi/` 由 `X-Proxy-Token` 鉴权）；若面向更广网络或使用真实凭据，建议按后文可选生产加固方案在公网入口限制可访问路径、关闭快捷登录与固定验证码、配置 HTTPS 或以 SSH 加密转发 `/qyapi/`。
 
 ### 1. 在 CVM 安装反代
 

@@ -207,8 +207,10 @@ def test_numeric_presets_main_extra_app_and_placeholder(
 ):
     sender = uuid4().hex
     uid = bind(sender)["user_id"]
-    main = Mock(return_value={"answer": "已查询"})
-    extra = Mock(return_value={"answer": "另一个应用"})
+    main = Mock(
+        return_value={"answer": "<think>/wechat_app/h5/?view=leave</think>已查询"}
+    )
+    extra = Mock(return_value={"answer": "<THINK>草稿\n内容</think>另一个应用"})
     monkeypatch.setattr(assistant, "chat", main)
     monkeypatch.setattr(dify, "invoke", extra)
     post(client, message(sender, "0"))
@@ -217,6 +219,7 @@ def test_numeric_presets_main_extra_app_and_placeholder(
     post(client, message(sender, "1"))
     main.assert_called_once()
     assert main.call_args.args[-1].query == "我的请假"
+    assert outbox[-1]["text"]["content"] == "已查询"
     module = "m4_student_care"
     post(client, message(sender, "4"))
     assert PORTAL["flows"][module]["placeholder_reply"] in outbox[-1]["text"]["content"]
@@ -253,18 +256,25 @@ def test_extra_workflow(monkeypatch):
     }
     key = secrets.token_hex()
     monkeypatch.setattr(settings, "wecom_flow_keys", {module: key})
-    workflow = Mock(return_value={"text": "次选", "answer": " a@example.com "})
+    workflow = Mock(
+        return_value={"text": "次选", "answer": "<think>草稿</think> a@example.com "}
+    )
     monkeypatch.setattr(dify, "workflow", workflow)
     assert bridge._extra_chat(flow, " 13812340001 ", 42, "token") == "***@***"
     workflow.assert_called_once_with(key, 42, {"content": "138****0001"})
 
     del flow["input_field"]
-    workflow.return_value = {"answer": " ", "summary": "13812340001" + "好" * 1200}
+    workflow.return_value = {
+        "answer": "<think>仅草稿</think>",
+        "summary": "13812340001" + "好" * 1200,
+    }
     reply = bridge._extra_chat(flow, "研判", 42, "token")
     workflow.assert_called_with(key, 42, {"text": "研判"})
     assert reply.startswith("138****0001") and len(reply) == 1200
 
-    workflow.return_value = {"result": {"建议": "联系 a@example.com", "weights": [1]}}
+    workflow.return_value = {
+        "result": {"建议": "<think>草稿</think>联系 a@example.com", "weights": [1]}
+    }
     assert json.loads(bridge._extra_chat(flow, "研判", 42, "")) == {
         "result": {"建议": "联系 ***@***"}
     }

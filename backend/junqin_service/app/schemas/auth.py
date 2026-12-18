@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field, model_validator
 
 class Phone(BaseModel):
     phone: str = Field(pattern=r"^1[3-9]\d{9}$")
+    scene: Literal["login", "register"] = "login"
 
 
 class Login(BaseModel):
@@ -13,6 +14,7 @@ class Login(BaseModel):
     username: str | None = Field(default=None, max_length=64)
     password: str | None = Field(default=None, max_length=255)
     login_channel: Literal["web", "wechat_h5"] = "web"
+    portal_scope: Literal["any", "portal", "workbench"] = "any"
 
     @model_validator(mode="after")
     def one_method(self):

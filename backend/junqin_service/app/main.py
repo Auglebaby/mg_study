@@ -6,7 +6,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
-from app.api.v1 import auth, business, dify, integration, scheduler, wecom
+from app.api.v1 import auth, business, dify, integration, portal, scheduler, wecom
 from app.scheduler.reminders import run
 from app.services.integration import run_worker
 
@@ -33,7 +33,7 @@ class SuccessResponse(JSONResponse):
 app = FastAPI(
     title="留学服务工作台", lifespan=lifespan, default_response_class=SuccessResponse
 )
-for module in (auth, business, dify, integration, scheduler, wecom):
+for module in (auth, business, dify, integration, portal, scheduler, wecom):
     app.include_router(module.router, prefix="/api/junqin")
 
 

@@ -5,6 +5,9 @@
 USE education_service;
 SET NAMES utf8mb4;
 
+INSERT IGNORE INTO sys_role (role_code, role_name, description, status)
+VALUES ('prospect', '注册潜客', '官网注册潜在客户，激活学籍后转为正式学生', 1);
+
 INSERT IGNORE INTO integration_connector_config
     (id, connector_code, connector_name, create_time, update_time)
 VALUES

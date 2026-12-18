@@ -1,3 +1,6 @@
+import json
+import re
+
 import httpx
 
 from app.core.config import settings
@@ -9,6 +12,31 @@ CATEGORIES = {
     "生活服务": ("住宿", "租房", "宿舍", "饮食", "接机", "生活", "公寓"),
     "其他": (),
 }
+
+
+def strip_think(text: str) -> str:
+    text = re.sub(
+        r"<think>.*?</think>", "", text, flags=re.IGNORECASE | re.DOTALL
+    ).strip()
+    # 未闭合时无法确定正文起点，只剥离前导标签。
+    return re.sub(r"^<think>", "", text, flags=re.IGNORECASE).strip()
+
+
+def workflow_answer(outputs: dict) -> str:
+    if not isinstance(outputs, dict):
+        return ""
+    data = outputs.copy()
+    for field in ("answer", "text", "result", "summary", "output"):
+        value = data.get(field)
+        if isinstance(value, str):
+            if answer := strip_think(value):
+                return clean(answer)[:1200]
+            del data[field]
+    data = clean(data)
+    if not data:
+        return ""
+    text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    return clean(strip_think(text))[:1200]
 
 
 def invoke(path, key, body):

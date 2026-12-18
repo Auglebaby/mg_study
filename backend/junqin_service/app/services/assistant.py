@@ -7,7 +7,7 @@ from threading import Lock
 from fastapi import HTTPException
 from pydantic import PositiveInt, TypeAdapter, ValidationError
 
-from app.clients.dify import invoke
+from app.clients.dify import invoke, strip_think
 from app.core.auth import allowed_actions, require
 from app.core.config import settings
 from app.core.security import digest
@@ -220,11 +220,12 @@ def chat(db, user, token, body):
     if body.conversation_id:
         params["conversation_id"] = body.conversation_id
     result = invoke("chat-messages", settings.dify_chat_api_key, params)
-    if isinstance(result.get("answer"), str) and result["answer"].strip():
+    answer = result.get("answer")
+    if isinstance(answer, str) and (answer := strip_think(answer)):
         local_topics(token, "", actions)
         return {
             "source": "dify",
-            "answer": clean(result["answer"]),
+            "answer": clean(answer),
             "conversation_id": result.get("conversation_id"),
         }
     query = body.query.strip()
