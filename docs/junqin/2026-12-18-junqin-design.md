@@ -31,7 +31,7 @@
 
 | 决策维度 | 最终选定方案 |
 | :--- | :--- |
-| **1. Git 历史与分支** | `master` 对齐 `origin/master`（`902bd11`）；全队可复用底座（网关、`shared/auth_client.py`、鉴权 Dify 工具及同步后的协作文档）推送至 **`origin/dev`**；俊钦完整个人开发分支使用 **`junqin`**（因远端已存在 `origin/feat` 命名冲突，不启用 `feat/junqin`，直接追踪 `origin/junqin`）；原本地旧分支保留为 `backup/local-junqin-v1`。 |
+| **1. Git 历史与分支** | `master` 远端最新提交为 `3db4ce7`（2026-12-18 团队直接提交）；全队可复用底座（网关、`shared/auth_client.py`、鉴权 Dify 工具、团队协作文档及 [Git 分支迁移指南](../GIT_BRANCH_MIGRATION_GUIDE.md)）已推送至 **`origin/dev`**（`183b14f`）；远端无用占位分支 `origin/feat` 已清理，俊钦主力个人开发分支已规范迁移至 **`feat/junqin`**（追踪 `origin/feat/junqin`）；原 `junqin` / `origin/junqin`（`b0f905c`）暂留作备份，旧本地历史保留为 `backup/local-junqin-v1`。 |
 | **2. 公共文件与个人隔离** | `.gitignore`、`.env.example`、`docker-compose.yml`、`docs/db_init.sql`、`docs/db_seed.sql`、`dify/knowledge/` **绝对零修改**；仅将全队复用鉴权契约经授权同步进 `AGENTS.md` 与 `docs/TEAM_DEV_GUIDE.md` 并推入 `dev`；个人规范与本地上下文保存在本机忽略文件中，设计文档归入 `docs/junqin/`。 |
 | **3. 网关、端口与接口契约** | `backend/gateway/`（端口 **`8000`**）+ `backend/shared/auth_client.py` + `backend/junqin_service/`（端口 **`8001`**，顶层 `main.py` 与 `GET /health`）；全接口重构为 **`/api/junqin/*`** + **`{"code": 0, "message": "ok", "data": ...}`**（错误码 `4001`/`4003`/`5000`），移除 `/api/v1/*`。 |
 | **4. 数据库与跨组 Mock** | 基于团队 35 表 `docs/db_init.sql` + `docs/db_seed.sql`，复用 **张明宇 / 陈顾问 / 林班主任 / 张经理 / 系统管理员** 统一测试账号；退役 `mock_audit_ai_log` 改对齐正式 **`ai_audit_log`**；跨组审计/通知受根目录 `.env` 的 `MOCK_BASE_SERVICES` 控制。 |
@@ -155,10 +155,10 @@ EducationServiceSystem/
 
 ## 五、质量把关、审查与推送节奏
 
-1. **Git 基线与隔离初始化**：完成 `origin/dev` 对齐、可复用底座推入 `dev`、个人分支 `junqin` 切出与环境隔离。
+1. **Git 基线与隔离初始化**：完成 `origin/dev` 对齐、可复用底座推入 `dev`、清理 `origin/feat` 后切出规范分支 `feat/junqin`（保留 `junqin` 作备份）与环境隔离。
 2. **工程落地与自测**：完成数据库重建、网关、业务后端、轻量前端适配与 Dify 5 份 DSL，自测通过 `ruff`、`pytest`（77 passed）、双端口实机冒烟及 Playwright 界面校验。
 3. **独立审计与 Review**：核查工作区隔离、`TEAM_DEV_GUIDE.md` 契约合规性、无过度防御性代码、无密钥泄露。
-4. **提交与推送**：以 `<type>(junqin): <描述>` 规范提交到 `junqin`，并推送 `git push origin junqin`。
+4. **提交与推送**：以 `<type>(junqin): <描述>` 规范提交到 `feat/junqin`，并推送 `git push origin feat/junqin`。
 
 ---
 
@@ -178,9 +178,9 @@ EducationServiceSystem/
 ### 6.2 团队 6 人远端进度对齐（基于 `origin/*` 分支实况）
 | 成员 | 远端分支 | 最新提交 | 当前客观进展 | 与俊钦联调依赖 |
 | :--- | :--- | :--- | :--- | :--- |
-| **俊钦 (`junqin`)** | `origin/dev` / `origin/junqin` | `ef90f96` / `925784a` | 底座已合入 `dev`，个人模块与自测全部通过 | 输出网关与统一鉴权上下文底座 |
-| **杨泽楠 (`zenan`)** | `origin/zenan` | `1b9d669` | 已上传个人 DDL、测试数据与环境变量模板 | 前端 `M1`/`M3` 占位后续接 `8002` |
-| **吕庆 (`lvqing`)** | `origin/lvqing` | `902bd11` | 处于初始基线，尚未推送业务代码 | 后续联调模型降级（`8003`）与客服入口 |
+| **俊钦 (`junqin`)** | `origin/dev` / `origin/feat/junqin`（原 `origin/junqin` 暂留备份） | `183b14f` / `b0f905c` | 底座与迁移指南已合入 `dev`，个人模块、自测与走查修缮均已就绪 | 输出网关与统一鉴权上下文底座 |
+| **杨泽楠 (`zenan`)** | `origin/zenan`（另 `origin/master` `3db4ce7` 含 `zenan_service` 等） | `1b9d669` | `origin/zenan` 含 DDL/测试数据；`origin/master` 已有部分后端/Dify 代码，待按指南迁至 `feat/zenan` 并合 `dev` | 前端 `M1`/`M3` 占位后续接 `8002` |
+| **吕庆 (`lvqing`)** | `origin/lvqing`（另 `origin/master` `3db4ce7` 含 `lvqing_service`） | `902bd11` | `origin/lvqing` 处于基线；`origin/master` 已有部分后端代码，待按指南迁至 `feat/lvqing` 并合 `dev` | 后续联调模型降级（`8003`）与客服入口 |
 | **文浩 (`wenhao`)** | `origin/wenhao` | `902bd11` | 处于初始基线，尚未推送业务代码 | **核心依赖**：通知中心 `M0-08`（`8004`），当前走 Mock |
 | **俊杰 (`junjie`)** | `origin/junjie` | `902bd11` | 处于初始基线，尚未推送业务代码 | **核心依赖**：写前审计 `M0-04`（`8005`），当前走 Mock |
 | **齐镁 (`qimei`)** | `origin/qimei_1217` | `902bd11` | 处于初始基线，尚未推送业务代码 | 共用学生域只读联动与 `8006` 网关预留 |
