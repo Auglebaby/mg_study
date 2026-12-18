@@ -391,6 +391,8 @@ class WriteOpsService:
             # 审计通过 → 执行写库
             try:
                 result = action.apply(session, plan, operator)
+                if log.target_id is None:
+                    log.target_id = _int_or_none(action.resolve_target_id(result))
             except WriteOpsError as exc:
                 session.rollback()
                 data = self._mark_failed(log.request_id, exc.message, "execute_failed", req.operator_id, code=exc.code)

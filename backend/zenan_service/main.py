@@ -23,6 +23,7 @@ from backend.zenan_service.routers.batch import router as batch_router  # noqa: 
 from backend.zenan_service.routers.audit import router as audit_router  # noqa: E402
 from backend.zenan_service.routers.compliance import router as compliance_router  # noqa: E402
 from backend.zenan_service.routers.dedupe import router as dedupe_router  # noqa: E402
+from backend.zenan_service.routers.leads import router as leads_router  # noqa: E402
 from backend.zenan_service.routers.extraction import compat_router as extraction_compat_router, router as extraction_router  # noqa: E402
 from backend.zenan_service.routers.profile import router as profile_router  # noqa: E402
 from backend.zenan_service.routers.reviews import router as reviews_router  # noqa: E402
@@ -36,6 +37,7 @@ from backend.zenan_service.services.audit_service import AuditService  # noqa: E
 from backend.zenan_service.services.batch_service import BatchService  # noqa: E402
 from backend.zenan_service.services.compliance_service import ComplianceService  # noqa: E402
 from backend.zenan_service.services.extraction_service import ExtractionService  # noqa: E402
+from backend.zenan_service.services.lead_service import LeadService  # noqa: E402
 from backend.zenan_service.services.pii_mask import mask_output  # noqa: E402
 from backend.zenan_service.services.profile_rule_service import ProfileRuleService  # noqa: E402
 from backend.zenan_service.services.profile_evidence_service import ProfileEvidenceService  # noqa: E402
@@ -73,6 +75,7 @@ def create_app(
     compliance_service: Optional[ComplianceService] = None,
     stats_service: Optional[StatsService] = None,
     batch_service: Optional[BatchService] = None,
+    lead_service: Optional[LeadService] = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     app = FastAPI(title="zenan_service", version=settings.service_version)
@@ -129,6 +132,8 @@ def create_app(
             profile_evidence_service,
             report_service,
         )
+    if lead_service is None:
+        lead_service = LeadService(settings, db, extraction_service)
     app.state.settings = settings
     app.state.audit_service = audit_service
     app.state.db = db
@@ -143,6 +148,7 @@ def create_app(
     app.state.compliance_service = compliance_service
     app.state.stats_service = stats_service
     app.state.batch_service = batch_service
+    app.state.lead_service = lead_service
     app.include_router(audit_router)
     app.include_router(write_ops_router)
     app.include_router(sources_router)
@@ -156,6 +162,7 @@ def create_app(
     app.include_router(compliance_router)
     app.include_router(stats_router)
     app.include_router(batch_router)
+    app.include_router(leads_router)
 
     # M1-08 输出统一脱敏：所有 JSON 响应默认将手机号/邮箱/证件号等替换为掩码。
     # 明文揭示接口 /api/zenan/compliance/reveal 豁免（它自己负责角色/目的/授权校验与留痕）。
@@ -213,6 +220,7 @@ def create_app(
                 "compliance": "enabled",
                 "effect_stats": "enabled",
                 "batch_jobs": "enabled",
+                "leads": "enabled",
                 "llm_extract_mode": "mock" if settings.mock_base_services else "dify",
             },
         }

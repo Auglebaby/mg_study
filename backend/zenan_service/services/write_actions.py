@@ -181,6 +181,10 @@ class WriteAction(ABC):
     def apply(self, session: Session, plan: WritePlan, operator: OperatorContext) -> dict[str, Any]:
         """在调用方事务内执行写库，不 commit；返回值会写入 result_json。"""
 
+    def resolve_target_id(self, result: dict[str, Any]) -> Any:
+        """执行后从结果中解析新建目标的主键（默认无，适合 create 类 Action）。"""
+        return None
+
     def build_compensate_plan(
         self,
         session: Session,

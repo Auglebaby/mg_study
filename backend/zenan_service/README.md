@@ -1,6 +1,6 @@
-# zenan_service — 独立模型审计 + 写操作安全 + 信息抽取 + 画像规则引擎 + 产品推荐 + 人工复核 + 结果输出 + 查重归并 + 合规脱敏 + 效果统计 + 批量任务服务
+# zenan_service — 独立模型审计 + 写操作安全 + 信息抽取 + 画像规则引擎 + 产品推荐 + 人工复核 + 结果输出 + 查重归并 + 合规脱敏 + 效果统计 + 批量任务 + 意向客户服务
 
-智选留学平台的应用服务之一（紫南同学负责，端口 `8002`），包含十二个功能模块：
+智选留学平台的应用服务之一（紫南同学负责，端口 `8002`），包含十五个功能模块：
 
 1. **EX-01 独立模型审计**：在主模型（M1/M2/M3…）完成操作后，由**独立审计模型**只读复核，返回 `approved` / `rejected` / `pending`；只有 `approved` 才允许调用方继续写库。审计模型**不直连大模型**，走 Dify 共享实例里的 `EX-01_audit_review` 工作流（模型走 Dify 的模型配置）。Dify 侧文件见 `dify/zenan/EX-01_audit_review.yml`，使用说明见 `dify/zenan/README.md`。
 2. **M3-12 写操作安全机制**：所有改库操作走「预案 preview（只读）→ 用户确认 confirm（一次性令牌）→ 独立模型审计 → 事务写库 → 操作日志 → 可选补偿」。助手（LLM）只能生成预案，不能直接写库。
@@ -14,6 +14,9 @@
 10. **M1-08 数据脱敏与合规**：所有 JSON 列表/详情/日志响应与 Excel 导出统一脱敏（手机号/邮箱/证件号/微信等，兼容各服务字段名）；按角色控制查看权限，明文仅在 admin/manager + 处理目的 + 有效授权时经 reveal 接口返回并留痕；客户数据授权登记/撤销/有效期；研判原始文件与日志留存期配置与到期清理（dry_run/执行）。
 11. **M1-09 效果统计与规则迭代**：只读统计处理量、符合率、字段缺失率、人工改判率、各规则触发分布；按 ISO 周输出误判 badcase；把候选规则（`rule_content` 或规则库 `rule_id`）回放到历史快照做对比回测（不改库、不写审计）。
 12. **M1-10 批量任务与失败处理**：大批量 Excel/CSV（按行）与 PDF/文档（按文件）建异步批量任务并轮询进度；单条失败隔离（独立 try/except + 独立事务）；只重试失败条目（`attempts` 留痕）；失败清单导出 Excel（输入摘要脱敏）。
+13. **M3-01 意向客户录入**：文本/语音录入预览（复用 M1-02 抽取与 Dify ASR），映射为 `crm.lead.create` 写操作参数；经 M3-12 网关「预览 → 用户确认 → EX-01 审计 → 执行」写入 `crm_lead`，校验必填/跟进人权限、姓名+手机号重复默认阻断、生成录入回执 `CJ-xxxxxx` 与 `create` 状态历史。
+14. **M3-02 意向客户查询**：按角色可见范围（admin/manager 全部、team_leader 同部门、employee 本人）查询线索列表/详情/字段字典，支持常规条件筛选与自然语言查询（手机号/姓名/状态/国家/我的客户/按最近跟进），详情聚合画像摘要、最新报告、跟进记录与状态历史。
+15. **M3-03 状态更新与历史**：`crm.lead.update_status` 写操作，严格状态机 `new→contacting→qualified→signed`（任意非终态→lost，流失必填原因、终态不可改），高风险流转必填业务理由；角色/归属校验；每次变化经网关留痕，可查完整状态历史（含 create 事件）。
 
 > 面向使用者的操作说明：
 > - EX-01：[docs/模块功能使用说明/EX-01_独立模型审计_使用说明.md](../../docs/模块功能使用说明/EX-01_独立模型审计_使用说明.md)
@@ -28,6 +31,9 @@
 > - M1-08：[docs/模块功能使用说明/M1-08_数据脱敏与合规_使用说明.md](../../docs/模块功能使用说明/M1-08_数据脱敏与合规_使用说明.md)
 > - M1-09：[docs/模块功能使用说明/M1-09_效果统计与规则迭代_使用说明.md](../../docs/模块功能使用说明/M1-09_效果统计与规则迭代_使用说明.md)
 > - M1-10：[docs/模块功能使用说明/M1-10_批量任务与失败处理_使用说明.md](../../docs/模块功能使用说明/M1-10_批量任务与失败处理_使用说明.md)
+> - M3-01：[docs/模块功能使用说明/M3-01_意向客户录入_使用说明.md](../../docs/模块功能使用说明/M3-01_意向客户录入_使用说明.md)
+> - M3-02：[docs/模块功能使用说明/M3-02_意向客户查询_使用说明.md](../../docs/模块功能使用说明/M3-02_意向客户查询_使用说明.md)
+> - M3-03：[docs/模块功能使用说明/M3-03_状态更新与历史_使用说明.md](../../docs/模块功能使用说明/M3-03_状态更新与历史_使用说明.md)
 
 ## 调用链
 
@@ -319,7 +325,26 @@
 - 每条独立异常隔离与独立事务，单条失败不拖垮整批；运行中重试 → 409/`4090`；已结束任务取消 → 400/`4001`。
 - 边界：后台线程在服务进程内，重启后未完成的 `running` 任务不会自动续跑；任务历史无自动清理；批量接口未接入登录态鉴权（沿用现有路由风格）。
 
-其他接口：`GET /health` 返回 `{"code":0,"message":"ok","data":{"status":"ok","service":"zenan_service","version":"0.1.0","audit_mode":"mock|dify","audit_app":"EX-01_audit_review","write_ops":"enabled","source_input":"enabled","extraction":"enabled","profile_rule_engine":"enabled","product_recommendation":"enabled","profile_review":"enabled","result_output":"enabled","compliance":"enabled","effect_stats":"enabled","batch_jobs":"enabled","llm_extract_mode":"mock|dify"}}`。
+## 接口：M3-01 意向客户录入 / M3-02 查询 / M3-03 状态更新与历史
+
+前缀 `/api/zenan/leads`：
+
+| 接口 | 方法 | 作用 |
+| --- | --- | --- |
+| `/intake/preview` | POST | 文本录入预览（只读）：抽取+字段映射+必填/重复校验，输出 `write_op.params`（`crm.lead.create`） |
+| `/intake/voice/preview` | POST | 语音录入预览（multipart `file`）：Dify ASR 转写后同上，不持久化 |
+| `/search` | GET / POST | 自然语言查询（手机号/姓名/状态/国家/mine/最近排序；规则解析，不调 LLM） |
+| `` | GET | 条件列表查询（name/phone/owner_employee_id/status/intended_country/时间/keyword/mine/include_merged/分页） |
+| `/{lead_id}` | GET | 线索详情（含 owner、profile 摘要、latest_report、follow_ups、status_history） |
+| `/{lead_id}/history` | GET / POST | 状态历史（`crm.lead.create` 与 `crm.lead.update_status` 的已执行记录） |
+| `/meta/fields` | GET | 画像字段顺序与学段字典 |
+
+- 写操作（走 M3-12 网关）：录入用 `crm.lead.create`（params 见使用说明；姓名+手机号命中重复默认阻断，需显式 `allow_duplicate=true`；employee 只能把跟进人设为自己；risk=medium）；状态更新用 `crm.lead.update_status`（`new→contacting→qualified→signed`、任意非终态→lost；lost 必填 `lost_reason`；`qualified→signed`/`→lost` 为高风险必填业务理由；employee 只能操作本人线索）。
+- 可见范围服务端强制：admin/manager 全部；team_leader 同部门员工名下线索（无部门 4030）；employee 仅本人；student 不可查。
+- 新建线索后网关会回填 `write_operation_log.target_id`，因此 `status_history` 中包含 `action=create`（`from_status=null→new`）。
+- 详情/历史/列表响应中的手机号等仍经全局脱敏中间件；生成写操作预案时需使用原始明文，不要用响应中的掩码值。
+
+其他接口：`GET /health` 返回 `{"code":0,"message":"ok","data":{"status":"ok","service":"zenan_service","version":"0.1.0","audit_mode":"mock|dify","audit_app":"EX-01_audit_review","write_ops":"enabled","source_input":"enabled","extraction":"enabled","profile_rule_engine":"enabled","product_recommendation":"enabled","profile_review":"enabled","result_output":"enabled","compliance":"enabled","effect_stats":"enabled","batch_jobs":"enabled","leads":"enabled","llm_extract_mode":"mock|dify"}}`。
 
 ## 配置
 
@@ -373,7 +398,7 @@ cd backend\zenan_service; python main.py
 ## 验证
 
 ```powershell
-# 1. 单测（156 项：EX-01 审计 + M3-12 写操作安全 + M1-01/M1-02 输入抽取 + M1-03 画像规则引擎与证据账本 + M1-04 推荐 + M1-05 人工复核 + M1-06 报告导出与回写 + M1-07 查重归并 + M1-08 脱敏合规 + M1-09 效果统计与回测 + M1-10 批量任务与失败处理）
+# 1. 单测（165 项：EX-01 审计 + M3-12 写操作安全 + M1-01/M1-02 输入抽取 + M1-03 画像规则引擎与证据账本 + M1-04 推荐 + M1-05 人工复核 + M1-06 报告导出与回写 + M1-07 查重归并 + M1-08 脱敏合规 + M1-09 效果统计与回测 + M1-10 批量任务与失败处理 + M3-01/M3-02/M3-03 意向客户服务）
 python -m pytest backend\zenan_service\tests -q
 
 # 2. 健康检查（Mock 模式下 audit_mode=mock）
@@ -409,13 +434,14 @@ Invoke-RestMethod "http://127.0.0.1:8002/api/zenan/profile/rules?status=1"
 ## 已知边界
 
 - `audit_log_id` 由本服务 `AuditService` 落库 `ai_audit_log`（先插 pending 行拿 id，模型判定后回填结论与脱敏快照；写库失败不阻断审计，返回 null 并记日志）。写操作侧确认时会回填 `write_operation_log.audit_log_id`。`ai_audit_log` 表 Owner 仍是 `junjie`，联调时以其 `/api/junjie/audit/check` 为最终口径。
-- 写操作网关已内置 Action：`crm_lead` 状态流转（`crm.lead.update_status`）、`profile.field.update`、`profile.merge`、`profile.review.decide`、`profile.rule.update`（`services/profile_actions.py`）；其他改库动作按 `services/write_actions.py` 的 `WriteAction` 协议新增并注册到 `ActionRegistry`（只写 Owner 自己的表）。plan 的 `scope` 字段会进指纹和审计 payload，新增动作必须如实声明受影响表。
+- 写操作网关已内置 Action：`crm_lead` 状态流转（`crm.lead.update_status`）、新建线索（`crm.lead.create`）、报告回写（`crm.lead.upsert_from_report`）、查重合并（`crm.lead.merge`）、`profile.field.update`、`profile.merge`、`profile.review.decide`、`profile.rule.update`；其他改库动作按 `services/write_actions.py` 的 `WriteAction` 协议新增并注册到 `ActionRegistry`（只写 Owner 自己的表）。plan 的 `scope` 字段会进指纹和审计 payload，新增动作必须如实声明受影响表。
 - M1 阶段输入的文件/音频不落盘（不留 `file_url`），需要留档/回放后续再补；Excel/CSV 导入暂未做行级必填列校验与失败清单；PDF 仅支持文字版（不做 OCR）；LLM 抽取走 Dify EX-02 工作流（`dify/zenan/EX-02_profile_extract.yml`），已在本地真实 Dify 实例联调（模型 `deepseek-v4-flash`）；语音转写走 Dify 内置 `/audio-to-text`，依赖 Dify 工作空间已配置默认 STT 模型。
 - M1-03 二期已交付：证据账本 `profile_evidence`、评估快照 `profile_eval_snapshot`、M1-02 自动写证据与缓存回写、`profile.field.update` / `profile.merge` 两个写操作、只读查询接口；M1-04 推荐已交付；历史快照/证据自动清理未做。
 - M1-05 已交付：抽样复核、人工复核任务与结论、误判样本集、规则修改草案（EX-04）与 `profile.rule.update` 写操作；真实 Dify/MySQL 冒烟已通过（冒烟数据已清理，规则 v1.0.0 保持启用）。未做定时抽样、前端复核卡片、规则库回滚 UI。
 - M1-06 已交付：报告生成/落库、16 列 Excel 导出、EX-05 润色与模板回退、`crm.lead.upsert_from_report` 回写动作；真实 Dify 下 EX-05 部分请求偶发 `invalid_output`（自动回退模板，重试即可）；未做前端报告页/确认卡片、Word/PDF 模板、润色自动重试、报告定时生成。
 - M1-10 已交付：批量任务（`batch_job`/`batch_job_item`）、Excel/CSV 按行与文件按个的 `extract_source`、`evaluate_subject`、`generate_report`、后台线程执行、进度轮询、失败隔离、失败重试（`attempts` 留痕）、取消、失败清单 xlsx 导出；真实 MySQL + Dify 冒烟已通过（冒烟数据已清理）。未做前端进度/下载页、任务历史清理、跨进程调度与重启续跑、并发度配置。
 - M1-04 已交付：产品目录（代码静态）与动态推荐接口；未做 RAG 产品问答（产品目录体量小，先用代码保证确定性）；推荐接口当前未接入登录态鉴权，`external` 视角不返回内部维度权重/规则 id。
+- M3-01/M3-02/M3-03 已交付：意向客户录入预览（文本/语音 + Dify EX-02/ASR）、`crm.lead.create` 写操作（重复默认阻断、跟进人权限、录入回执、`create` 状态历史）、条件列表/详情/字段字典、自然语言查询（规则解析）、角色可见范围（admin/manager 全部、team_leader 同部门、employee 本人）、`crm.lead.update_status` 状态机与完整状态历史；真实 MySQL + Dify 联调通过（冒烟数据已清理）。未做前端客户列表/确认卡片、聊天编排层工具封装、自然语言接 LLM。
 - 单测在 SQLite 上验证；`sql/zenan_ddl.sql`、规则同步与写操作/审计冒烟已在本地真实 MySQL 8.0（`education_service_demo`）执行；多进程并发压测未做。
 - 聊天意图识别、确认回合处理器、前端确认卡片不在本服务；LLM 只能调 `preview`，`confirm`/`cancel`/`compensate` 由编排层或管理员调用。
 - 补偿不是无限制回滚：仅支持 Action 声明可逆的更新，要求窗口内、当前状态未漂移；insert/delete 等不在默认可逆范围。
