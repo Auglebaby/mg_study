@@ -1,4 +1,6 @@
+import runpy
 import sys
+from unittest.mock import patch
 
 import httpx
 from fastapi.testclient import TestClient
@@ -10,6 +12,18 @@ sys.path.insert(0, str(BASE.parent))
 from gateway import main as gateway
 
 client = TestClient(gateway.app)
+
+
+def test_gateway_host(monkeypatch):
+    monkeypatch.setattr("dotenv.load_dotenv", lambda path: None)
+    monkeypatch.delenv("GATEWAY_HOST", raising=False)
+    with patch("uvicorn.run") as run:
+        runpy.run_path(gateway.__file__, run_name="__main__")
+        assert run.call_args.kwargs["host"] == "127.0.0.1"
+
+        monkeypatch.setenv("GATEWAY_HOST", "0.0.0.0")
+        runpy.run_path(gateway.__file__, run_name="__main__")
+        assert run.call_args.kwargs["host"] == "0.0.0.0"
 
 
 def test_health_and_routes(monkeypatch):
