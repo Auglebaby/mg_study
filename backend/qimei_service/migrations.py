@@ -51,6 +51,30 @@ EXTRA_COLUMNS: dict[str, dict[str, str]] = {
     },
     "application_progress": {
         "sla_days": "INT NOT NULL DEFAULT 7",
+        "country": "VARCHAR(64)",
+        "degree": "VARCHAR(64)",
+        "intake": "VARCHAR(64)",
+        "application_no": "VARCHAR(128)",
+        "portal_url": "VARCHAR(512)",
+        "submitted_at": "DATETIME",
+        "submitted_by": "BIGINT",
+        "confirmation_email": "VARCHAR(255)",
+        "app_status": "VARCHAR(16) NOT NULL DEFAULT 'active'",
+        "notes": "TEXT",
+        "priority": "VARCHAR(16) DEFAULT 'normal'",
+    },
+    "student_document": {
+        "outline": "TEXT",
+        "ai_generated": "INT NOT NULL DEFAULT 0",
+        "ai_model": "VARCHAR(128)",
+        "strategy_id": "BIGINT",
+        "contributors": "JSON",
+        "authenticity_confirmed": "INT NOT NULL DEFAULT 0",
+        "authenticity_confirmed_by": "BIGINT",
+        "authenticity_confirmed_at": "DATETIME",
+    },
+    "student_guardian_authorization": {
+        "visible_scopes": "JSON",
     },
 }
 
@@ -127,11 +151,11 @@ def run_migrations() -> None:
 
     # 3) 初始化知识库/推送内容/政策/视频等默认数据（幂等，不覆盖已有数据）
     try:
-        from services.ops_service import seed_defaults
+        from services.seed_service import seed_all
         from db import SessionLocal
 
         with SessionLocal() as db:
-            result = seed_defaults(db)
+            result = seed_all(db)
         logger.info("默认数据初始化: %s", result)
     except Exception:  # pragma: no cover - 种子数据失败不应阻塞服务启动
         logger.exception("初始化默认数据失败")

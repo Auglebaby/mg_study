@@ -187,6 +187,18 @@ class ApplicationProgress(Base):
     handler_id: Mapped[int | None] = mapped_column(BigInteger)
     # P0 阳光服务链：节点 SLA 天数（超时预警），startup 自动补列
     sla_days: Mapped[int] = mapped_column(Integer, nullable=False, default=7)
+    # 五大痛点：申请管理中心（国家/学位/入学季/申请编号/网申留痕/确认邮件等），startup 自动补列
+    country: Mapped[str | None] = mapped_column(String(64))
+    degree: Mapped[str | None] = mapped_column(String(64))
+    intake: Mapped[str | None] = mapped_column(String(64))
+    application_no: Mapped[str | None] = mapped_column(String(128))
+    portal_url: Mapped[str | None] = mapped_column(String(512))
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime)
+    submitted_by: Mapped[int | None] = mapped_column(BigInteger)
+    confirmation_email: Mapped[str | None] = mapped_column(String(255))
+    app_status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    notes: Mapped[str | None] = mapped_column(Text)
+    priority: Mapped[str | None] = mapped_column(String(16), default="normal")
     create_time: Mapped[datetime] = _ct()
     update_time: Mapped[datetime] = _ut()
 
@@ -604,6 +616,8 @@ class StudentGuardianAuthorization(Base):
     authorized_by: Mapped[int | None] = mapped_column(BigInteger)
     authorized_at: Mapped[datetime | None] = mapped_column(DateTime)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # 可见范围（progress/documents/tasks/materials/applications/communications/fees/offers/predeparture）
+    visible_scopes: Mapped[list | None] = mapped_column(JSON)
     create_time: Mapped[datetime] = _ct()
     update_time: Mapped[datetime] = _ut()
 
@@ -672,6 +686,15 @@ class StudentDocument(Base):
     rejected_by_role: Mapped[str | None] = mapped_column(String(16))
     reject_reason: Mapped[str | None] = mapped_column(Text)
     uploaded_by: Mapped[int | None] = mapped_column(BigInteger)
+    # 五大痛点：AI+顾问审核协作 / 结构化纲要 / 真实性确认 / 贡献者
+    outline: Mapped[str | None] = mapped_column(Text)
+    ai_generated: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    ai_model: Mapped[str | None] = mapped_column(String(128))
+    strategy_id: Mapped[int | None] = mapped_column(BigInteger)
+    contributors: Mapped[list | None] = mapped_column(JSON)
+    authenticity_confirmed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    authenticity_confirmed_by: Mapped[int | None] = mapped_column(BigInteger)
+    authenticity_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime)
     create_time: Mapped[datetime] = _ct()
     update_time: Mapped[datetime] = _ut()
 
@@ -714,6 +737,474 @@ class StudentConsultantHandover(Base):
     update_time: Mapped[datetime] = _ut()
 
 
+# ============================================================
+# 五大痛点扩展：透明申请管理中心 / 数字档案团队 / AI 文书 / 全生命周期 / 透明收费与质量
+# ============================================================
+class StudentProfileDetail(Base):
+    """学生数字档案扩展：学术背景、语言成绩、经历、目标与优劣势（学生确认后生效）。"""
+
+    __tablename__ = "student_profile_detail"
+
+    id: Mapped[int] = _id()
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, unique=True, index=True)
+    gpa: Mapped[str | None] = mapped_column(String(32))
+    language_scores: Mapped[dict | None] = mapped_column(JSON)
+    academic_background: Mapped[str | None] = mapped_column(Text)
+    experiences: Mapped[list | None] = mapped_column(JSON)
+    career_goal: Mapped[str | None] = mapped_column(String(255))
+    target_country: Mapped[str | None] = mapped_column(String(64))
+    target_major: Mapped[str | None] = mapped_column(String(128))
+    strengths: Mapped[str | None] = mapped_column(Text)
+    weaknesses: Mapped[str | None] = mapped_column(Text)
+    source_notes: Mapped[str | None] = mapped_column(Text)
+    confirmed_by_student: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    updated_by: Mapped[int | None] = mapped_column(BigInteger)
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
+class StudentTeamMember(Base):
+    """学生服务团队：主顾问 / 文书顾问 / 申请顾问 / AI 助手 / 班主任。"""
+
+    __tablename__ = "student_team_member"
+    __table_args__ = (
+        UniqueConstraint("student_id", "user_id", "team_role", name="uk_student_team_member"),
+    )
+
+    id: Mapped[int] = _id()
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    user_id: Mapped[int | None] = mapped_column(BigInteger, index=True)  # AI 助手可为 None
+    team_role: Mapped[str] = mapped_column(String(32), nullable=False, default="consultant")
+    is_primary: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    assigned_by: Mapped[int | None] = mapped_column(BigInteger)
+    assigned_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    note: Mapped[str | None] = mapped_column(Text)
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
+class StudentApplicationTask(Base):
+    """申请任务/待办：负责人、截止时间、状态、操作记录（AI 纪要可生成待办草稿）。"""
+
+    __tablename__ = "student_application_task"
+
+    id: Mapped[int] = _id()
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    application_id: Mapped[int | None] = mapped_column(BigInteger, index=True)
+    task_type: Mapped[str] = mapped_column(String(32), nullable=False, default="other")
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    owner_id: Mapped[int | None] = mapped_column(BigInteger, index=True)
+    due_at: Mapped[datetime | None] = mapped_column(DateTime)
+    priority: Mapped[str] = mapped_column(String(16), nullable=False, default="normal")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="todo")
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    result: Mapped[str | None] = mapped_column(Text)
+    student_visible: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    reminder_sent_date: Mapped[date | None] = mapped_column(Date)
+    created_by: Mapped[int | None] = mapped_column(BigInteger)
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
+class StudentMaterial(Base):
+    """申请材料库：成绩单/语言成绩/推荐信等，版本管理 + 来源 + 核验与提交状态。"""
+
+    __tablename__ = "student_material"
+
+    id: Mapped[int] = _id()
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    application_id: Mapped[int | None] = mapped_column(BigInteger, index=True)
+    material_type: Mapped[str] = mapped_column(String(32), nullable=False, default="other")
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    version_no: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    file_url: Mapped[str | None] = mapped_column(String(512))
+    content: Mapped[str | None] = mapped_column(Text)
+    source: Mapped[str] = mapped_column(String(32), nullable=False, default="student")
+    verify_status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    verify_note: Mapped[str | None] = mapped_column(Text)
+    submit_status: Mapped[str] = mapped_column(String(16), nullable=False, default="not_submitted")
+    submit_deadline: Mapped[date | None] = mapped_column(Date)
+    is_current: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    previous_id: Mapped[int | None] = mapped_column(BigInteger)
+    uploaded_by: Mapped[int | None] = mapped_column(BigInteger)
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
+class StudentApplicationEmail(Base):
+    """申请邮箱协作授权：学生保留邮箱主体控制权，顾问经授权协助并同步重要往来。"""
+
+    __tablename__ = "student_application_email"
+
+    id: Mapped[int] = _id()
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    application_id: Mapped[int | None] = mapped_column(BigInteger)
+    email_address: Mapped[str] = mapped_column(String(255), nullable=False)
+    owner_type: Mapped[str] = mapped_column(String(16), nullable=False, default="student")
+    authorization_status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    authorization_scope: Mapped[str | None] = mapped_column(String(255))
+    authorized_by: Mapped[int | None] = mapped_column(BigInteger)
+    authorized_at: Mapped[datetime | None] = mapped_column(DateTime)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime)
+    note: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[int | None] = mapped_column(BigInteger)
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
+class StudentEmailDigest(Base):
+    """申请邮箱重要往来摘要（截止/面试/补件/Offer 等），学生可确认已读。"""
+
+    __tablename__ = "student_email_digest"
+
+    id: Mapped[int] = _id()
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    application_id: Mapped[int | None] = mapped_column(BigInteger)
+    email_account_masked: Mapped[str | None] = mapped_column(String(128))
+    subject: Mapped[str] = mapped_column(String(255), nullable=False)
+    sender_masked: Mapped[str | None] = mapped_column(String(255))
+    category: Mapped[str] = mapped_column(String(32), nullable=False, default="other")
+    summary: Mapped[str | None] = mapped_column(Text)
+    body_excerpt: Mapped[str | None] = mapped_column(Text)
+    received_at: Mapped[datetime | None] = mapped_column(DateTime)
+    action_required: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    acknowledged: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime)
+    acknowledged_by: Mapped[int | None] = mapped_column(BigInteger)
+    source: Mapped[str] = mapped_column(String(32), nullable=False, default="manual")
+    related_email_id: Mapped[int | None] = mapped_column(BigInteger)
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
+class StudentCommunicationRecord(Base):
+    """沟通记录与 AI 纪要：学生日志/顾问纪要，AI 摘要人工核对后归档。"""
+
+    __tablename__ = "student_communication_record"
+
+    id: Mapped[int] = _id()
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    application_id: Mapped[int | None] = mapped_column(BigInteger)
+    channel: Mapped[str] = mapped_column(String(16), nullable=False, default="wechat")
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    content: Mapped[str | None] = mapped_column(Text)
+    occurred_at: Mapped[datetime | None] = mapped_column(DateTime)
+    recorded_by: Mapped[int | None] = mapped_column(BigInteger)
+    participants: Mapped[str | None] = mapped_column(String(255))
+    ai_summary: Mapped[str | None] = mapped_column(Text)
+    ai_summary_confirmed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    confirmed_by: Mapped[int | None] = mapped_column(BigInteger)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    todos: Mapped[list | None] = mapped_column(JSON)
+    decisions: Mapped[list | None] = mapped_column(JSON)
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="manual")
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
+class StudentDocumentStrategy(Base):
+    """按项目制定的文书策略：项目关注能力、真实证据、核心主题、避免重复。"""
+
+    __tablename__ = "student_document_strategy"
+
+    id: Mapped[int] = _id()
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    application_id: Mapped[int | None] = mapped_column(BigInteger)
+    doc_type: Mapped[str] = mapped_column(String(32), nullable=False, default="personal_statement")
+    core_theme: Mapped[str | None] = mapped_column(String(255))
+    target_abilities: Mapped[list | None] = mapped_column(JSON)
+    evidence: Mapped[list | None] = mapped_column(JSON)
+    avoid_duplication: Mapped[str | None] = mapped_column(Text)
+    content: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft")
+    created_by: Mapped[int | None] = mapped_column(BigInteger)
+    confirmed_by: Mapped[int | None] = mapped_column(BigInteger)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
+class StudentCompetitivenessAnalysis(Base):
+    """竞争力分析：学术基础/实践成果/专业匹配/差异化亮点/短板与补强，标注依据与不确定性。"""
+
+    __tablename__ = "student_competitiveness_analysis"
+
+    id: Mapped[int] = _id()
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    application_id: Mapped[int | None] = mapped_column(BigInteger)
+    summary: Mapped[str | None] = mapped_column(Text)
+    result: Mapped[dict | None] = mapped_column(JSON)
+    basis: Mapped[list | None] = mapped_column(JSON)
+    uncertainty: Mapped[str | None] = mapped_column(Text)
+    model_used: Mapped[str | None] = mapped_column(String(128))
+    is_fallback: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft")
+    confirmed_by: Mapped[int | None] = mapped_column(BigInteger)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_by: Mapped[int | None] = mapped_column(BigInteger)
+    create_time: Mapped[datetime] = _ct()
+
+
+class StudentAuthenticityCheck(Base):
+    """材料/文书真实性审核：学生真实性声明、顾问一致性核对、来源记录与疑点。"""
+
+    __tablename__ = "student_authenticity_check"
+
+    id: Mapped[int] = _id()
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    target_type: Mapped[str] = mapped_column(String(16), nullable=False)  # document/material
+    target_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    student_declaration: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    declaration_text: Mapped[str | None] = mapped_column(Text)
+    declaration_at: Mapped[datetime | None] = mapped_column(DateTime)
+    consistency_status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    issue_detail: Mapped[str | None] = mapped_column(Text)
+    checked_by: Mapped[int | None] = mapped_column(BigInteger)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime)
+    source_evidence: Mapped[list | None] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
+class StudentLifecycle(Base):
+    """学生全生命周期阶段：规划/背景准备/申请准备/申请跟进/入学准备/海外成长。"""
+
+    __tablename__ = "student_lifecycle"
+
+    id: Mapped[int] = _id()
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, unique=True, index=True)
+    current_stage: Mapped[str] = mapped_column(String(32), nullable=False, default="planning")
+    stage_started_at: Mapped[datetime | None] = mapped_column(DateTime)
+    notes: Mapped[str | None] = mapped_column(Text)
+    updated_by: Mapped[int | None] = mapped_column(BigInteger)
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
+class StudentStageDeliverable(Base):
+    """各阶段交付物与验收标准（学生验收）。"""
+
+    __tablename__ = "student_stage_deliverable"
+
+    id: Mapped[int] = _id()
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    stage: Mapped[str] = mapped_column(String(32), nullable=False, default="planning")
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    acceptance_criteria: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    delivered_by: Mapped[int | None] = mapped_column(BigInteger)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime)
+    accepted_by_student: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime)
+    reject_reason: Mapped[str | None] = mapped_column(Text)
+    evidence_url: Mapped[str | None] = mapped_column(String(512))
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
+class StudentOffer(Base):
+    """Offer 管理：录取结果、押金/接受截止、奖学金、学生决定。"""
+
+    __tablename__ = "student_offer"
+
+    id: Mapped[int] = _id()
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    application_id: Mapped[int | None] = mapped_column(BigInteger)
+    school: Mapped[str] = mapped_column(String(255), nullable=False)
+    program: Mapped[str | None] = mapped_column(String(255))
+    country: Mapped[str | None] = mapped_column(String(64))
+    result_type: Mapped[str] = mapped_column(String(16), nullable=False, default="offer")
+    scholarship: Mapped[str | None] = mapped_column(String(255))
+    deposit_amount: Mapped[float | None] = mapped_column(Numeric(12, 2))
+    deposit_deadline: Mapped[date | None] = mapped_column(Date)
+    acceptance_deadline: Mapped[date | None] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    offer_url: Mapped[str | None] = mapped_column(String(512))
+    notes: Mapped[str | None] = mapped_column(Text)
+    received_at: Mapped[date | None] = mapped_column(Date)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime)
+    decided_by: Mapped[int | None] = mapped_column(BigInteger)
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
+class StudentPreDepartureItem(Base):
+    """入学准备清单：签证/住宿/机票/保险/报到等，明确第三方服务方与费用责任边界。"""
+
+    __tablename__ = "student_pre_departure_item"
+
+    id: Mapped[int] = _id()
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    category: Mapped[str] = mapped_column(String(32), nullable=False, default="other")
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    due_at: Mapped[date | None] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    provider: Mapped[str | None] = mapped_column(String(255))
+    estimated_cost: Mapped[float | None] = mapped_column(Numeric(12, 2))
+    responsibility_note: Mapped[str | None] = mapped_column(Text)
+    is_third_party: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    document_url: Mapped[str | None] = mapped_column(String(512))
+    source: Mapped[str] = mapped_column(String(32), nullable=False, default="manual")
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
+class StudentOverseasResource(Base):
+    """海外资源：校友社区/求职/实习/生活资源入口（合规转介，非承诺）。"""
+
+    __tablename__ = "student_overseas_resource"
+
+    id: Mapped[int] = _id()
+    country: Mapped[str] = mapped_column(String(64), nullable=False)
+    category: Mapped[str] = mapped_column(String(32), nullable=False, default="community")
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    summary: Mapped[str | None] = mapped_column(Text)
+    content: Mapped[str | None] = mapped_column(Text)
+    url: Mapped[str | None] = mapped_column(String(512))
+    provider: Mapped[str | None] = mapped_column(String(255))
+    cost_note: Mapped[str | None] = mapped_column(String(255))
+    is_third_party: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
+class ServiceCatalog(Base):
+    """标准化服务目录：交付物/次数/修改轮次/边界/第三方费用/退款规则。"""
+
+    __tablename__ = "service_catalog"
+
+    id: Mapped[int] = _id()
+    service_code: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    category: Mapped[str] = mapped_column(String(32), nullable=False, default="planning")
+    description: Mapped[str | None] = mapped_column(Text)
+    deliverables: Mapped[str | None] = mapped_column(Text)
+    quantity_limit: Mapped[str | None] = mapped_column(String(128))
+    revision_limit: Mapped[str | None] = mapped_column(String(128))
+    third_party_fee_note: Mapped[str | None] = mapped_column(Text)
+    refund_policy: Mapped[str | None] = mapped_column(Text)
+    acceptance_criteria: Mapped[str | None] = mapped_column(Text)
+    service_period: Mapped[str | None] = mapped_column(String(128))
+    unit_price: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False, default=0)
+    active: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_by: Mapped[int | None] = mapped_column(BigInteger)
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
+class StudentServiceContract(Base):
+    """服务合同与收费透明：包含/不包含、额外收费触发、第三方费用、退款与验收标准。"""
+
+    __tablename__ = "student_service_contract"
+
+    id: Mapped[int] = _id()
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    service_id: Mapped[int | None] = mapped_column(BigInteger)
+    service_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    contract_no: Mapped[str | None] = mapped_column(String(64), unique=True)
+    signed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    start_date: Mapped[date | None] = mapped_column(Date)
+    end_date: Mapped[date | None] = mapped_column(Date)
+    total_amount: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False, default=0)
+    discount_amount: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False, default=0)
+    final_amount: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False, default=0)
+    payment_status: Mapped[str] = mapped_column(String(16), nullable=False, default="unpaid")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft")
+    contains: Mapped[list | None] = mapped_column(JSON)
+    excludes: Mapped[list | None] = mapped_column(JSON)
+    extra_charge_rules: Mapped[str | None] = mapped_column(Text)
+    third_party_fee_note: Mapped[str | None] = mapped_column(Text)
+    refund_terms: Mapped[str | None] = mapped_column(Text)
+    acceptance_criteria: Mapped[str | None] = mapped_column(Text)
+    student_confirmed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    signed_by_student: Mapped[int | None] = mapped_column(BigInteger)
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[int | None] = mapped_column(BigInteger)
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
+class StudentChargeItem(Base):
+    """费用明细：服务/第三方/额外收费；额外收费须事前告知并经学生确认。"""
+
+    __tablename__ = "student_charge_item"
+
+    id: Mapped[int] = _id()
+    contract_id: Mapped[int | None] = mapped_column(BigInteger)
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    item_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    charge_type: Mapped[str] = mapped_column(String(16), nullable=False, default="service")
+    amount: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False, default=0)
+    trigger_condition: Mapped[str | None] = mapped_column(Text)
+    notified_before_charge: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime)
+    student_ack: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    acked_at: Mapped[datetime | None] = mapped_column(DateTime)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    evidence_url: Mapped[str | None] = mapped_column(String(512))
+    note: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[int | None] = mapped_column(BigInteger)
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
+class StudentSatisfaction(Base):
+    """学生服务满意度评价。"""
+
+    __tablename__ = "student_satisfaction"
+
+    id: Mapped[int] = _id()
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    contract_id: Mapped[int | None] = mapped_column(BigInteger)
+    score: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
+    comment: Mapped[str | None] = mapped_column(Text)
+    survey_type: Mapped[str] = mapped_column(String(32), nullable=False, default="service")
+    created_by: Mapped[int | None] = mapped_column(BigInteger)
+    create_time: Mapped[datetime] = _ct()
+
+
+class StudentAccessLog(Base):
+    """学生数据访问日志（严格角色权限与可追溯）。"""
+
+    __tablename__ = "student_access_log"
+
+    id: Mapped[int] = _id()
+    user_id: Mapped[int | None] = mapped_column(BigInteger, index=True)
+    student_id: Mapped[int | None] = mapped_column(BigInteger, index=True)
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    resource: Mapped[str | None] = mapped_column(String(128))
+    result: Mapped[str] = mapped_column(String(16), nullable=False, default="ok")
+    ip: Mapped[str | None] = mapped_column(String(64))
+    create_time: Mapped[datetime] = _ct()
+
+
+class StudentOperationLog(Base):
+    """关键业务操作留痕（操作人/时间/内容/对象）。"""
+
+    __tablename__ = "student_operation_log"
+
+    id: Mapped[int] = _id()
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    application_id: Mapped[int | None] = mapped_column(BigInteger)
+    target_table: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_id: Mapped[int | None] = mapped_column(BigInteger)
+    action: Mapped[str] = mapped_column(String(32), nullable=False)
+    detail: Mapped[str | None] = mapped_column(Text)
+    operator_id: Mapped[int | None] = mapped_column(BigInteger)
+    operator_name: Mapped[str | None] = mapped_column(String(64))
+    create_time: Mapped[datetime] = _ct()
+
+
 # 新表清单（用于启动迁移）
 NEW_TABLES = [
     StudentChatSession,
@@ -740,4 +1231,26 @@ NEW_TABLES = [
     StudentDocument,
     StudentDocumentConfirmation,
     StudentConsultantHandover,
+    # 五大痛点扩展
+    StudentProfileDetail,
+    StudentTeamMember,
+    StudentApplicationTask,
+    StudentMaterial,
+    StudentApplicationEmail,
+    StudentEmailDigest,
+    StudentCommunicationRecord,
+    StudentDocumentStrategy,
+    StudentCompetitivenessAnalysis,
+    StudentAuthenticityCheck,
+    StudentLifecycle,
+    StudentStageDeliverable,
+    StudentOffer,
+    StudentPreDepartureItem,
+    StudentOverseasResource,
+    ServiceCatalog,
+    StudentServiceContract,
+    StudentChargeItem,
+    StudentSatisfaction,
+    StudentAccessLog,
+    StudentOperationLog,
 ]

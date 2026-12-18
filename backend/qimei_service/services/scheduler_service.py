@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from clients import notify_send
 from config import settings
 from models import StudentChatMessage, StudentInfo, StudentPsychProfile
-from services import academic_service, progress_service, psych_service
+from services import academic_service, progress_service, psych_service, workspace_service
 from utils import now, today
 
 logger = logging.getLogger("qimei.scheduler")
@@ -118,6 +118,7 @@ def run_scheduler_tick(db: Session, *, current: datetime | None = None) -> dict:
         ("class_reminder", lambda: run_class_reminder(db, current=current)),
         ("silence_recall", lambda: psych_service.run_silence_recall_scan(db)),
         ("progress_sla", lambda: progress_service.scan_progress_sla(db, current=current)),
+        ("task_reminders", lambda: workspace_service.scan_task_reminders(db)),
     ]
     for name, fn in steps:
         try:

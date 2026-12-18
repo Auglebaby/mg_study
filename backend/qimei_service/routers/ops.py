@@ -18,7 +18,17 @@ from models import (
     StudentPsychRecord,
     SysUser,
 )
-from services import academic_service, life_service, ops_service, progress_service, psych_service
+from services import (
+    academic_service,
+    document_ai_service,
+    fee_service,
+    life_service,
+    lifecycle_service,
+    ops_service,
+    progress_service,
+    psych_service,
+    workspace_service,
+)
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -343,31 +353,85 @@ def my_children(user: AuthUser = Depends(get_current_user), db: Session = Depend
     return ok({"items": items, "total": len(items)})
 
 
+ALL_GUARDIAN_SCOPES = [
+    "progress",
+    "documents",
+    "tasks",
+    "materials",
+    "applications",
+    "communications",
+    "offers",
+    "predeparture",
+    "fees",
+]
+
+
+def _guardian_auth_row(db: Session, user: AuthUser, student_id: int) -> StudentGuardianAuthorization | None:
+    if not user.is_guardian:
+        return None
+    rows = db.scalars(
+        select(StudentGuardianAuthorization).where(
+            StudentGuardianAuthorization.guardian_user_id == user.id,
+            StudentGuardianAuthorization.student_id == student_id,
+            StudentGuardianAuthorization.status == "active",
+        )
+    ).all()
+    from utils import now as _now
+
+    current = _now()
+    for row in rows:
+        if row.expires_at is None or row.expires_at > current:
+            return row
+    return None
+
+
 @guardian_router.get("/children/{student_id}/overview")
 def child_overview(
     student_id: int,
     user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """被授权监护人只读查看：申请进度 + 文书版本与确认（不开放心理/学业/生活/增值数据）。"""
+    """被授权监护人只读查看：按授权 visible_scopes 返回（默认 进度+文书，不开放心理/学业/生活/增值数据）。"""
     student = _authorized_student(db, user, student_id)
     st_user = db.get(SysUser, student.user_id)
-    return ok(
-        {
-            "read_only": True,
-            "student": {
-                "id": student.id,
-                "name": st_user.real_name if st_user else "",
-                "school": student.school,
-                "major": student.major,
-                "abroad_country": student.abroad_country,
-            },
-            "progress": [
-                progress_service.progress_to_dict(db, p)
-                for p in progress_service.list_student_progress(db, student)
-            ],
-            "documents": progress_service.list_documents(
-                db, user, student_id=student.id
-            )["items"],
-        }
-    )
+    if user.is_staff:
+        scopes = list(ALL_GUARDIAN_SCOPES)
+    else:
+        row = _guardian_auth_row(db, user, student_id)
+        scopes = list(row.visible_scopes) if row and row.visible_scopes else ["progress", "documents"]
+        scopes = [s for s in scopes if s in ALL_GUARDIAN_SCOPES]
+    data: dict[str, Any] = {
+        "read_only": True,
+        "visible_scopes": scopes,
+        "student": {
+            "id": student.id,
+            "name": st_user.real_name if st_user else "",
+            "school": student.school,
+            "major": student.major,
+            "abroad_country": student.abroad_country,
+        },
+    }
+    if "progress" in scopes:
+        data["progress"] = [
+            progress_service.progress_to_dict(db, p)
+            for p in progress_service.list_student_progress(db, student)
+        ]
+    if "documents" in scopes:
+        data["documents"] = progress_service.list_documents(
+            db, user, student_id=student.id
+        )["items"]
+    if "tasks" in scopes:
+        data["tasks"] = workspace_service.list_tasks(db, user, {"student_id": student.id}).get("items", [])
+    if "materials" in scopes:
+        data["materials"] = workspace_service.list_materials(db, user, student_id=student.id).get("items", [])
+    if "applications" in scopes:
+        data["applications"] = workspace_service.list_applications(db, user, student_id=student.id).get("items", [])
+    if "communications" in scopes:
+        data["communications"] = workspace_service.list_communications(db, user, student_id=student.id).get("items", [])
+    if "offers" in scopes:
+        data["offers"] = lifecycle_service.list_offers(db, user, student_id=student.id).get("items", [])
+    if "predeparture" in scopes:
+        data["predeparture"] = lifecycle_service.list_predeparture(db, user, student_id=student.id).get("items", [])
+    if "fees" in scopes:
+        data["fees"] = fee_service.fees_overview(db, student.id)
+    return ok(data)

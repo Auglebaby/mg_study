@@ -11,19 +11,21 @@
 backend/qimei_service/
 ├─ main.py                 FastAPI 入口：注册 /api/qimei 路由 + 托管前端静态页 /qimei/ + 定时任务生命周期
 ├─ config.py               环境变量配置（.env）
-├─ db.py / models.py       SQLAlchemy 引擎与会话、ORM 模型（含 19 张齐镁扩展表）
-├─ migrations.py           启动自动迁移（仅齐镁自有表：补列 + 建 19 张扩展表 + 种子数据）
+├─ db.py / models.py       SQLAlchemy 引擎与会话、ORM 模型（含 45 张齐镁扩展表）
+├─ migrations.py           启动自动迁移（仅齐镁自有表：补列 + 建 45 张扩展表 + 种子数据）
 ├─ deps.py                 鉴权（JWT / 开发登录 / 网关头）、角色、数据范围、监护人授权判断
 ├─ clients.py              跨组服务客户端：俊钦审计 / 吕清 LLM / 文浩通知 / 泽南 CRM（默认 Mock 降级）
 ├─ routers/                按模块拆分的 API 路由（含 admin 后台、notify 消息提醒、guardian 监护人只读）
 ├─ services/               业务逻辑（规则 + 情绪知识库 + 多轮槽位 + 定时推送 + 人工转接）
 ├─ scripts/smoke_test.py   端到端冒烟测试（61 项，覆盖权限/越权/六大模块/老带新）
+├─ scripts/smoke_test_five_pains.py  五大痛点扩展冒烟测试（58 项，覆盖 workspace/doc-ai/lifecycle/fees/guardian/资产）
 ├─ dify/qimei_assistant.yml  Dify Chatflow 工作流 DSL（0.1.5，advanced-chat，统一转发到后端对话接口）
 └─ .env.example            本地演示配置示例
 frontend/qimei_web/
 ├─ index.html              登录 + 单页应用入口（学生/教师/顾问/经理/管理员 + 后台管理中心页签 + 消息铃铛）
 ├─ styles.css              页面样式
-└─ app.js                  页面逻辑（纯原生 JS，无构建依赖）
+├─ app.js                  页面逻辑（纯原生 JS，无构建依赖）
+└─ workspace.js            透明申请管理中心/学生数字档案/文书协同/全周期/费用与质量指标页面逻辑
 ```
 
 ## 2. 快速启动
@@ -162,18 +164,35 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 - `GET /guardian/children`（已授权学生列表）、`GET /guardian/children/{student_id}/overview`（只读查看心理概况/记录/预警、考务节点/成绩/自定义提醒/考试申请、进度、生活兴趣）；
 - 管理端授权接口：`GET /admin/guardians`、`POST /admin/guardians`（学生+监护人用户+关系+可选过期时间，创建时通知监护人）、`POST /admin/guardians/{id}/revoke`。
 
+### 5.11 五大痛点扩展：透明申请管理中心 / 数字档案与团队协作 / AI 文书与真实性 / 全生命周期 / 透明费用与质量（`workspace` `document-ai` `lifecycle` `fees`）
+
+- **透明申请管理中心（`/workspace`）**：学生背景档案（`GET/PUT /profile`、`POST /profile/confirm` 学生确认）、服务团队（`/team`：主顾问/文书/申请顾问/班主任，含交接）、申请项目档案（`/applications`，覆盖学校/专业/国家/学位/入学季/阶段/截止/网申链接/SLA）、任务（`/tasks`，负责人/截止/优先级/逾期）、材料版本（`/materials` + `POST /materials/{id}/verify` 核验，同 `material_no+version_no` 留痕）、申请邮箱协作（`/email-auths` 邮箱授权记录、`/email-digests` 邮件摘要与确认）、沟通纪要（`/communications`，LLM 生成摘要/决策/待办、教师确认、提取待办）、操作日志（`/logs`）、访问日志（`/access-logs`）、一键档案归档（`GET /archive`）与 AI 汇总（`GET /ai-summary`，仅生成不落库）。学生只能访问本人数据，团队通过 `student_team_member` 授权；导师/顾问越权由 `accessible_student_ids` 拦截。
+- **AI 个性化申请与文书（`/doc-ai`）**：竞争力分析（`/competitiveness`，只使用档案证据、无证据显式标记、AI 结果需人工确认 `POST /competitiveness/{id}/confirm`）、选校策略（`/strategies`，人工确认）、AI 文书生成/润色/审查/发布（`POST /documents/generate`、`/{id}/polish`、`/{id}/review`、`/{id}/publish`，全部写 `ai_audit_log` 审计并保留版本，禁止编造未提供事实，发布后进入学生确认流程）、真实性声明与核查（`/authenticity`，`POST /declare` 学生声明、`POST /{id}/ai-check` AI 核查、`POST /{id}/resolve` 人工处理，问题反馈至学生）。
+- **全生命周期（`/lifecycle`）**：七阶段总览（规划/背景提升/申请准备/申请跟进/行前准备/海外成长，`GET/PUT /overview`）、阶段交付物（`/deliverables`，提交后学生验收/驳回，不验收不能进入下一阶段）、录取结果（`/offers`，学生接受/拒绝，接受后自动生成行前清单并推送站内提醒）、行前清单（`/predeparture`，含截止时间提醒）、海外成长资源（`/resources`，资料/实习/校友/经验）。
+- **透明定价与质量指标（`/fees`）**：服务目录（`/services`，范围/交付物/次数/单价/第三方费用/退费规则/验收标准）、服务合同（`/contracts`，总额/优惠/起止/包含与不包含/超范围加价规则/退费条款/学生确认）、费用明细（`/charges`，机构服务费/第三方费用/加项费用，学生确认）、满意度评价（`/satisfaction`）、费用总览（`/overview`）、质量指标（`/quality-metrics`：任务按时率、节点逾期数、学生确认率、文档驳回率、平均满意度、超范围费用数等，按学生实时汇总）。
+- **P0 阳光服务链（进度追踪增强）**：`POST /progress/{id}/events` 节点事件留痕；`GET /progress/sla-alerts`、`POST /progress/sla-alerts/scan` 超时未更新/预计完成逾期预警并通知学生与班主任；`/progress/documents` 文书版本（草稿→学生确认→监护人确认→定稿/驳回）与学生/监护人确认；`/progress/handovers` 顾问交接快照（摘要/待办/风险/文件，接手人确认，学生收到通知）；`GET /progress/sla-alerts` 已并入定时任务扫描。
+- **监护人可见范围（`guardian`）**：`student_guardian_authorization.visible_scopes` 控制可读范围（`progress`/`documents`/`tasks`/`materials`/`applications`/`communications`/`offers`/`predeparture`/`fees`）；`GET /guardian/children/{sid}/overview` 只返回授权范围，前端监护页按范围渲染；工作区本身仍拒绝监护人访问（`require_non_guardian`）。
+- **跨组协作**：AI 竞争力/文书（`lvqing` LLM）、审计（`junjie`）、通知（`wenhao`）均走统一客户端 + Mock 降级；学生确认/监护人确认/顾问交接/发证均发站内消息（PC 铃铛）。
+- **建表脚本**：`sql/qimei_ddl.sql`（45 张扩展表 + 既有 qimei 表新增列）、`sql/qimei_seed.sql`（知识库/政策/视频/服务目录默认数据，`INSERT IGNORE`）；启动迁移会自动建表补列并执行 `seed_service.seed_all`。
+- **前端**：`frontend/qimei_web/workspace.js` 提供透明申请管理中心、学生数字档案、团队、任务、材料/邮箱/纪要、AI 文书与真实性、全生命周期、费用与质量指标页面（学生/员工视角分权，监护人页可见范围渲染）；`app.js` 接入新页面与消息跳转。详细操作见 `docs/模块功能使用说明/M4-02-04-10_学生留学服务五大痛点透明化_使用说明.md`。
+
 ## 6. 数据表与跨模块关系
 
 **复用公共库表（只读）**：`sys_user`、`sys_role`、`student_info`、`academic_deadline`、`student_psych_profile`、`student_psych_record`、`student_psych_alert`、`application_progress`、`overseas_life_knowledge`、`student_score`、`student_admin_service`、`course_project`、`intent_config`。
 
-**本服务新增（自动创建 19 张）**：
-- 对话与提醒：`student_chat_session`、`student_chat_message`、`student_chat_flow`、`student_notify_outbox`
+**本服务新增（自动创建 45 张）**：
+- 对话与提醒：`student_chat_session`、`student_chat_message`、`student_chat_flow`、`student_notify_outbox`、`student_custom_reminder`
 - 心理与关怀：`emotion_knowledge`、`wellbeing_content`
-- 考务与申请：`student_deadline_setting`、`student_deadline_reminder_log`、`student_exam_application`、`student_custom_reminder`
+- 考务与申请：`student_deadline_setting`、`student_deadline_reminder_log`、`student_exam_application`
 - 生活与政策：`overseas_study_policy`、`overseas_promo_video`、`student_life_interest`
 - 风险与转接：`student_high_risk_alert`、`student_human_handover`
 - 增值与老带新：`student_upsell_consent`、`student_upsell_lead`、`student_referral`
 - 监护人授权：`student_guardian_authorization`
+- 透明申请管理：`student_profile_detail`、`student_team_member`、`student_application_task`、`student_material`、`student_application_email`、`student_email_digest`、`student_communication_record`、`student_operation_log`、`student_access_log`
+- P0 阳光服务链：`student_progress_event`、`student_progress_sla_log`、`student_document`、`student_document_confirmation`、`student_consultant_handover`
+- AI 文书与真实性：`student_competitiveness_analysis`、`student_document_strategy`、`student_authenticity_check`
+- 全生命周期：`student_lifecycle`、`student_stage_deliverable`、`student_offer`、`student_pre_departure_item`、`student_overseas_resource`
+- 透明费用与质量：`service_catalog`、`student_service_contract`、`student_charge_item`、`student_satisfaction`
 
 **对公共表的唯一结构改动**（幂等补列，不改他人代码/文件）：`student_psych_alert` 增加 `is_false_positive`、`emotion_degree`、`handover_user_id`、`handover_role`、`handover_at`；`student_psych_profile` 增加 `emotion_degree` 与定时推送去重时间列；`academic_deadline` 增加 `country`、`exam_name`；`student_psych_record` 增加 `emotion_degree`、`source`、`session_id`、`message_id`；`student_notify_outbox` 增加 `is_read`、`read_at`。
 
@@ -195,6 +214,8 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
   - 学生：学生智能助手（会话列表/新对话/快捷问题）、心理关怀（情绪画像+资源+记录）、学业考务（节点倒计时/提醒设置/成绩/教务记录）、进度追踪（阶段步进/卡点提示）、生活支持（国家/分类/关键词+紧急求助+政策/视频/兴趣）、增值转化（同意开关/推荐项目/我的线索/老带新发起与记录）。
   - 教师/经理/管理员：心理关怀预警跟进、高危预警（业务+心理汇总/手工登记）、学业节点管理/提醒扫描/学生成绩查询、考试申请管理、申请进度管理/更新、生活知识维护、生活政策/视频维护、增值线索推送/老带新登记与状态流转、**后台管理中心**（情绪记录、情绪知识库、问候内容、政策、视频、人工转接、升学兴趣、监护人授权）。
   - 顾问：增值转化、生活支持（只读）、人工转接处理。
+  - 五大痛点扩展页（`workspace.js`，学生/员工/顾问/教师/经理可用，监护人不可用）：**申请中心**（学生数字档案/确认、服务团队、申请项目、任务、材料版本、邮箱协作、沟通纪要、访问日志、一键归档、AI 汇总、监护人可见范围）、**AI 文书**（竞争力分析、选校策略、文书生成/润色/审查/发布、真实性声明与核查）、**全链路**（阶段总览、交付物验收、录取结果、行前清单、海外成长资源）、**透明收费**（服务目录、合同确认、费用明细、满意度、质量指标）；顶部新增对应页签，消息跳转 `?view=workspace|docai|lifecycle|fees` 可直接定位。
+  - 监护人页（进度与文书）按 `visible_scopes` 显示申请进度、文书确认、任务、材料、申请项目、沟通纪要、录取结果、行前清单、费用总览。
 - 交互约定：`/chat` 回复里的动作按钮会跳转到对应页面；右上角消息铃铛显示未读与最新消息并支持标记已读；"感兴趣，联系我"在未同意时提示并落待同意线索；退订后线索显示已退订；老带新页面明确显示双方优惠比例、推荐码与双方优惠码。
 
 ## 8. Dify 工作流（`dify/qimei_assistant.yml`）
@@ -208,7 +229,8 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 ## 9. 测试与验收
 
 - 冒烟测试：`python scripts\smoke_test.py`（覆盖基础权限/越权/六大模块/老带新；本机已验证通过）。
-- 本轮新增能力已用接口/数据库直测验证：多轮槽位（查德国考试→补考试名 TestDaF→查询/申请）、自定义提醒、考前 3/1 天提醒、7 天沉默召回、工作日 07:00 问候 + 07:50 课前提醒、情绪关键词与成绩追问、高危→人工转接（老师→顾问兜底）、生活政策/视频/兴趣/顾问线索、情绪记录后台、监护人授权、PC 消息未读数/标记已读、19 张扩展表自动迁移与种子数据。
+- 五大痛点冒烟测试：`python scripts\smoke_test_five_pains.py`（58 项：登录/权限越权/档案/团队/申请/任务/材料版本/邮箱摘要/沟通纪要/AI 摘要素材/日志/归档/竞争力/选校策略/文书生成润色审查发布/真实性/生命周期/交付物/Offer/行前/资源/服务目录/合同/费用/满意度/质量指标/监护人可见范围/前端资产；本机已验证 58/58 通过）。
+- 本轮新增能力已用接口/数据库直测验证：多轮槽位（查德国考试→补考试名 TestDaF→查询/申请）、自定义提醒、考前 3/1 天提醒、7 天沉默召回、工作日 07:00 问候 + 07:50 课前提醒、情绪关键词与成绩追问、高危→人工转接（老师→顾问兜底）、生活政策/视频/兴趣/顾问线索、情绪记录后台、监护人授权、PC 消息未读数/标记已读、45 张扩展表自动迁移与种子数据、五大痛点四个新路由组 + P0 阳光服务链 + 监护人可见范围。
 - 手工验证：`/qimei/` 页面登录各角色 → 逐页面操作；`/docs` 可查看全部接口。
 - 前端 JS 已执行 `node --check` 语法校验。
 
@@ -219,3 +241,7 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 3. 真实 LLM/审计/通知地址需在联调环境配置并回归（默认 Mock 降级可完整演示）。
 4. Dify YAML 为 DSL 0.1.5：导入后请在目标 Dify 版本核对环境变量/HTTP 节点字段，并按实际部署端口修改 `QIMEI_API_BASE`。
 5. 生活知识/政策/视频/网络热梗为演示内容，正式使用前请按国家/学校更新并补充权威来源。
+6. 五大痛点扩展中的 AI 能力（竞争力分析/选校策略/文书生成润色审查/沟通纪要/档案 AI 汇总/真实性 AI 核查）默认走本地结构化生成 + 吕清 `llm_invoke`（Mock 降级），接入真实 LLM 后需回归并保留人工确认流程；AI 生成不自动生效，必须经过 `confirm`/`review`/`publish` 才进入学生可见状态，所有 AI 调用写 `ai_audit_log`。
+7. 申请邮箱协作（`/workspace/email-digests` 等）当前为人工登记 + LLM/AI 摘要，不直接接入邮箱 IMAP；真实邮箱授权接入时可在既有授权记录上扩展。
+8. 五大痛点扩展跨模块调用：`clients.py` 中对 `junjie` 审计、`wenhao` 通知、`lvqing` LLM 均有 Mock 降级；生产环境关闭 Mock 后需按 `backend/shared/README.md` 联调，并在 `sql/qimei_ddl.sql` 基础上执行一次迁移（重复执行 `CREATE TABLE IF NOT EXISTS` / `ADD COLUMN` 安全）。
+9. 监护人仅可查看 `student_guardian_authorization.visible_scopes` 授权范围内数据；未设置范围时默认仅 `progress` + `documents`；`/workspace` 等学生本人数据接口监护人不可访问。

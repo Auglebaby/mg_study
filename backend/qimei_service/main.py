@@ -24,13 +24,17 @@ from routers import (
     academic,
     auth,
     chat,
+    document_ai,
+    fees,
     life,
+    lifecycle,
     meta,
     ops,
     progress,
     psych,
     risk,
     upsell,
+    workspace,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -139,6 +143,10 @@ app.include_router(chat.router, prefix=API_PREFIX)
 app.include_router(ops.router, prefix=API_PREFIX)
 app.include_router(ops.notify_router, prefix=API_PREFIX)
 app.include_router(ops.guardian_router, prefix=API_PREFIX)
+app.include_router(workspace.router, prefix=API_PREFIX)
+app.include_router(document_ai.router, prefix=API_PREFIX)
+app.include_router(lifecycle.router, prefix=API_PREFIX)
+app.include_router(fees.router, prefix=API_PREFIX)
 
 
 @app.get("/health")
