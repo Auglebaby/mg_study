@@ -84,7 +84,7 @@ class Settings:
     deepseek_api_url = _env(
         "QIMEI_DEEPSEEK_API_URL", "https://api.deepseek.com/v1/chat/completions"
     )
-    deepseek_model = _env("QIMEI_DEEPSEEK_MODEL", "deepseek-v4.1-flash")
+    deepseek_model = _env("QIMEI_DEEPSEEK_MODEL", "deepseek-flash")
     deepseek_timeout = float(_env("QIMEI_DEEPSEEK_TIMEOUT", "20"))
     deepseek_max_tokens = int(_env("QIMEI_DEEPSEEK_MAX_TOKENS", "800"))
 
