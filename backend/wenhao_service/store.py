@@ -21,14 +21,17 @@ class Store:
             for name in ("todo_item", "notification_log"):
                 if not inspect(self.engine).has_table(name):
                     raise RuntimeError("缺少团队基础表 " + name)
-            Base.metadata.create_all(
-                self.engine,
-                tables=[
-                    table
-                    for name, table in Base.metadata.tables.items()
-                    if name.startswith("wh_")
-                ],
-            )
+            # The team's SQL is authoritative. ORM logical keys are unique columns
+            # while every MySQL extension table has its own auto-increment id.
+            inspector = inspect(self.engine)
+            for name in Base.metadata.tables:
+                if name.startswith("wh_") and (
+                    not inspector.has_table(name)
+                    or "id" not in {col["name"] for col in inspector.get_columns(name)}
+                ):
+                    raise RuntimeError(
+                        "请先核对并执行 sql/wenhao_ddl.sql，缺少规范表 " + name
+                    )
         with self.session.begin() as db:
             if not db.get(Setting, "mutex"):
                 db.add(Setting(name="mutex", value={}, updated_by=0))

@@ -1,6 +1,10 @@
-# 文浩 · 消息与待办
+# 文浩 · 接待、知识、质检与消息待办
+
+统一入口提供 M0-08 通知、M3-10 待办、M2-02/07/08 知识检索、M2-12 会话质检、M2-13 多渠道咨询。原有子模块目录保留，启动一个进程即可。详见 [质检规则](quality_codex/README.md)、[微信接入](../../frontend/wenhao_web/wechat/README.md)、[Dify 前置检查与知识库文件清单](../../dify/wenhao/preflight/README.md)。
 
 ## 本机演示
+
+先确认本地已有文浩维护的 kb 目录。知识库原文、数据库和密钥均与代码分开管理。新工作区需要先按前置清单放入资料。
 
 在仓库根目录执行。Python 3.11+，当前工作区已创建模块专用的 3.12 虚拟环境，已有环境时跳过前两行。
 
@@ -8,15 +12,18 @@
 python -m venv backend/wenhao_service/.venv
 backend/wenhao_service/.venv/Scripts/python.exe -m pip install -r backend/wenhao_service/requirements-dev.txt
 Set-Location backend
-wenhao_service/.venv/Scripts/python.exe -m wenhao_service.main --demo
+wenhao_service/.venv/Scripts/python.exe -m wenhao_service --demo
 ~~~
 
-打开 [工作台](http://127.0.0.1:8004/api/wenhao/web/)，输入演示会话标识 `mock_admin`。演示数据保存在本模块被 Git 忽略的 `tmp/demo.db`，仅首次启动生成。切换 `mock_teacher` 可检查不同用户的数据隔离。用浏览器移动视图体验手机端。服务仅监听本机，手机真机请经受控的开发网关访问，勿将模拟服务公开到互联网。
+打开 [工作台](http://127.0.0.1:8004/api/wenhao/web/)，输入演示会话标识 `mock_admin`。演示数据保存在本模块被 Git 忽略的 `tmp/suite.db`，仅首次启动生成。切换 `mock_teacher` 可检查不同用户的数据隔离。用浏览器移动视图体验手机端。服务仅监听本机，手机真机请经受控的开发网关访问，勿将模拟服务公开到互联网。
 
 1. 在“提醒策略”选“信息确认”，设为间隔提醒，首次 0 分钟、间隔 1 分钟，选择站内和企业微信。检查工作日、每日次数和全局免打扰设置，预览后保存。
 2. 在“预览本次推送”检查本轮命中数量。已入队、达到上限或尚未到期的事项不会重复入队。调度器每分钟运行，页面也可手动刷新。
 3. 查“发送记录”与“站内消息”。外部渠道演示记录标为模拟，站内消息真实写入本地收件箱。查看消息后待办仍在。
 4. 在“我的待办”打开演示事项，选择“模拟业务办结”并确认。在“已结束”查看处理历史。此入口仅在 --demo 注册，正式环境请在源业务页面完成操作。
+
+5. 打开 [客户咨询](http://127.0.0.1:8004/api/wenhao/web/quality_codex/chat.html)，新建会话，发送“公司简称什么？”或“德国公立大学学费政策”，核对来源。选择转人工，在员工接待台接入并回复。结束会话后给两星，检查质检台和待办。
+6. 在知识管理中试问、修改或停用 FAQ。预览后确认生效，保留历史版本。检索限制在有版本记录的人工问答及有效期内的公开文档。
 
 ## 接入项目
 
@@ -32,12 +39,24 @@ wenhao_service/.venv/Scripts/python.exe -m wenhao_service.main --demo
 | WENHAO_MANAGER_IDS | 可选，逗号分隔的 manager 用户 ID，明确授权其管理全局策略并查看全局投递记录。admin、ops 默认拥有该权限 |
 | WENHAO_CHANNEL_URL、WENHAO_CHANNEL_KEY | M0-05 渠道适配接口地址和服务密钥，未配置时外部发送进入失败重试 |
 | DIFY_BASE_URL、DIFY_WENHAO_REMINDER_API_KEY | 可选，前者含 /v1，后者为已发布 M3-10 应用的 API Key，见 [工作流说明](../../dify/wenhao/通知与待办.md) |
+| WENHAO_AUDIENCES | 可选，服务端 JSON，例如 {"group/support":[1,4]}，也支持 role/ 和 department/ 前缀。可信后端 POST /notify/batches 可传 audience 或 user_ids，并传标题、正文、notification_type、channels 和 idempotency_key |
+| WENHAO_KNOWLEDGE_KEY、WENHAO_CHAT_KEY | 只读检索和可信客服回调分别授权，参见前置清单 |
+| WENHAO_AGENT_URL、WENHAO_AGENT_KEY、WENHAO_AUDIT_URL | 可选的生成式客服适配器及独立审计服务配置，见质检规则 |
 
-在已完成团队建库且扩展表获准落地的环境，从 backend 目录执行一次安装，再启动服务。安装只创建缺失的 wh_task_info、wh_task_history、wh_delivery、wh_setting 表并写入并发锁记录。依赖现有 todo_item 和 notification_log，不修改它们，也没有物理外键。未配置发送凭证时拒绝服务调用。
+### MySQL 8 安装
+
+按团队顺序在新库执行 base_sql → base_seed（仅测试）→ [wenhao_ddl.sql](sql/wenhao_ddl.sql) → [wenhao_seed.sql](sql/wenhao_seed.sql)（仅测试）。已有基础库直接核对后应用增量。测试种子引用模拟账号 1，预留示例编号 810001 至 810003，仅用于独立测试库。生产库跳过两份 seed。SQL 保存在个人目录，不改团队基础脚本。九张扩展表使用 wh_ 前缀，依赖 faq_item、chat_session、chat_message、todo_item、notification_log。可在客户端执行以下只读核对。
+
+~~~sql
+SELECT table_name, table_collation FROM information_schema.tables
+WHERE table_schema='education_service' AND LEFT(table_name,3)='wh_';
+~~~
+
+若存在旧版同名表，先对照字段与唯一索引。CREATE TABLE IF NOT EXISTS 不会升级已有表。以下命令在 backend 目录执行，--install 检查结构、初始化互斥记录并导入缺失的标准问答。首次启动后管理员先到质检设置保存负责人、留存天数，再到接待台配置接待名单、超时和主管，最后开放客户入口。未配置质检负责人时新会话会被拒绝。
 
 ~~~powershell
-wenhao_service/.venv/Scripts/python.exe -m wenhao_service.main --install
-wenhao_service/.venv/Scripts/python.exe -m wenhao_service.main
+wenhao_service/.venv/Scripts/python.exe -m wenhao_service --install
+wenhao_service/.venv/Scripts/python.exe -m wenhao_service
 ~~~
 
 网关已转发 /api/wenhao/*，可访问 [网关工作台](http://127.0.0.1:8000/api/wenhao/web/) 或 [本地 OpenAPI](http://127.0.0.1:8004/docs)。前端用共享登录系统的 X-Session-Token，当前提供手动填写会话令牌的独立入口，令牌限当前浏览器标签页。员工身份由 shared.auth_client 校验。所有个人查询按当前用户限定。授权管理者可以设置全局策略，尚无部门级权限。
@@ -72,13 +91,13 @@ PATCH /todos/{id} 先传 `{"status":"done"}` 获取预览，再由已经获得�
 
 每类一条可编辑策略，正式库初始无策略。每天固定时间、从创建后按间隔、从截止前后按间隔三选一。按北京时间运行，工作日指周一至周五。固定时间在当日错过后可补扫，只覆盖时间点前已创建的事项。两端静默时间相同表示关闭对应限制。按接收人和类型汇总，次数按每项每天入队批次计算。发送前复核处理状态和当前负责人，跨日的过期待办汇总会停止发送。POST /reminders/run 默认 dry_run=true，执行时传 false。返回 task_count、batch_count 和 log_ids，入队后由同一个通知中心投递。工作台的“预览本次推送”使用登录态的 /rules/run，执行前会重新核验。
 
-此版本优先保证去重，MySQL 同一锁行串行化写操作，每轮最多投递 50 条，外部请求等待期间也占用写锁。适用于小规模联调。大批量上线前应压测并按用户拆分锁、队列和发送进程。跨进程崩溃重试依赖外部适配器按事件键去重。尚未接入组织树自动升级、原生小程序或系统级推送。
+此版本优先保证去重，MySQL 同一锁行串行化写操作，每轮最多投递 50 条，外部请求等待期间也占用写锁。适用于小规模联调。大批量上线前应压测并按用户拆分锁、队列和发送进程。跨进程崩溃重试依赖外部适配器按事件键去重。组织树和外部消息渠道需通过团队适配器联调。
 
 ## 验证
 
 在 backend 目录执行。pytest 使用独立临时 SQLite、模拟时间和替身渠道，包含两份 DSL 的图结构、代码节点和 FastAPI 请求往返。不会访问线上 Dify 或业务库。
 
 ~~~powershell
-wenhao_service/.venv/Scripts/python.exe -m pytest wenhao_service/tests -q -p no:cacheprovider
+wenhao_service/.venv/Scripts/python.exe -m pytest wenhao_service/tests wenhao_service/quality_codex -q -p no:cacheprovider
 wenhao_service/.venv/Scripts/ruff.exe check wenhao_service
 ~~~

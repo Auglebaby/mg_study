@@ -268,6 +268,8 @@ def review(db, case, cfg, req, uid, t, confirm):
 
 
 def maintain(store, t, manual=False):
+    from ..assistant.reception import end
+
     # Only operate on our explicitly registered sessions, never the entire chat table.
     counts = {"timeout": 0, "sampled": 0, "expired": 0}
     with store.write() as db:
@@ -279,6 +281,7 @@ def maintain(store, t, manual=False):
         for chat, case in db.execute(
             rows.where(Chat.status == "active", idle).limit(500)
         ):
+            end(db, chat.session_id, t)
             chat.status = "timeout"
             chat.close_time = t
             case.version += 1

@@ -15,6 +15,7 @@ LABELS = {
     "report_remind": "日报提交",
     "psych_alert": "预警跟进",
     "custom": "其他事项",
+    "reception": "人工接待",
 }
 OPEN = ("pending", "in_progress")
 
@@ -26,7 +27,9 @@ def register(db, req, t):
         return db.get(Todo, info.todo_id)
     task = Todo(
         **req.model_dump(exclude={"todo_type", "target_url", "title", "description"}),
-        todo_type="custom" if req.todo_type == "confirmation" else req.todo_type,
+        todo_type="custom"
+        if req.todo_type in ("confirmation", "reception")
+        else req.todo_type,
         title=mask(req.title),
         description=mask(req.description),
         create_time=t,

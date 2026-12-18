@@ -60,7 +60,7 @@ class Send(Input):
 
 
 class Reply(Send):
-    source: Literal["faq", "rag", "model", "human", "fallback"]
+    source: Literal["faq", "rag", "model", "human", "fallback", "excerpt"]
     operator_id: PositiveInt
     primary_model: Short | None = None
     citation: str = Field("", max_length=255)
@@ -72,7 +72,7 @@ class Reply(Send):
     def check_source(self):
         if self.source in ("model", "rag") and not self.primary_model:
             raise ValueError("请指定主模型")
-        if self.source in ("faq", "rag") and not self.citation:
+        if self.source in ("faq", "rag", "excerpt") and not self.citation:
             raise ValueError("缺少引用")
         return self
 

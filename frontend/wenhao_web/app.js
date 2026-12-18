@@ -24,6 +24,9 @@ const titles = {
   rules: "提醒策略",
   templates: "通知模板",
   deliveries: "发送记录",
+  reception: "咨询接待",
+  knowledge: "问答与资料",
+  quality: "会话质检",
 };
 const channels = {
   system: "站内",
@@ -169,17 +172,20 @@ function render(x, i) {
 async function load() {
   if (!me) return;
   const version = ++rev;
-  const pages = Object.keys(titles).slice(0, me.admin ? 5 : 2);
+  const pages = menu();
   page = pages.includes(location.hash.slice(1))
     ? location.hash.slice(1)
     : "todos";
+  const custom = ["knowledge", "reception"].includes(page);
   const prefs = ["rules", "templates"].includes(page);
   const [counts, data] = await Promise.all([
     api("todos/summary"),
     api(
-      prefs
-        ? "settings"
-        : page +
+      custom
+        ? page
+        : prefs
+          ? "settings"
+          : page +
             "?offset=" +
             offset +
             (page === "todos"
@@ -209,6 +215,12 @@ async function load() {
         ),
     )
     .join("");
+  list.className = custom ? page : "";
+  if (custom) {
+    $("footer").replaceChildren();
+    await displayDesk(page, data, version);
+    return;
+  }
   tools.innerHTML = {
     todos:
       '<div class="tabs">' +
@@ -249,10 +261,13 @@ async function connect() {
   for (const area of [list, tools, $("nav"), $("footer")])
     area.replaceChildren();
   $("#account").textContent = user.name + " · 切换";
+  if (!location.hash && menu().includes("reception"))
+    history.replaceState(null, "", "#reception");
   panel.close();
   document.body.append($("#toast"));
   panel.replaceChildren();
   await load();
+  subscribe();
 }
 async function detail(x) {
   let html = "",
@@ -266,7 +281,12 @@ async function detail(x) {
           (h) => `<p class="sub">${stamp(h.time)}　${statuses[h.action]}</p>`,
         )
         .join("");
-    if (me.demo && me.admin && ["pending", "in_progress"].includes(x.status))
+    if (
+      me.demo &&
+      x.demo_task &&
+      me.admin &&
+      ["pending", "in_progress"].includes(x.status)
+    )
       html += btn("finish:" + x.id, "模拟业务办结", "primary");
   } else if (page === "messages") {
     await api("messages/" + x.id + "/read", "POST");
@@ -318,9 +338,9 @@ function edit(path, x = {}) {
       const options = x.todo_type
         ? { [x.todo_type]: me.labels[x.todo_type] }
         : Object.fromEntries(
-            Object.entries(me.labels).filter(
-              ([k]) => !records.some((r) => r.todo_type === k),
-            ),
+            Object.entries(me.labels)
+              .filter(([key]) => key !== "reception")
+              .filter(([k]) => !records.some((r) => r.todo_type === k)),
           );
       if (!Object.keys(options).length)
         return toast("每类事项已有一条策略，请直接编辑");
@@ -471,6 +491,10 @@ document.addEventListener("click", async (e) => {
     if (action === "account") login();
     if (action === "refresh") await load();
     if (action === "nav") {
+      if (v === "quality") {
+        location.href = "quality_codex/";
+        return;
+      }
       offset = 0;
       filter = "open";
       history.pushState(null, "", "#" + v);
@@ -543,5 +567,7 @@ window.onhashchange = () => {
 setInterval(() => {
   if (!panel.open && !document.hidden) load().catch((e) => toast(e.message));
 }, 60000);
-if (token) connect().catch(login);
-else login();
+window.addEventListener("DOMContentLoaded", () => {
+  if (token) connect().catch(login);
+  else welcome();
+});

@@ -42,7 +42,12 @@ async function init() {
       '<label>如何称呼你？<input name="name" maxlength="48" required value="访客"></label><p>本次咨询将用于客服与质量复核，请勿填写敏感信息。</p>',
       async (f) => {
         const c = await api("chat-sessions", {
-          channel: innerWidth < 760 ? "h5" : "pc",
+          channel:
+            new URLSearchParams(location.search).get("channel") === "wechat"
+              ? "wechat"
+              : innerWidth < 760
+                ? "h5"
+                : "pc",
           name: f.name,
         });
         modal.close();
@@ -92,7 +97,9 @@ async function read(id, poll = false) {
           m.time.slice(11) +
           '</small><div class="bubble">' +
           esc(m.content) +
-          "</div></section>",
+          "</div>" +
+          (m.citation ? "<small>" + esc(m.citation) + "</small>" : "") +
+          "</section>",
       )
       .join("") ||
     '<p class="empty">' +
@@ -104,7 +111,13 @@ async function read(id, poll = false) {
   if (poll && c.status === "active") return;
   if (c.status === "active") {
     $("#composer").innerHTML =
-      '<form><textarea rows="2" placeholder="输入咨询内容" aria-label="咨询内容" required maxlength="4000"></textarea><div class="actions"><button type="button" class="plain" id="close">结束咨询</button><button class="primary">发送</button></div></form>';
+      '<form><textarea rows="2" placeholder="输入咨询内容" aria-label="咨询内容" required maxlength="4000"></textarea><div class="actions"><button type="button" class="plain" id="close">结束咨询</button><button type="button" id="handoff">转人工</button><button class="primary">发送</button></div></form>';
+    $("#handoff").onclick = () => {
+      if (!confirm("确认将本次会话转交人工客服？")) return;
+      const input = $("#composer textarea");
+      input.value = (input.value.trim().slice(0, 3980) + "；请转人工").trim();
+      $("#composer form").requestSubmit($("#composer .primary"));
+    };
     $("#close").onclick = () =>
       preview(
         "chat-sessions/" + id + "/close",
@@ -162,6 +175,6 @@ async function read(id, poll = false) {
 }
 init();
 setInterval(() => {
-  if (selected && !document.hidden && !demo && $("#close") && !modal.open)
+  if (selected && !document.hidden && $("#close") && !modal.open)
     read(selected, true);
 }, 5000);

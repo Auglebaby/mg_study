@@ -22,6 +22,7 @@ Kind = Literal[
     "psych_alert",
     "report_remind",
     "custom",
+    "reception",
 ]
 Code = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$")]
 Clock = Annotated[str, StringConstraints(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")]
@@ -71,6 +72,24 @@ class Notice(Target):
             raise ValueError("需要标题和内容或模板")
         if self.priority == "urgent" and self.notification_type != "psych_alert":
             raise ValueError("紧急通道限心理预警")
+        return self
+
+
+class Broadcast(Input):
+    audience: str = Field(
+        default="", pattern=r"^(?:(role|department|group)/[a-zA-Z0-9_-]{1,64})?$"
+    )
+    user_ids: list[PositiveInt] = Field(default=[], max_length=100)
+    title: Title
+    content: Content
+    notification_type: Code
+    channels: list[Channel] = Field(default=["system"], min_length=1, max_length=5)
+    idempotency_key: str = Field(min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def check_target(self):
+        if bool(self.user_ids) == bool(self.audience):
+            raise ValueError("选择一组用户或一个已登记的接收范围")
         return self
 
 

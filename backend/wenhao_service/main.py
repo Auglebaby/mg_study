@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import secrets
@@ -18,7 +19,16 @@ from starlette.exceptions import HTTPException as StarletteError
 from shared.auth_client import require_context
 
 from .models import Delivery, History, Log, Setting, TaskInfo, Todo, now
-from .schemas.contracts import Change, NewTodo, Notice, Policy, Rule, Run, Template
+from .schemas.contracts import (
+    Broadcast,
+    Change,
+    NewTodo,
+    Notice,
+    Policy,
+    Rule,
+    Run,
+    Template,
+)
 from .services.notifications import enqueue, mask, read_setting, receipt
 from .services.reminders import LABELS, OPEN, change, register, scan
 from .store import Store
@@ -170,6 +180,10 @@ def create_app(store=None, schedule=True):
             {
                 "name": mask(i["real_name"]),
                 "admin": can_manage(i),
+                "uid": i["user_id"],
+                "visible_modules": ctx.get("visible_modules", []),
+                "capabilities": ctx.get("capabilities", []),
+                "suite": getattr(store, "suite", False),
                 "demo": demo,
                 "mock": os.getenv("MOCK_BASE_SERVICES", "").lower() == "true",
                 "labels": LABELS,
@@ -213,6 +227,29 @@ def create_app(store=None, schedule=True):
                     for l, d in rows
                 ]
             )
+
+    @app.post(PREFIX + "/notify/batches")
+    def broadcast(req: Broadcast, _=business):
+        users = req.user_ids
+        if req.audience:
+            try:
+                users = json.loads(os.getenv("WENHAO_AUDIENCES", "{}"))[req.audience]
+            except (ValueError, TypeError, KeyError) as exc:
+                raise HTTPException(422, "未配置接收范围") from exc
+        if (
+            not isinstance(users, list)
+            or not 1 <= len(users) <= 100
+            or any(type(u) is not int or u < 1 for u in users)
+        ):
+            raise HTTPException(422, "接收组配置无效")
+        t = now()
+        values = req.model_dump(exclude={"audience", "user_ids"})
+        with store.write() as db:
+            batches = {
+                u: enqueue(db, Notice(user_id=u, **values), t)
+                for u in dict.fromkeys(users)
+            }
+        return ok({"status": "queued", "recipients": batches})
 
     @app.post(PREFIX + "/messages/{id}/read")
     def read(id: int, ctx=user):
@@ -307,6 +344,7 @@ def create_app(store=None, schedule=True):
                         "title": mask(x.title),
                         "description": mask(x.description),
                         "todo_type": i.kind if i else x.todo_type,
+                        "demo_task": demo and x.related_type == "demo",
                         "status": x.status,
                         "due_time": x.due_time,
                         "overdue": bool(
@@ -394,6 +432,8 @@ def create_app(store=None, schedule=True):
 
     @app.put(PREFIX + "/rules")
     def rule(req: Rule, confirm: bool = False, uid=admin):
+        if req.todo_type == "reception":
+            raise HTTPException(422, "请在接待台设置秒级提醒")
         return save("rule:" + req.todo_type, req, uid, confirm)
 
     @app.put(PREFIX + "/policy")
@@ -467,6 +507,10 @@ def demo_store():
     store = Store("sqlite:///" + (tmp / "demo.db").as_posix())
     store.demo = True
     store.install()
+    return seed_todos(store)
+
+
+def seed_todos(store):
     with store.write() as db:
         if not db.get(Setting, "demo"):
             t = now()

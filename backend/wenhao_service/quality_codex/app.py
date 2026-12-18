@@ -6,6 +6,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from fastapi.responses import RedirectResponse
 
 from .. import main
+from ..assistant import knowledge, reception
 from ..models import Setting, now
 from ..schemas.contracts import Rule
 from .models import Case, Chat
@@ -143,6 +144,9 @@ def seed(store):
 def create_app(store, schedule=True):
     app = main.create_app(store, schedule)
     app.include_router(router(store))
+    if getattr(store, "suite", False):
+        app.include_router(knowledge.router(store))
+        app.include_router(reception.router(store))
     app.title = "文浩 · 会话质检与消息待办"
     original = app.router.lifespan_context
 
@@ -158,6 +162,14 @@ def create_app(store, schedule=True):
                     coalesce=True,
                     max_instances=1,
                 )
+                if getattr(store, "suite", False):
+                    jobs.add_job(
+                        lambda: reception.remind(store, now()),
+                        "interval",
+                        seconds=5,
+                        coalesce=True,
+                        max_instances=1,
+                    )
                 jobs.start()
             try:
                 yield

@@ -11,6 +11,7 @@ from sqlalchemy import func, or_, select
 
 from shared.auth_client import verify_context
 
+from ..assistant import reception
 from ..main import admin, can_manage, ok, trusted, user
 from ..models import Setting, now
 from . import service
@@ -91,6 +92,8 @@ def detail(db, chat, c, internal=True):
             "role": "human" if e.source == "human" else m.role,
             "content": safe if e.blocked and not internal else clean(m.content),
         }
+        if not internal and not e.blocked and e.source in ("faq", "excerpt"):
+            msg["citation"] = clean(e.citation)
         if internal:
             msg.update(
                 source=e.source,
@@ -182,7 +185,7 @@ def router(store):
 
     @api.get("/quality/context")
     def context():
-        return ok({"demo": demo})
+        return ok({"demo": demo, "suite": getattr(store, "suite", False)})
 
     @api.post("/chat-sessions")
     def start(
@@ -230,7 +233,17 @@ def router(store):
             chat, c = get(db, sid, allowed)
             cfg = settings(db)
             ev = record(db, chat, c, req, cfg, now())
-            if demo:
+            suite = getattr(store, "suite", False)
+            if suite and (
+                db.get(reception.Ticket, sid)
+                or db.scalar(
+                    select(Evidence.message_id).filter_by(
+                        session_id=sid, event_id=f"agent_{ev.message_id:08d}"
+                    )
+                )
+            ):
+                return ok({"message_id": ev.message_id})
+            if demo and not suite:
                 reply = demo_reply(req)
                 record(db, chat, c, reply, cfg, now(), service.audit(reply, sid))
             mid = ev.message_id
@@ -244,7 +257,9 @@ def router(store):
                 )
             )
         # Do not hold the shared notification mutex across network requests.
-        if forward:
+        if suite:
+            reception.answer(store, sid, mid, req.content, allowed)
+        elif forward:
             if os.getenv("MOCK_BASE_SERVICES", "").lower() == "true":
                 service.logger.warning("[MOCK] 使用本地客服演示话术")
                 reply = demo_reply(req)
@@ -273,11 +288,15 @@ def router(store):
 
     @api.post("/chat-sessions/{sid}/replies")
     def answer(sid: str, req: Reply, _=chat_auth):
+        if req.source == "excerpt":
+            raise HTTPException(422, "原文摘录仅限本地检索")
         with store.session() as db:
             get(db, sid)
         audit_id = service.audit(req, sid)
         with store.write() as db:
             chat, c = get(db, sid)
+            if db.get(reception.Ticket, sid):
+                raise HTTPException(409, "会话已进入人工接待")
             ev = record(db, chat, c, req, settings(db), now(), audit_id)
             return ok(
                 {
@@ -294,6 +313,7 @@ def router(store):
             if not confirm:
                 return ok({"preview": "结束本次咨询后将无法继续发送消息"})
             if chat.status == "active":
+                reception.end(db, sid, now())
                 chat.status = "closed"
                 chat.close_time = now()
                 c.version += 1

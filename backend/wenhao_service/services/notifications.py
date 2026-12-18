@@ -176,6 +176,12 @@ def attempt(db, log, d, t):
     if log.status != "pending" or (log.next_retry_time and log.next_retry_time > t):
         return
     log.next_retry_time = None
+    if log.related_type == "reception" and log.notification_type == "reception":
+        task = db.get(Todo, log.related_id)
+        if not task or task.status != "pending":
+            log.status = "failed"
+            log.error_message = "已停止：接待已结束或已接单"
+            return
     if d.todo_ids:
         if not refresh_summary(db, log, d, t):
             log.status = "failed"

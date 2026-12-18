@@ -10,6 +10,7 @@ const roles = { user: "客户", human: "人工客服", assistant: "AI 客服" };
 const source = {
   faq: "FAQ",
   rag: "知识库",
+  excerpt: "公开资料原文",
   model: "模型",
   human: "人工",
   fallback: "兜底",
@@ -242,7 +243,9 @@ async function choose(id, open) {
         "<b>" +
         (c.risk === "high" ? "高风险" : "敏感词告警") +
         "</b> " +
-        esc(c.reasons.filter((r) => r !== "高风险" && r !== "敏感词").join(" / ")) +
+        esc(
+          c.reasons.filter((r) => r !== "高风险" && r !== "敏感词").join(" / "),
+        ) +
         "</div>"
       : "") +
     '<div id="suggestion" hidden></div>' +
