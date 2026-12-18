@@ -1575,14 +1575,8 @@ def handle_chat(
     actions = unique_actions
 
     # 直接返回自然语言回复（不再拼接 **答**/**依据**/**补充**/**来源** 四段模板）
-    ds_info = data.get("deepseek") if isinstance(data, dict) else None
-    if ds_info:
-        ds_model = str(ds_info.get("model") or settings.deepseek_model)
-        reply_text = reply_text.rstrip() + (
-            f"\n\n本回答由通用大模型 {ds_model} 生成，不在齐镁知识库范围内；"
-            "涉及政策、院校、签证、费用等时效信息，请以学校或官方最新发布为准。"
-        )
-    elif intent == "agent_weather":
+    # 兜底大模型回复正文直接返回，不再追加大模型来源/时效提示语
+    if intent == "agent_weather":
         reply_text = reply_text.rstrip() + "\n\n天气数据来自 Open-Meteo（https://open-meteo.com/）。"
     if high.get("triggered") and "不能替代" not in reply_text:
         reply_text = reply_text.rstrip() + (
