@@ -45,7 +45,7 @@ wenhao_service/.venv/Scripts/python.exe -m wenhao_service --demo
 
 ### MySQL 8 安装
 
-按团队顺序在新库执行 base_sql → base_seed（仅测试）→ [wenhao_ddl.sql](sql/wenhao_ddl.sql) → [wenhao_seed.sql](sql/wenhao_seed.sql)（仅测试）。已有基础库直接核对后应用增量。测试种子引用模拟账号 1，预留示例编号 810001 至 810003，仅用于独立测试库。生产库跳过两份 seed。SQL 保存在个人目录，不改团队基础脚本。九张扩展表使用 wh_ 前缀，依赖 faq_item、chat_session、chat_message、todo_item、notification_log。可在客户端执行以下只读核对。
+按团队顺序在新库执行 base_sql → base_seed（仅测试）→ [wenhao_ddl.sql](../../sql/wenhao_ddl.sql) → [wenhao_seed.sql](../../sql/wenhao_seed.sql)（仅测试）。已有基础库直接核对后应用增量。测试种子引用模拟账号 1，预留示例编号 810001 至 810003，仅用于独立测试库。生产库跳过两份 seed。增量 SQL 按仓库根 [sql/readme.md](../../sql/readme.md) 规范存放在根 `sql/` 目录，不改团队基础脚本。九张扩展表使用 wh_ 前缀，依赖 faq_item、chat_session、chat_message、todo_item、notification_log。可在客户端执行以下只读核对。
 
 ~~~sql
 SELECT table_name, table_collation FROM information_schema.tables

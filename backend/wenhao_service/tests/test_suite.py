@@ -282,7 +282,7 @@ def test_chatflow_bound_turn(suite, monkeypatch):
 
 
 def test_incremental_sql():
-    folder = Path(__file__).resolve().parents[1] / "sql"
+    folder = Path(__file__).resolve().parents[3] / "sql"
     ddl = (folder / "wenhao_ddl.sql").read_text("utf8")
     seed = (folder / "wenhao_seed.sql").read_text("utf8")
     tables = [t for name, t in Base.metadata.tables.items() if name.startswith("wh_")]
