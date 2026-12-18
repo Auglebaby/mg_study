@@ -14,6 +14,7 @@ from ..errors import AppError
 from ..models import ChatMessage, ChatSession, LvqingChatSessionChannel
 from ..utils import mask_text, now_shanghai
 from .event_service import EventService, phone_or_email
+from .customer_service_dify import CustomerDifyError, CustomerServiceDify
 from .external import ExternalClients
 from .handoff_service import HandoffService
 from .intent_service import CUSTOMER_INTENTS, classify
@@ -97,6 +98,7 @@ class ChatService:
         event: EventService,
         handoff: HandoffService,
         external: ExternalClients,
+        customer_dify: Optional[CustomerServiceDify] = None,
     ):
         self.settings = settings
         self.llm = llm
@@ -104,6 +106,7 @@ class ChatService:
         self.event = event
         self.handoff = handoff
         self.external = external
+        self.customer_dify = customer_dify
         self._lock = threading.RLock()
         self._sessions: Dict[str, Dict[str, Any]] = {}
         self._casual_seq = 0
@@ -239,10 +242,20 @@ class ChatService:
             return ""
         lines = ["\n参考来源："]
         for i, c in enumerate(citations[:3], start=1):
-            lines.append(
-                f"[{i}] {c.get('title')}（{c.get('source_file')}，{c.get('version')}，"
-                f"生效日期 {c.get('effective_date')}，更新于 {c.get('updated_at') or c.get('effective_date')}）"
-            )
+            details = []
+            source_file = c.get("source_file")
+            if source_file and source_file != c.get("title"):
+                details.append(str(source_file))
+            if c.get("version"):
+                details.append(f"版本 {c['version']}")
+            effective_date = c.get("effective_date")
+            updated_at = c.get("updated_at")
+            if effective_date:
+                details.append(f"生效日期 {effective_date}")
+            elif updated_at:
+                details.append(f"更新于 {updated_at}")
+            suffix = f"（{'，'.join(details)}）" if details else ""
+            lines.append(f"[{i}] {c.get('title') or '知识库资料'}{suffix}")
         return "\n".join(lines)
 
     def _persona_reply(self, db: Session, state: Dict[str, Any], message: str) -> Dict[str, Any]:
@@ -538,6 +551,32 @@ class ChatService:
 
     # ---------------- 知识问答 ----------------
     def _handle_knowledge(self, db: Session, state: Dict[str, Any], query: str, intent: str) -> Dict[str, Any]:
+        if self.customer_dify is not None:
+            try:
+                context = state.setdefault("context", {})
+                result = self.customer_dify.invoke(
+                    query,
+                    session_id=state["session_id"],
+                    conversation_id=context.get("dify_conversation_id"),
+                )
+                if result.get("conversation_id"):
+                    context["dify_conversation_id"] = result["conversation_id"]
+                citations = result.get("citations") or []
+                if citations:
+                    state["context"]["last_topic"] = citations[0].get("title")
+                    state["context"]["last_project"] = citations[0].get("title")
+                state["not_found_count"] = 0
+                state["clarify_count"] = 0
+                return {
+                    "reply": result["reply"] + self._citations_text(citations),
+                    "handoff": None,
+                    "citations": citations,
+                }
+            except CustomerDifyError as exc:
+                # Workflow errors fall back to the existing local retrieval path;
+                # model fallback remains configured in Dify.
+                logger.warning("Dify customer workflow unavailable; using local RAG: %s", exc)
+
         res = self.knowledge.answer(db, query)
         citations = res.get("citations") or [] if res.get("found") else []
         if res.get("found"):
