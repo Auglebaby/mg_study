@@ -13,7 +13,7 @@
 1. **全面融入 `mg_study` 团队工程基线**：统一网关跑在 **`8000`** 端口、俊钦服务跑在 **`8001`** 端口、全接口统一为 **`/api/junqin/*`** 与 **`{"code": 0, "message": "ok", "data": ...}`**，共享 35 表数据库与统一测试账号体系；向全队输出可复用的网关、Python 鉴权客户端与 Dify 鉴权工具。
 2. **Demo 可演示且具备持续演进能力**：完整跑通“学生请假申请 → 班主任审批 → 回调通知与销假”、“学生投诉提交 → AI 摘要分类 → 老师跟进结案 → 回调通知与评价”、“老师成绩录入/修改（带二次确认与审计）”、“请假/投诉超时扫库自动催办与 `todo_item` 联动”、“`M0-05` 外部系统故障注入与自动重试对账”。
 3. **跨组接口零阻塞与规范联调**：审计（`junjie:8005`）与通知（`wenhao:8004`）严格遵循团队 `MOCK_BASE_SERVICES=true|false` 开关与接口契约；`false` 时不越权直写他人表，`true` 时走本地闭环演示并打印 `[MOCK]` 日志。
-4. **绝对隔离与零冲突协作**：严格限定在俊钦专属目录（`backend/gateway/`、`backend/shared/`、`backend/junqin_service/`、`frontend/junqin_web/`、`frontend/wechat_app/`、`dify/junqin/`、`docs/junqin/`）开发；除经全队同步合入 `dev` 的公共鉴权契约外，不修改公共只读文件（`.gitignore`、`.env.example`、`docs/db_init.sql`、`docs/db_seed.sql`）或队友目录。
+4. **绝对隔离与零冲突协作**：严格限定在俊钦专属目录与个人交付文件（`backend/gateway/`、`backend/shared/`、`backend/junqin_service/`、`frontend/junqin_web/`、`frontend/wechat_app/`、`dify/junqin/`、`docs/junqin/`、`sql/junqin_ddl.sql`、`sql/junqin_seed.sql`、`docs/模块功能使用说明/` 对应卡号文档）开发；除经全队同步合入 `dev` 的公共鉴权与网关配置外，不修改公共只读文件（`.gitignore`、`.env.example`、`docs/db_init.sql`、`docs/db_seed.sql`、`sql/base_sql`、`sql/base_seed`、`sql/readme.md`）或队友目录。
 
 ### 1.2 非目标（Non-Goals）
 - 不实现队友认领的业务模块（`M1`、`M2`、`M3` 其余员工功能、`M4` 心理/考务/进度/生活/增值、`M5` 智能报告），仅在前端预留入口及在网关预留路由代理。
@@ -31,7 +31,7 @@
 
 | 决策维度 | 最终选定方案 |
 | :--- | :--- |
-| **1. Git 历史与分支** | `master` 远端最新提交为 `3db4ce7`（2026-12-18 团队直接提交）；全队可复用底座（网关、`shared/auth_client.py`、鉴权 Dify 工具、团队协作文档及 [Git 分支迁移指南](../GIT_BRANCH_MIGRATION_GUIDE.md)）已推送至 **`origin/dev`**（`183b14f`）；远端无用占位分支 `origin/feat` 已清理，俊钦主力个人开发分支已规范迁移至 **`feat/junqin`**（追踪 `origin/feat/junqin`）；原 `junqin` / `origin/junqin`（`b0f905c`）暂留作备份，旧本地历史保留为 `backup/local-junqin-v1`。 |
+| **1. Git 历史与分支** | `master` 远端最新提交为 `3db4ce7`（2026-12-18 团队直接提交）；全队可复用底座（网关含 `GATEWAY_HOST`、`shared/auth_client.py`、鉴权 Dify 工具、团队协作文档及 [Git 分支迁移指南](../GIT_BRANCH_MIGRATION_GUIDE.md)）已推送至 **`origin/dev`**（`183b14f`，最新已同步至 `1af36d6`）；远端无用占位分支 `origin/feat` 已清理，俊钦主力个人开发分支已规范迁移至 **`feat/junqin`**（追踪 `origin/feat/junqin`）；原 `junqin` / `origin/junqin`（`b0f905c`）已确认合并并清理删除，旧本地历史保留为 `backup/local-junqin-v1`。 |
 | **2. 公共文件与个人隔离** | `.gitignore`、`.env.example`、`docker-compose.yml`、`docs/db_init.sql`、`docs/db_seed.sql`、`dify/knowledge/` **绝对零修改**；仅将全队复用鉴权契约经授权同步进 `AGENTS.md` 与 `docs/TEAM_DEV_GUIDE.md` 并推入 `dev`；个人规范与本地上下文保存在本机忽略文件中，设计文档归入 `docs/junqin/`。 |
 | **3. 网关、端口与接口契约** | `backend/gateway/`（端口 **`8000`**）+ `backend/shared/auth_client.py` + `backend/junqin_service/`（端口 **`8001`**，顶层 `main.py` 与 `GET /health`）；全接口重构为 **`/api/junqin/*`** + **`{"code": 0, "message": "ok", "data": ...}`**（错误码 `4001`/`4003`/`5000`），移除 `/api/v1/*`。 |
 | **4. 数据库与跨组 Mock** | 基于团队 35 表 `docs/db_init.sql` + `docs/db_seed.sql`，复用 **张明宇 / 陈顾问 / 林班主任 / 张经理 / 系统管理员** 统一测试账号；退役 `mock_audit_ai_log` 改对齐正式 **`ai_audit_log`**；跨组审计/通知受根目录 `.env` 的 `MOCK_BASE_SERVICES` 控制。 |
@@ -63,8 +63,14 @@ EducationServiceSystem/
 │       ├── sql/
 │       │   ├── 01_junqin_patch.sql   # 幂等增量列/索引与 4 张专属表（对齐 ai_audit_log）
 │       │   └── 02_junqin_seed.sql    # 补充 5 通道连接器与超时/销假演示样本（复用团队账号）
-│       ├── app/                      # 分层源码（core / api / schemas / services / repositories / adapters / clients / scheduler）
-│       └── tests/                    # 单元与网关/契约/MySQL/Dify 测试（77 passed）
+│       ├── scripts/                  # 企微 CVM Nginx 反代与 SSH 反向隧道脚本
+│       │   ├── setup_cvm_wecom_proxy.sh
+│       │   └── start_local_tunnel.ps1
+│       ├── app/                      # 分层源码（core / api(含 wecom) / schemas / services / repositories / adapters / clients / scheduler）
+│       └── tests/                    # 单元与网关/契约/MySQL/Dify/企微测试（92 passed）
+├── sql/
+│   ├── junqin_ddl.sql                # 团队规范增量 DDL（4 表+增量列/索引，保留 ON UPDATE 自动刷新）
+│   └── junqin_seed.sql               # 团队规范幂等演示种子（5 通道+超时/投诉示例）
 ├── frontend/
 │   ├── junqin_web/                   # [俊钦独占] Web 工作台（轻量权限显隐适配）
 │   │   ├── index.html
@@ -85,6 +91,7 @@ EducationServiceSystem/
     ├── TEAM_DEV_GUIDE.md             # 团队协作总纲（含公共鉴权契约）
     ├── db_init.sql                   # [只读] 35 张表建表脚本
     ├── db_seed.sql                   # [只读] 团队统一种子数据
+    ├── 模块功能使用说明/             # M0-05 / M3-08 / M4-01 / M4-03 / EX-02 使用说明（0–9 章节）
     └── junqin/
         └── 2026-12-18-junqin-design.md
 ```
@@ -143,12 +150,12 @@ EducationServiceSystem/
 
 ### 4.5 核心业务与技术边界注解
 1. **Dify 与 FastAPI 职责划分**：总体采取“Dify 为主、FastAPI 为辅”，但绝不为了用 Dify 而做多次迂回调用；对 Python 更擅长的局部逻辑（库表读写、鉴权与行级范围检查、审批状态机、定时扫库、重试与对账等）由 FastAPI 主导实现，Dify 负责意图路由、状态会话与摘要节点。
-2. **本地 Dify 未配置大模型时的兼容**：当前本地 Dify 尚未绑定大模型；5 份 `.yml` DSL 已通过离线结构与脚本校验可直接导入，后端亦内置完整本地降级能力，保证不阻塞演示与测试。
+2. **仓库 DSL 占位与远程 Dify 实测演进**：仓库内 5 份 `.yml` DSL 保持通用占位与空模型配置并通过离线结构校验，后端同时保留完整本地降级能力以保证无大模型环境不阻塞；在此基础上，团队远程 Dify 服务器（`http://192.168.2.137`）已完成 5 应用导入、8 标签归类、`deepseek-v4-flash` 绑定与网关 `GATEWAY_HOST` 回调全链路验收。
 3. **投诉表单直调与审计 Mock 切换**：Web/H5 表单提交投诉由 FastAPI 直调本地无状态摘要流程 `M4-03_complaint_summary_workflow.yml`；写前审计在本地 Mock 模式下默认使用确定性规则引擎，并提供 `AUDIT_MOCK_USE_DIFY` 可选 Dify 副模型审核开关。
 4. **微信端选型 C（测试一致性优先）**：不申请也不使用真实上线公众号与小程序，以公众号模拟为主 + 兼容美观的移动 H5 为辅，保留日后直接切换微信公众平台测试号（`WECHAT_SANDBOX`）的一致性。
 5. **M3-08 请假双入口闭环**：老师/班主任审批请假支持“助手对话审批（含二次确认）+ 网页表单审批”双入口，审批流完全在自建系统内部闭环。
 6. **定时扫库与 `todo_item` 联动**：回调通知直调文浩 `M0-08`；“请假超时提醒 / 投诉待跟进催办”由俊钦定时扫库触发，通知同时顺带幂等维护 `todo_item`（`MOCK_BASE_SERVICES=true` 时本地写库，`false` 时不越权直写）。
-7. **M0-05 无企微适配与交互式故障对账**：无企微环境，以移动微信与兼容网页替代；外部系统本地模拟且 Demo 内置可交互的故障注入开关（手动触发超时/失败 → 3 次退避重试 → 对账补偿看板）。
+7. **M0-05 移动微信/企微自建应用与交互式故障对账**：原基线以无企微环境下的移动微信模拟器与兼容网页实现；在此基础上现已补充打通个人免费未认证企业微信自建应用 + 腾讯云 CVM 固定公网出口 Nginx 反代，支持真手机企微及个人微信插件双向收发 Dify 对话与 H5 卡片。外部系统仍支持本地模拟并在 Demo 内置可交互故障注入开关（手动触发超时/失败 → 3 次退避重试 → 对账补偿看板）。
 8. **前端现阶段定位**：当前仅作接口对接与权限显隐的轻量适配，不做复杂视觉重构；后期会另行重新设计一版全站风格统一的 UI。
 
 ---
@@ -156,7 +163,7 @@ EducationServiceSystem/
 ## 五、质量把关、审查与推送节奏
 
 1. **Git 基线与隔离初始化**：完成 `origin/dev` 对齐、可复用底座推入 `dev`、清理 `origin/feat` 后切出规范分支 `feat/junqin`（保留 `junqin` 作备份）与环境隔离。
-2. **工程落地与自测**：完成数据库重建、网关、业务后端、轻量前端适配与 Dify 5 份 DSL，自测通过 `ruff`、`pytest`（77 passed）、双端口实机冒烟及 Playwright 界面校验。
+2. **工程落地与自测**：完成数据库重建、网关、业务后端、轻量前端适配、Dify 5 份 DSL、企微 CVM 适配与团队增量 SQL/使用说明，自测通过 `ruff`、`pytest`（92 passed）、双端口实机冒烟、远程 Dify 真联调、真手机企微插件实测及 Playwright 界面校验。
 3. **独立审计与 Review**：核查工作区隔离、`TEAM_DEV_GUIDE.md` 契约合规性、无过度防御性代码、无密钥泄露。
 4. **提交与推送**：以 `<type>(junqin): <描述>` 规范提交到 `feat/junqin`，并推送 `git push origin feat/junqin`。
 
@@ -167,8 +174,8 @@ EducationServiceSystem/
 ### 6.1 俊钦个人认领任务进度表
 | 任务卡 / 模块 | 核心交付物 | 当前状态 | 待收尾 / 联调事项 |
 | :--- | :--- | :--- | :--- |
-| **全队复用底座** | `backend/gateway/`（8000）、`backend/shared/auth_client.py`、`verify-context`、`M0-05_auth_verify_tool.yml` | **已完成并合入 `origin/dev`** (`ef90f96`) | 待队友服务启动后接入调用与端到端校验 |
-| **M0-05 系统集成适配层** | 5 通道连接器、微信模拟器与 H5（`frontend/wechat_app/`）、可交互故障注入与 3 次重试对账、`MOCK_BASE_SERVICES` | **已完成闭环** (`925784a`) | 待选配 `WECHAT_SANDBOX` 测试号及关闭 Mock 真联调 |
+| **全队复用底座** | `backend/gateway/`（8000，含 `GATEWAY_HOST`）、`backend/shared/auth_client.py`、`verify-context`、`M0-05_auth_verify_tool.yml` | **已完成并合入 `origin/dev`** (`ef90f96` / `1af36d6`) | 待队友服务启动后接入调用与端到端校验 |
+| **M0-05 系统集成适配层** | 5 通道连接器、微信模拟器与 H5（`frontend/wechat_app/`）、未认证企微自建应用+CVM 反代、可交互故障注入与 3 次重试对账、`MOCK_BASE_SERVICES` | **已完成闭环并打通真手机企微** (`5fb287e`) | 待选配 `WECHAT_SANDBOX` 测试号及关闭 Mock 真联调 |
 | **M3-08 学生业务综管** | 成绩录入/查询/二次确认修改（含写前审计）、请假双入口审批、投诉跟进 | **已完成闭环** (`925784a`) | 待联调俊杰真实审计 `8005` |
 | **M4-01 请假申请与审批闭环** | 请假/审批/查询/撤销/销假、定时扫库超时提醒与 `todo_item` 联动 | **已完成闭环** (`925784a`) | 待联调文浩真实通知中心 `8004` |
 | **M4-03 售后反馈与投诉工单** | 提交/直调 Dify 无状态摘要 4 分类/补充材料/结案评价/超期催办升级 | **已完成闭环并跑通远端 Dify** (`3a5a3c7`) | `192.168.2.137` 已绑定 `deepseek-v4-flash`，`summary_source=dify` 实测通过 |
@@ -176,7 +183,7 @@ EducationServiceSystem/
 | **Web 工作台与微信前端** | `frontend/junqin_web/`、`frontend/wechat_app/`（轻量适配与后端驱动权限隐藏） | **本阶段完成** (`3a5a3c7`) | 后期将统一重新设计一版全站风格一致的 UI |
 | **远程 Dify 5 应用集成** | `http://192.168.2.137` 导入 5 应用、8 标签归类、3 工具发布、主路由绑定与 `GATEWAY_HOST` 回调配置 | **已完成并全链路验收通过** | 4 大场景均命中 `source="dify"`（22 次真实回调全 200），Web/公众号/H5 浏览器实机走查 0 报错；`GATEWAY_HOST` 已同步至 `origin/dev`（`1af36d6`） |
 | **企微自建应用与 CVM 反代** | `app/adapters/wecom.py`、`app/api/v1/wecom.py`、`app/services/wecom.py`、`scripts/setup_cvm_wecom_proxy.sh`、`scripts/start_local_tunnel.ps1` | **已实机真手机打通** | AES 加解密/异步 Dify/演示切换/H5 卡片/业务推送与 92 项 `pytest` 全过；CVM Nginx 反代、SSH 隧道与真手机微信插件双向对话已实测通过 |
-| **团队 SQL 与使用说明交付** | `sql/junqin_ddl.sql`、`sql/junqin_seed.sql` 及 `docs/模块功能使用说明/` 下 5 份 `*_使用说明.md` | **已完成并实库/源码核验通过** | 严格遵守只增不改删与 0–9 章节规范；临时库 39 表及种子幂等验证通过 |
+| **团队 SQL 与使用说明交付** | `sql/junqin_ddl.sql`、`sql/junqin_seed.sql` 及 `docs/模块功能使用说明/` 下 5 份 `*_使用说明.md` | **已完成并实库/源码核验通过** | 严格遵守只增不改删（含两张集成表 `ON UPDATE` 时间戳自动刷新）与 0–9 章节规范；临时库 39 表及种子幂等验证通过 |
 
 ### 6.2 团队 6 人远端进度对齐（基于 `origin/*` 分支实况）
 | 成员 | 远端分支 | 最新提交 | 当前客观进展 | 与俊钦联调依赖 |

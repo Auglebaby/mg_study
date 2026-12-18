@@ -22,7 +22,7 @@ python -m venv .venv
 ```
 
 - 初始化空库依次执行 `docs/db_init.sql`、`docs/db_seed.sql`、`sql/01_junqin_patch.sql`、`sql/02_junqin_seed.sql`。已有完整基线且有用户时仅执行增量。脚本需要 DDL、创建过程及读写权限。设置了 `DEMO_PASSWORD` 会同步七个团队演示账号的密码哈希。仅用于本地开发，`--rebuild` 会清空本机 `education_service`，执行前请备份。
-- 35 张团队表加 4 张本地表。独立重放两份增量 SQL 会保留业务进度、密码和通道配置。测试使用随机创建的 `jq_test_*` 临时库，结束后移除。
+- 35 张团队表加 4 张本地表。独立重放两份增量 SQL 会保留业务进度、密码和通道配置。测试使用随机创建的 `jq_test_*` 临时库，结束后移除。按团队规范单独验收增量时，另有根目录 `sql/junqin_ddl.sql` 与 `sql/junqin_seed.sql`，各功能模块 0–9 章节操作说明见 [模块功能使用说明目录](../../docs/模块功能使用说明/)。
 - 快捷身份为张明宇 `stu_zhangmingyu`、陈顾问 `sales_chen`、林班主任 `teacher_lin`、张经理 `manager_zhang`、系统管理员 `admin`。另可用 `stu_lixinyi`、`stu_wanghaoyu` 登录。验证码 5 分钟内一次有效，业务请求使用 `X-Session-Token`。
 - `GET /api/junqin/auth/options` 仅公开演示开关。`POST /api/junqin/auth/verify-context` 供[共享客户端](../shared/README.md)校验身份与动作。学生摘要仅含最近更新的申请阶段和未来七天未完成的个人及通用截止事项数。`include_profile=false` 可跳过摘要查询。
 - 本地助手按登录会话暂存后续查询主题，回复「继续」查询下一项，回复「取消」清除本地队列和聊天预览。队列存于单进程内存，重启后清空。
@@ -30,7 +30,7 @@ python -m venv .venv
 
 ## 答辩演示顺序
 
-1. 张明宇提交一张请假单。林班主任从「学生业务综管」审批，或在未绑定对话应用时向助手输入「同意请假 #单号」再单独发送「确认」。张明宇从铃铛或公众号消息查看结果并销假。待审单另可撤销。
+1. 张明宇提交一张请假单。林班主任从「学生业务综管」审批，或向助手输入「同意请假 #单号」再单独发送「确认」（已接远程 Dify 走员工工作流，未配置聊天密钥时自动走本地规则降级）。张明宇从铃铛或公众号消息查看结果并销假。待审单另可撤销。
 2. 张明宇提交签证问题、预览分类并补充材料。林班主任接单、回填方案、结案。张明宇可在解决或结案后评价一次。列表的摘要来源区分 Dify 和本地规则。
 3. 林班主任录入成绩，修改时填写原因。确认卡与当前会话、记录、版本和修改内容绑定，5 分钟内仅最新预览有效。审批和改分可在 `ai_audit_log` 查到审计记录。
 4. 管理员打开「系统集成」，点「立即扫库」。林班主任从铃铛查看「我的待办」。已处理的业务自动结束待办。默认 300 秒扫描一次，冷却期 60 分钟。若自动扫描已先行提醒，再次手动扫描显示 0 属于预期。设置 `SCAN_INTERVAL=0` 可仅保留手动扫描。第二次超期催办转交同部门负责人，无负责人时由管理员接收。
@@ -49,7 +49,7 @@ python -m venv .venv
 
 适用于未认证企业的受控演示。先在管理后台确认本企业可用的自建应用、接收消息、可信 IP 和微信插件功能，把演示成员加入应用可见范围。企微 App 与个人微信插件共用成员 UserID，个人微信侧需先按企业设置关联插件。实际收件能力以账号权限和设备实测为准。
 
-**先隔离演示环境。** 默认站点会把 `/` 下的请求转给整个网关，包括其他成员的 API。公网开放前请在入口限制可访问路径和来源，关闭快捷登录与固定验证码。仅在访问受限的独立演示库开启 `DEMO_ENABLED`，否则任何能使用应用的成员都可切换到管理员。脚本默认提供 HTTP，公网直连会明文传输应用 Secret、代理令牌和会话信息。使用真实凭据前请配置 HTTPS，或按下文用 SSH 保护出站请求。回调和 H5 仍需单独保护。
+**先隔离演示环境。** 默认站点会把 `/` 下的请求转给整个网关，包括其他成员的 API。仅在访问受限的独立演示库开启 `DEMO_ENABLED`，否则任何能使用应用的成员都可切换到管理员。固定公网 IP 受控演示主路径采用 HTTP 反代（`/qyapi/` 由 `X-Proxy-Token` 鉴权）；若面向更广网络或使用真实凭据，建议按后文可选生产加固方案在公网入口限制可访问路径、关闭快捷登录与固定验证码、配置 HTTPS 或以 SSH 加密转发 `/qyapi/`。
 
 ### 1. 在 CVM 安装反代
 
@@ -75,9 +75,9 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1/qyapi/cgi-bin/gettoken
 | `WECOM_ENABLED` | 默认 `false`。设置为 `true` 后启用回调与企微通知，独立于 `WECHAT_MODE` |
 | `WECOM_CORP_ID`、`WECOM_AGENT_ID`、`WECOM_SECRET` | 企业 ID、应用数字 ID、自建应用 Secret |
 | `WECOM_TOKEN`、`WECOM_ENCODING_AES_KEY` | 应用接收消息页设置的 Token 与 43 位 EncodingAESKey |
-| `WECOM_API_BASE` | 直连默认 `https://qyapi.weixin.qq.com`。反代格式为 `http://<CVM_IP>/qyapi`，实际公网请改为 HTTPS 或 SSH 转发地址 |
+| `WECOM_API_BASE` | 直连默认 `https://qyapi.weixin.qq.com`。固定公网 IP 演示主路径设为 `http://<CVM_IP>/qyapi`（自动携带 `X-Proxy-Token`）；可选加固时改为 HTTPS 或本地 SSH 转发地址 `http://127.0.0.1:18080/qyapi` |
 | `WECOM_PROXY_TOKEN` | 与 CVM 的 `PROXY_TOKEN` 一致，自动放入 `X-Proxy-Token`。直连企微时留空 |
-| `WECOM_PUBLIC_URL` | 对手机可达的站点根地址，如 `https://<域名>`，留空使用纯文本 |
+| `WECOM_PUBLIC_URL` | 对手机可达的站点根地址，固定公网 IP 演示填 `http://<CVM_IP>`，配置域名证书后填 `https://<域名>`，留空使用纯文本 |
 | `CVM_SSH_TARGET` | `<用户>@<CVM_IP>` 或本机 SSH 配置中的主机别名，支持脚本参数 `-Target` 覆盖 |
 
 按上方本地启动步骤运行服务和网关。远程对话沿用 `DIFY_BASE_URL`、`DIFY_API_KEY_JUNQIN`，已发布 Chatflow 的验签和执行节点需能回调网关。先核对 SSH 主机指纹并配置密钥登录，再在本目录另开 PowerShell。
@@ -86,11 +86,13 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1/qyapi/cgi-bin/gettoken
 .\scripts\start_local_tunnel.ps1
 ```
 
-隧道将 CVM 回环端口 18000 转到本机网关 8000，断线后每 5 秒重连，Ctrl+C 停止。自定义远端隧道端口时传 `-TunnelPort`。如需经 SSH 加密访问 HTTP 反代，可在另一个终端运行 `ssh.exe -N -T -L 127.0.0.1:18080:127.0.0.1:80 <SSH目标>`，将 `WECOM_API_BASE` 设为 `http://127.0.0.1:18080/qyapi`。配置变更后重启业务服务。
+隧道将 CVM 回环端口 18000 转到本机网关 8000，断线后每 5 秒重连，Ctrl+C 停止。自定义远端隧道端口时传 `-TunnelPort`。配置变更后重启业务服务。
+
+> **可选生产加固建议**：如需为出站 `/qyapi/` 额外加密，可在另一个终端运行 `ssh.exe -N -T -L 127.0.0.1:18080:127.0.0.1:80 <SSH目标>`，并将 `WECOM_API_BASE` 改为 `http://127.0.0.1:18080/qyapi`；如需面向公网正式访问，建议为 CVM 入口配置域名与 HTTPS（`WECOM_PUBLIC_URL=https://<域名>`）并按路径限制访问范围。
 
 ### 3. 验证回调与消息
 
-1. 访问站点 `/api/junqin/wecom/mode`，检查 `data.enabled` 和 `data.configured` 均为真。此检查仅反映本地配置。管理后台接收消息 URL 填 `<WECOM_PUBLIC_URL>/api/junqin/wecom/callback`，保存时 GET 验签并返回明文。POST 验签解密后先回空文本，后台处理文本消息。
+1. 访问站点 `/api/junqin/wecom/mode`，检查 `data.enabled` 和 `data.configured` 均为真。此检查仅反映本地配置。管理后台接收消息 URL 填 `<WECOM_PUBLIC_URL>/api/junqin/wecom/callback`（如固定 IP 演示填 `http://<CVM_IP>/api/junqin/wecom/callback`），保存时 GET 验签并返回明文。POST 验签解密后先回空文本，后台处理文本消息。
 2. 常规模式使用已绑定的 `sys_user.wecom_userid`。在隔离演示模式可发送「切换 张明宇」「切换 林班主任」「切换 张经理」「切换 管理员」「切换 陈顾问」。切换会替换目标账号绑定、撤销涉及账号的企微登录并重置对话。不要在共用业务库试切身份。
 3. 张明宇发送「我的请假和成绩」再回复「继续」。连续三次「我要请事假」可验证 H5 卡片。卡片仅包含站内链接，浏览器仍需登录相应身份。通知在事务提交后投递，有绑定时优先经企微发送，远端通知中心保留站内通知。无绑定时沿用原微信通道。
 4. `MsgId` 在单进程内去重 5 分钟，最多 4096 条。后台任务和登录令牌缓存在进程内，重启会丢失在途任务并按需重签。Dify 会话 ID 按企微成员和本地用户持久化到 `integration_sync_log` 入站回执，复用现有表，无需迁移。验证命令为 `.venv/Scripts/python.exe -m pytest -q tests/test_wecom.py`。

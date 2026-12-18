@@ -3,7 +3,6 @@
 -- 本文件的加列和加索引操作只执行一次。已有补丁的库请先按下方说明核对，跳过已有项。
 -- student_admin_service.status 追加 'returned' 枚举属于既有列修改，按“只增不改删”规则暂不纳入。
 -- 建议经公共审核后合入 sql/base_sql。本地开发库可用 backend/junqin_service/init_db.py 兼容应用。
--- 两张集成表的 update_time 保留补丁的初始值与精度，按关键字限制省略后续自动刷新子句。
 USE education_service;
 SET NAMES utf8mb4;
 
@@ -50,7 +49,7 @@ CREATE TABLE IF NOT EXISTS integration_connector_config (
     last_health_status ENUM('unknown','healthy','retrying','unhealthy') NOT NULL DEFAULT 'unknown' COMMENT '最近健康状态',
     last_health_check_at DATETIME(3) COMMENT '最近健康检查时间',
     create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '记录更新时间',
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '记录更新时间',
     PRIMARY KEY (id),
     UNIQUE KEY uk_connector_code (connector_code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='集成通道配置';
@@ -75,7 +74,7 @@ CREATE TABLE IF NOT EXISTS integration_sync_log (
     latency_ms INT UNSIGNED COMMENT '调用耗时（毫秒）',
     error_message VARCHAR(255) COMMENT '失败原因',
     create_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
-    update_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '记录更新时间',
+    update_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '记录更新时间',
     PRIMARY KEY (id),
     UNIQUE KEY uk_idempotency_key (idempotency_key),
     KEY idx_sync_dispatch (status, next_attempt_at, id),
