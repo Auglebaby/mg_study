@@ -484,7 +484,10 @@ def process_high_risk(
                     if handover.get("target_id"):
                         existing.teacher_id = handover["target_id"]
                     db.add(existing)
-        # 给学生本人也留一条站内信
+        # 接收人未确认收到时，不能另行向学生声称已通知。
+        if not result["notified"]:
+            db.flush()
+            return result
         try:
             notify_send(
                 db,
@@ -930,50 +933,10 @@ def build_care_push(db: Session, country: str | None, *, greeting_text: str, inc
     return "\n".join(p for p in parts if p).strip()
 
 
-def run_silence_recall_scan(db: Session, *, days: int | None = None) -> dict[str, Any]:
-    """7 天（可配置）未对话学生主动推送问候+网络热梗+目标国家宣传视频。"""
-    days = days or settings.silence_recall_days
-    current = now()
-    threshold = current - timedelta(days=days)
-    students = db.scalars(
-        select(StudentInfo).where(StudentInfo.status == "active").order_by(StudentInfo.id)
-    ).all()
-    sent = 0
-    skipped = 0
-    for student in students:
-        profile = get_or_create_profile(db, student.id)
-        last = profile.last_interaction_time or student.create_time
-        if last is not None and last > threshold:
-            skipped += 1
-            continue
-        if profile.last_silence_recall_time and (
-            current - profile.last_silence_recall_time < timedelta(days=days)
-        ):
-            skipped += 1
-            continue
-        text = build_care_push(
-            db,
-            student.abroad_country,
-            greeting_text=f"好久不见啦～已经 {days} 天没来找我聊天了，最近过得怎么样？我一直都在，随时可以找我聊聊学业、生活或者心情。",
-        )
-        res = notify_send(
-            db,
-            user_id=student.user_id,
-            notification_type="silence_recall",
-            title="好久不见，最近还好吗？",
-            content=text,
-            target_url="/qimei/?view=chat",
-            channels=["system"],
-            related_type="student",
-            related_id=student.id,
-        )
-        if res.get("send_status") == "sent":
-            profile.last_silence_recall_time = current
-            db.add(profile)
-            sent += 1
-    if sent:
-        db.commit()
-    return {"days": days, "scanned": len(students), "sent": sent, "skipped": skipped}
+def run_silence_recall_scan(db: Session, *, days: int | None = None, current: datetime | None = None) -> dict[str, Any]:
+    from services import recall_service
+
+    return recall_service.scan(db, max(1, days or settings.silence_recall_days), current or now())
 
 
 # ============================================================

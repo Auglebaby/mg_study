@@ -37,6 +37,7 @@ LEAD_STATUS_LABELS = {
     "pushed": "已推送CRM",
     "waiting_api": "等待CRM接口接入",
     "push_failed": "推送失败",
+    "push_unknown": "推送结果待核实",
     "opted_out": "学生已退订",
 }
 REFERRAL_STATUS_LABELS = {
@@ -108,10 +109,13 @@ def set_consent(
             select(StudentUpsellLead).where(
                 StudentUpsellLead.student_id == student.id,
                 StudentUpsellLead.status.in_(("pending_consent", "pending_push", "waiting_api", "push_failed")),
-            )
+            ).order_by(StudentUpsellLead.id).with_for_update().execution_options(populate_existing=True)
         ).all()
+        # 整批先审计，避免后续拒绝时此前的线索已经发出。
         for lead in pending:
-            result = _push_lead(db, user, lead)
+            _audit_push(user, lead)
+        for lead in pending:
+            result = _push_lead(db, lead)
             pushed.append({"lead_id": lead.id, "status": lead.status, "message": result.get("message")})
     else:
         pending = db.scalars(
@@ -229,7 +233,18 @@ def lead_to_dict(db: Session, lead: StudentUpsellLead, *, viewer_is_staff: bool)
     }
 
 
-def _push_lead(db: Session, operator: AuthUser | int, lead: StudentUpsellLead) -> dict[str, Any]:
+def _audit_push(user: AuthUser, lead: StudentUpsellLead) -> None:
+    audit_write_or_raise(user.id, "student_upsell_lead", "StudentUpsellLead",
+                         {"lead_id": lead.id, "student_id": lead.student_id, "action": "push"})
+
+
+def _push_lead(db: Session, lead: StudentUpsellLead) -> dict[str, Any]:
+    if lead.status == "pushed" and lead.zenan_lead_id:
+        return {"success": True, "status": "pushed", "zenan_lead_id": lead.zenan_lead_id,
+                "message": "已推送，无需重复提交。"}
+    if lead.status in ("push_unknown", "pushed"):
+        return {"success": False, "status": "push_unknown", "zenan_lead_id": None,
+                "message": "上次推送结果待核实，已阻止重复提交。"}
     student = db.get(StudentInfo, lead.student_id)
     if student is None:
         raise ApiError("线索关联的学生不存在", code=4001, http_status=404)
@@ -251,17 +266,19 @@ def _push_lead(db: Session, operator: AuthUser | int, lead: StudentUpsellLead) -
         "contact_preference": consent.contact_preference,
     }
     result = push_lead_to_zenan(payload)
+    if result["success"]:
+        other = db.scalar(select(StudentUpsellLead.id).where(
+            StudentUpsellLead.zenan_lead_id == result["zenan_lead_id"],
+            StudentUpsellLead.id != lead.id,
+        ))
+        if other is not None:
+            result = {"success": False, "status": "push_unknown", "zenan_lead_id": None,
+                      "message": "CRM 回执与其他线索冲突，请先核对。"}
     lead.zenan_lead_id = result.get("zenan_lead_id")
     lead.status = result.get("status", "push_failed")
     lead.push_response = json.dumps(result, ensure_ascii=False)
     db.add(lead)
-    operator_id = operator.id if isinstance(operator, AuthUser) else operator
-    audit_write_or_raise(
-        operator_id,
-        "student_upsell_lead",
-        "StudentUpsellLead",
-        {"lead_id": lead.id, "status": lead.status, "zenan_lead_id": lead.zenan_lead_id},
-    )
+    db.flush()  # autoflush=False，同批后续线索也要能查到已使用的回执。
     return result
 
 
@@ -298,7 +315,8 @@ def create_lead(
     if consent and consent.consent:
         lead.status = "pending_push"
         if attempt_push:
-            push_result = _push_lead(db, user, lead)
+            _audit_push(user, lead)
+            push_result = _push_lead(db, lead)
     else:
         lead.status = "pending_consent"
     db.commit()
@@ -337,13 +355,13 @@ def list_leads(
 
 
 def manual_push_lead(db: Session, user: AuthUser, lead_id: int) -> dict[str, Any]:
-    lead = db.get(StudentUpsellLead, lead_id)
+    lead = db.scalar(select(StudentUpsellLead).where(StudentUpsellLead.id == lead_id)
+                     .with_for_update().execution_options(populate_existing=True))
     if lead is None:
         raise ApiError("线索不存在", code=4001, http_status=404)
-    audit_write_or_raise(
-        user.id, "student_upsell_lead", "StudentUpsellLead", {"lead_id": lead_id, "action": "manual_push"}
-    )
-    result = _push_lead(db, user, lead)
+    if lead.status not in ("pushed", "push_unknown"):
+        _audit_push(user, lead)
+    result = _push_lead(db, lead)
     db.commit()
     db.refresh(lead)
     return {

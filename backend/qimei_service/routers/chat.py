@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from db import get_db
 from deps import AuthUser, require_own_student, require_student_user
 from exceptions import ok
-from services import chat_service, language_service, life_service
+from services import chat_service, dify_service, language_service
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -42,8 +42,6 @@ def send_message(
     user: AuthUser = Depends(require_student_user),
     db: Session = Depends(get_db),
 ):
-    student = require_own_student(db, user)
-    ip_country = life_service.resolve_ip_country(_client_ip(request), student.abroad_country)
     return ok(
         chat_service.handle_chat(
             db,
@@ -51,9 +49,15 @@ def send_message(
             content=body.content,
             session_id=body.session_id,
             language=body.language,
-            ip_country=ip_country,
+            client_ip=_client_ip(request),
         )
     )
+
+
+@router.get("/popular-questions")
+def popular_questions(user: AuthUser = Depends(require_student_user), db: Session = Depends(get_db)):
+    require_own_student(db, user)
+    return ok({"items": chat_service.popular_questions(db), "days": 30})
 
 
 @router.get("/language")
@@ -90,3 +94,28 @@ def feedback(
 ):
     """学生对助手回复的体验反馈（1=有帮助，-1=没帮上）。"""
     return ok(chat_service.submit_feedback(db, user, body.message_id, body.rating, body.comment))
+
+
+class DifyMessage(BaseModel):
+    binding_code: str
+    dify_user: str
+    conversation_id: str
+    content: str
+    language: str | None = None
+
+
+@router.post("/dify/bindings")
+def issue_binding(
+    request: Request,
+    user: AuthUser = Depends(require_student_user),
+    db: Session = Depends(get_db),
+):
+    return ok(dify_service.issue(db, user, getattr(request.state, "demo_expires_at", 0)))
+
+
+@router.post("/dify/messages")
+def dify_message(body: DifyMessage, request: Request, db: Session = Depends(get_db)):
+    return ok(dify_service.send(
+        db, request.headers.get("authorization", ""), body.binding_code,
+        body.dify_user, body.conversation_id, body.content, language=body.language,
+    ))

@@ -554,7 +554,7 @@ async function wsRenderComms(root) {
   root.innerHTML = `
     <div class="card">
       <div class="sec-head">
-        <h3>沟通记录与 AI 纪要</h3>
+        <h3>${isStudent() ? '我记录的沟通' : '沟通记录与 AI 纪要'}</h3>
         <button class="btn primary sm" id="wsCommAdd">记录沟通</button>
       </div>
       ${items.length ? items.map((c) => `
@@ -565,11 +565,11 @@ async function wsRenderComms(root) {
           </div>
           <div class="muted">${esc(c.content || '')}</div>
           ${c.summary ? `<div class="ws-summary"><strong>AI 纪要：</strong>${esc(c.summary)} ${c.summary_confirmed ? '<span class="badge badge-green">已核对</span>' : '<span class="badge badge-orange">待核对</span>'}</div>` : ''}
-          <div class="sec-actions">
+          ${wsIsStaff() ? `<div class="sec-actions">
             <button class="btn sm" data-comm-summary="${c.id}">生成纪要</button>
             ${c.summary && !c.summary_confirmed ? `<button class="btn sm" data-comm-confirm="${c.id}">核对确认纪要</button>` : ''}
             <button class="btn ghost sm" data-comm-todos="${c.id}">提取待办</button>
-          </div>
+          </div>` : ''}
         </div>`).join('') : '<div class="empty">暂无沟通记录。</div>'}
     </div>`;
   const add = root.querySelector('#wsCommAdd');
@@ -1073,18 +1073,43 @@ async function viewFees() {
   await feeRenderCurrentTab();
 }
 async function feeRenderCurrentTab() {
-  const root = document.getElementById('feeBody');
-  if (!root) return;
+  const body = document.getElementById('feeBody');
+  if (!body) return;
+  // 每次切换单独渲染，延迟返回的旧账单不能覆盖当前内容。
+  const student = isStudent();
+  const root = student ? document.createElement('div') : body;
+  if (student) body.replaceChildren(root);
   root.innerHTML = '<div class="card"><div class="empty">加载中…</div></div>';
   try {
     const need = wsNeedStudent();
     if (need) { root.innerHTML = need; return; }
     const fn = { overview: feeRenderOverview, services: feeRenderServices, contracts: feeRenderContracts, charges: feeRenderCharges, satisfaction: feeRenderSatisfaction, quality: feeRenderQuality }[state.feesTab];
     await fn(root);
-  } catch (e) { root.innerHTML = `<div class="card"><div class="alert-box warn">${esc(e.message)}</div></div>`; }
+  } catch (e) {
+    if (!root.isConnected) return;
+    if (student && state.feesTab === 'overview') {
+      const denied = e.status === 403;
+      const message = denied ? '无法查看账单，请联系服务人员核对账号与学生档案。' : '账单加载失败，请稍后重试。';
+      root.innerHTML = `<div class="card"><div class="alert-box warn" role="alert">${message}</div>
+        ${denied ? '' : '<button type="button" class="btn primary sm">重新加载账单</button>'}</div>`;
+      root.querySelector('button')?.addEventListener('click', feeRenderCurrentTab);
+      return;
+    }
+    root.innerHTML = `<div class="card"><div class="alert-box warn">${esc(e.message)}</div></div>`;
+  }
 }
 async function feeRenderOverview(root) {
   const d = await api('GET', '/fees/overview' + wsQ());
+  if (!root.isConnected) return;
+  if (isStudent()) {
+    if (!d?.summary || !Array.isArray(d.contracts) || !Array.isArray(d.charges)) {
+      throw new Error('账单数据不完整');
+    }
+    if (!d.contracts.length && !d.charges.length) {
+      root.innerHTML = '<div class="card"><div class="empty" role="status">暂无账单。合同或费用产生后会在这里显示。</div></div>';
+      return;
+    }
+  }
   const s = d.summary || {};
   root.innerHTML = `
     <div class="card">

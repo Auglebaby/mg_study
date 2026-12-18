@@ -1,10 +1,10 @@
-"""跨组服务客户端：俊钦审计 / 吕清 LLM / 文浩通知 / 泽南 CRM 线索。
+"""跨组服务客户端：俊杰审计 / 吕清 LLM / 文浩通知 / 泽南 CRM 线索。
 
 约定（见 docs/TEAM_DEV_GUIDE.md）：
 - 审计 POST /api/junjie/audit/check
 - LLM  POST /api/lvqing/llm/invoke
 - 通知 POST /api/wenhao/notify/send
-- 当 QIMEI_MOCK_BASE_SERVICES=true（默认）或远端不可用时使用本地 Mock 降级，
+- 仅当 MOCK_BASE_SERVICES=true 时模拟审计、通知；真实回包异常不自动放行，
   Mock 调用会打印 [MOCK] 日志以便演示确认。
 """
 from __future__ import annotations
@@ -16,6 +16,7 @@ from typing import Any
 from urllib import error as urlerror
 from urllib import request as urlrequest
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from config import settings
@@ -55,6 +56,24 @@ def _post_json(url: str, payload: dict[str, Any]) -> dict[str, Any]:
 # ------------------------------------------------------------
 # 审计
 # ------------------------------------------------------------
+def _receipt(result: Any) -> dict[str, Any]:
+    # bool 是 int 的子类，不能让 false 冒充业务码 0。
+    if not isinstance(result, dict) or type(result.get("code")) is not int or result["code"] != 0:
+        raise ValueError("业务码无效")
+    data = result.get("data")
+    if not isinstance(data, dict) or not data or result.get("success", True) is not True:
+        raise ValueError("回执无效")
+    return data
+
+
+def _valid_id(value: Any) -> bool:
+    return type(value) is int and 0 < value < 2**63
+
+
+class AuditError(ApiError):
+    """调用方可据此保留紧急求助入口，不能绕过审计写库。"""
+
+
 def audit_check(
     operator_id: int | str,
     target_table: str,
@@ -73,7 +92,7 @@ def audit_check(
         "payload": payload,
     }
     if settings.mock_base_services:
-        _mock_log("junjie", "audit/check", body)
+        _mock_log("junjie", "audit/check", {"action": action_type, "table": target_table})
         return {
             "audit_status": "approved",
             "audit_model": "mock-audit",
@@ -84,23 +103,17 @@ def audit_check(
         result = _post_json(
             settings.junjie_base_url.rstrip("/") + "/api/junjie/audit/check", body
         )
-        data = result.get("data", result)
-        return {
-            "audit_status": data.get("audit_status", "approved"),
-            "audit_model": data.get("audit_model", "unknown"),
-            "audit_reason": data.get("audit_reason", ""),
-            "audit_log_id": data.get("audit_log_id"),
-        }
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("审计服务不可用，降级处理: %s", exc)
-        if settings.mock_base_services:
-            return {
-                "audit_status": "approved",
-                "audit_model": "mock-audit-fallback",
-                "audit_reason": "[MOCK] 审计服务不可用，自动通过",
-                "audit_log_id": None,
-            }
-        raise ApiError("审计服务暂不可用，写入已拦截", code=5000, http_status=503) from exc
+        data = _receipt(result)
+        status = data.get("audit_status")
+        if status == "rejected":
+            return {"audit_status": status, "audit_reason": "操作未通过审计校验"}
+        if (status != "approved" or data.get("success", True) is not True
+                or not _valid_id(data.get("audit_log_id"))):
+            raise ValueError("缺少明确审计通过凭据")
+        return {key: data.get(key) for key in ("audit_status", "audit_model", "audit_reason", "audit_log_id")}
+    except Exception as exc:
+        logger.warning("审计未获有效回执，已阻止写入 (%s)", type(exc).__name__)
+        raise AuditError("审计服务暂不可用，写入已拦截", code=5000, http_status=503) from exc
 
 
 def audit_write_or_raise(
@@ -113,7 +126,7 @@ def audit_write_or_raise(
 ) -> dict[str, Any]:
     res = audit_check(operator_id, target_table, primary_model, payload, action_type=action_type)
     if res.get("audit_status") != "approved":
-        raise ApiError(
+        raise AuditError(
             res.get("audit_reason") or "操作未通过审计校验",
             code=4003,
             http_status=403,
@@ -270,8 +283,7 @@ def _record_outbox(
         response=response,
     )
     db.add(row)
-    db.commit()
-    db.refresh(row)
+    db.flush()  # 由业务调用方提交，禁止连带提交尚未审计的变更。
     return row
 
 
@@ -298,68 +310,42 @@ def notify_send(
         "related_type": related_type,
         "related_id": related_id,
     }
-    if settings.mock_base_services:
-        _mock_log("wenhao", "notify/send", body)
-        row = _record_outbox(
-            db,
-            user_id=user_id,
-            notification_type=notification_type,
-            title=title,
-            content=content,
-            target_url=target_url,
-            channels=channels,
-            related_type=related_type,
-            related_id=related_id,
-            status="sent",
-            is_mock=True,
-            response="[MOCK] 本地已记录，未真实发送",
-        )
-        return {"send_status": "sent", "retry_count": 0, "log_id": row.id}
-    try:
-        result = _post_json(
-            settings.wenhao_base_url.rstrip("/") + "/api/wenhao/notify/send", body
-        )
-        data = result.get("data", result)
-        send_status = data.get("send_status", "sent")
-        retry_count = data.get("retry_count", 0)
-        log_id = data.get("log_id")
-        _record_outbox(
-            db,
-            user_id=user_id,
-            notification_type=notification_type,
-            title=title,
-            content=content,
-            target_url=target_url,
-            channels=channels,
-            related_type=related_type,
-            related_id=related_id,
-            status="sent" if send_status == "sent" else "failed",
-            is_mock=False,
-            response=str(data),
-        )
-        return {
-            "send_status": send_status,
-            "retry_count": retry_count,
-            "log_id": log_id,
-            "outbox_id": None,
-        }
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("通知服务不可用，记录失败待重试: %s", exc)
-        row = _record_outbox(
-            db,
-            user_id=user_id,
-            notification_type=notification_type,
-            title=title,
-            content=content,
-            target_url=target_url,
-            channels=channels,
-            related_type=related_type,
-            related_id=related_id,
-            status="failed",
-            is_mock=False,
-            response=f"error: {exc}",
-        )
-        return {"send_status": "failed", "retry_count": 0, "log_id": row.id, "outbox_id": row.id}
+    mock = settings.mock_base_services
+    status, retries, log_id = "unknown", 0, None
+    if mock:
+        _mock_log("wenhao", "notify/send", {"type": notification_type})
+        status = "sent"
+    else:
+        try:
+            data = _receipt(_post_json(settings.wenhao_base_url.rstrip("/") + "/api/wenhao/notify/send", body))
+            count = data.get("retry_count")
+            if data.get("send_status") == "failed":
+                status = "failed"
+            elif (data.get("send_status") == "sent" and data.get("success", True) is True
+                  and _valid_id(data.get("log_id")) and type(count) is int and count >= 0):
+                status = "sent"
+            if type(count) is int and count >= 0:
+                retries = count
+            if _valid_id(data.get("log_id")):
+                log_id = data["log_id"]
+        except Exception as exc:
+            logger.warning("通知结果待核实 (%s)", type(exc).__name__)
+
+    if status == "sent" and not mock:
+        # 仅复用同一中心回执，不能把另一接收人/业务对象的回执算入本次。
+        previous = db.scalar(select(StudentNotifyOutbox).where(
+            StudentNotifyOutbox.is_mock == 0, StudentNotifyOutbox.status == "sent",
+            StudentNotifyOutbox.response.like(f'{{"log_id": {log_id},%'),
+        ))
+        if previous is not None:
+            if all(getattr(previous, k) == v for k, v in body.items()):
+                return {"send_status": "sent", "log_id": log_id, "retry_count": retries,
+                        "outbox_id": previous.id, "duplicate": True, "is_mock": False}
+            status = "unknown"
+    receipt = {"log_id": log_id, "send_status": status, "retry_count": retries, "is_mock": mock}
+    row = _record_outbox(db, **body, status=status, is_mock=mock,
+                         response="[MOCK] 本地已记录，未真实发送" if mock else json.dumps(receipt))
+    return {**receipt, "outbox_id": row.id}
 
 
 # ------------------------------------------------------------
@@ -386,20 +372,19 @@ def push_lead_to_zenan(lead_payload: dict[str, Any]) -> dict[str, Any]:
         }
     try:
         result = _post_json(base + path, lead_payload)
-        data = result.get("data", result)
-        lead_id = data.get("lead_id") or data.get("id") or data.get("crm_lead_id")
-        return {
-            "success": True,
-            "status": "pushed",
-            "zenan_lead_id": lead_id,
-            "message": data.get("message", "已推送"),
-            "raw": data,
-        }
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("zenan 线索推送失败: %s", exc)
-        return {
-            "success": False,
-            "status": "push_failed",
-            "zenan_lead_id": None,
-            "message": f"CRM 线索接口调用失败：{exc}",
-        }
+        data = _receipt(result)
+        if data.get("success") is False:
+            return {"success": False, "status": "push_failed", "zenan_lead_id": None,
+                    "message": "CRM 未接受线索，已保留待处理。"}
+        lead_id = data.get("lead_id")
+        if "local_lead_id" in data and (not _valid_id(data["local_lead_id"])
+                                        or data["local_lead_id"] != lead_payload.get("local_lead_id")):
+            raise ValueError("CRM 回执对象不匹配")
+        if (data.get("success") is not True or not _valid_id(lead_id)
+                or data.get("status", "pushed") not in ("pushed", "success")):
+            raise ValueError("CRM 回执不完整或冲突")
+        return {"success": True, "status": "pushed", "zenan_lead_id": lead_id, "message": "已推送"}
+    except Exception as exc:
+        logger.warning("CRM 未确认接收 (%s)", type(exc).__name__)
+        return {"success": False, "status": "push_unknown", "zenan_lead_id": None,
+                "message": "CRM 结果待核实，线索已保留，请先核对再处理。"}

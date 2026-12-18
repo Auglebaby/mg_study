@@ -95,8 +95,8 @@ class Settings:
     dev_login_enabled = _env_bool("QIMEI_DEV_LOGIN", True)
     # 统一身份：请求头 X-Session-Token 经 backend/shared/auth_client.py 校验；本地开发登录保留为降级
     shared_auth_enabled = _env_bool("QIMEI_SHARED_AUTH_ENABLED", True)
-    trust_gateway_headers = _env_bool("QIMEI_TRUST_GATEWAY_HEADERS", False)
-    dify_api_key = _env("QIMEI_DIFY_KEY", "qimei-dify-local-key")
+    dify_demo_enabled = _env_bool("QIMEI_DIFY_DEMO_ENABLED", False)
+    dify_api_key = _env("QIMEI_DIFY_KEY", "").strip()
 
     # --- 业务配置 ---
     auto_migrate = _env_bool("QIMEI_AUTO_MIGRATE", True)

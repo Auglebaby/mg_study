@@ -14,7 +14,7 @@ backend/qimei_service/
 ├─ db.py / models.py       SQLAlchemy 引擎与会话、ORM 模型（含 45 张齐镁扩展表）
 ├─ migrations.py           启动自动迁移（仅齐镁自有表：补列 + 建 45 张扩展表 + 种子数据）
 ├─ deps.py                 鉴权（JWT / 开发登录 / 网关头）、角色、数据范围、监护人授权判断
-├─ clients.py              跨组服务客户端：俊钦审计 / 吕清 LLM / 文浩通知 / 泽南 CRM（默认 Mock 降级）
+├─ clients.py              跨组服务客户端：俊杰审计 / 吕清 LLM / 文浩通知 / 泽南 CRM（默认 Mock 降级）
 ├─ routers/                按模块拆分的 API 路由（含 admin 后台、guardian 监护人只读）
 ├─ services/               业务逻辑（规则 + 情绪知识库 + 多轮槽位 + 定时推送 + 人工转接）
 ├─ scripts/test_fee_access.py  学生账单与质量指标的数据隔离回归（内存 SQLite，不依赖运行中的服务）
@@ -34,6 +34,33 @@ frontend/qimei_web/
 在仓库根目录运行 `python -B backend/qimei_service/scripts/test_fee_access.py`。测试仅使用合成数据，预期 5 项通过。改动费用路由、服务或学生身份解析后重跑，另在隔离服务上检查登录失效和页面重试。
 
 学生查询 `GET /api/qimei/fees/overview` 不需要传 `student_id`。总览、合同、明细和评价读取都拒绝学生指定非本人编号。没有合同和明细时显示“暂无账单”，零元明细仍显示总览。请求失败可以重新加载，失效会话需重新登录。质量指标只允许已有授权的工作人员查询，指定编号需要先通过数据范围校验。内部 `fees_overview(db, student_id)` 仅供已完成鉴权和范围校验的调用方使用。
+
+### A2 学生档案与任务可见范围
+
+学生进入「申请中心」查看任务、本人记录的沟通和档案摘要。任务列表、申请统计、申请详情、档案与摘要都只展示本人可见任务。已完成任务仍计入申请任务总数，不再列入档案待办。内部备注、沟通纪要、心理风险等级和情绪标签不进入学生摘要。监护人须先取得对应范围的授权，授权不会使内部任务或内部纪要公开。
+
+沟通只展示来源为学生且作者与当前学生账号相符的原始记录。确认纪要不代表发布。由纪要提取的任务默认不公开，历史描述以“来源：沟通记录 #”开头的任务也按内部草稿处理。如确需公开，应核对标题，移除描述中的内部来源信息，再明确标为可见。此次不迁移历史记录，也不撤回已发通知。
+
+在仓库根目录执行 `python -B backend/qimei_service/scripts/test_workspace_visibility.py`。测试使用内存数据库、虚构记录和模拟模型，覆盖筛选、分页、计数、档案、摘要输入与回退、任务通知和员工读取兼容性。修改工作区服务后重跑，页面改动后另测学生任务切换、沟通和摘要。
+
+### A3 监护授权和文书会签（仅后端）
+
+学生通过 `GET /api/qimei/workspace/guardians` 查询本人已登记的监护关系，使用服务返回的授权记录 id 调用 `POST /api/qimei/workspace/guardians/{id}/scope`。登记关系仍走原有管理流程。新增关系和未配置范围的历史关系默认没有数据权限，需学生明确授权。前端本次未改动。
+
+| 请求体 | 效果 |
+|---|---|
+| `{"visible_scopes":["progress"]}` | 仅查看进度，不参加文书会签 |
+| `{"visible_scopes":["documents"],"can_confirm_documents":false}` | 仅查看文书 |
+| `{"visible_scopes":["documents"],"can_confirm_documents":true}` | 查看文书并参加会签 |
+| `{"can_confirm_documents":false}` | 仅停用会签，保留查看范围 |
+| `{"visible_scopes":[]}` | 清空查看及会签权限，关系保留，可重新设置 |
+| `{"status":"revoked"}` | 撤销关系，该记录不可重新启用 |
+
+`state` 区分 unconfigured、cleared、active、revoked、expired、superseded。以最新关联记录为准。只读权限不推导出会签权限。已有会签许可在范围编辑时仅当保留 documents 才延续。查看范围支持 progress、documents、tasks、materials、applications、communications、offers、predeparture、fees。字段格式错误或会签缺少文书查看权时返回 400，不改变原授权。
+
+仅当前版本参加会签。多人会签沿用任一有效会签人处理即完成的规则。最后一位会签人失效时，当前待会签文书退回学生复核，确认历史保留，不自动签署。变更权限或撤销时同步重算，时间到期后立即停止访问，启用调度后在下一轮 guardian_pending 任务重算。过去已发送的消息无法撤回。
+
+在仓库根目录运行 `python -B -X utf8 backend/qimei_service/scripts/test_guardian_access.py`，仅使用内存数据库及模拟通知和审计。无需新增依赖或数据库迁移。
 
 ## 2. 快速启动
 
@@ -71,7 +98,8 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
   - **学生**：学生智能助手对话（`/chat/messages`）、心理关怀（本人）、学业考务（本人节点/成绩/教务记录只读 + 考试申请 + 自定义提醒）、进度追踪（本人申请）、生活支持（只读查询 + 兴趣/政策/优惠联动）、增值转化（同意/退订、推荐项目、提交线索、发起老带新）。
   - **班主任/教师/经理/管理员**：心理预警跟进与误报、情绪记录与情绪知识库/日常问候内容/政策/视频维护、人工转接处理、业务高危预警登记与跟进、考务节点管理（创建/状态/立即扫描提醒）、考试申请管理、监护人授权、申请进度管理、生活知识增删改、增值线索推送与老带新状态登记。
   - **顾问**：增值线索/老带新/生活政策只读、被通知的升学兴趣线索、人工转接兜底处理。
-- 开发登录仅用于本机演示，默认开启；生产请关闭 `QIMEI_DEV_LOGIN` 并接入统一认证网关（`QIMEI_TRUST_GATEWAY_HEADERS=true` 时可信读取 `X-User-Id` 等网关头）。
+- 开发登录及本地 Bearer 只用于隔离演示。关闭 `QIMEI_DEV_LOGIN` 后旧演示令牌也不再有效。正式接入启用 `QIMEI_SHARED_AUTH_ENABLED`，使用 `X-Session-Token` 经统一认证客户端验证，要求本地账号有效且学生档案匹配。客户端依赖包括 httpx 和 python-dotenv。认证不可用时拒绝请求，不回退到模拟身份。
+- 同一请求只允许一个认证来源。单独的 `X-User-Id` 不提供登录权限，旧开关 `QIMEI_TRUST_GATEWAY_HEADERS` 不再使用。如网关附带用户编号，必须与验证结果一致。
 
 ## 4. 环境变量（`.env.example`）
 
@@ -94,7 +122,7 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 | `QIMEI_CLASS_REMINDER_TIME` | `07:50` | 上课前打卡提醒时间（HH:MM） |
 | `QIMEI_CLASS_START_TIME` | `08:00` | 上课开始时间（HH:MM） |
 | `QIMEI_WORKDAYS` | `1,2,3,4,5` | 生效星期（ISO：1=周一 … 7=周日） |
-| `QIMEI_SILENCE_RECALL_DAYS` | `7` | 超过多少天未互动触发主动召回 |
+| `QIMEI_SILENCE_RECALL_DAYS` | `7` | 满多少天未互动触发首轮召回 |
 | `QIMEI_TRANSLATION_ENABLED` | `true` | 多语言助手是否调用在线翻译（Google 优先、MyMemory 兜底；关闭时仅用语言库兜底） |
 | `QIMEI_TRANSLATION_TIMEOUT` | `6` | 单次在线翻译超时（秒） |
 
@@ -105,7 +133,11 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 - **自杀/自残/伤害他人等危机词**：立即创建心理高危预警（`student_psych_alert`）+ 人工转接（`student_human_handover`，优先负责班主任，无老师兜底顾问），回复紧急资源（110/120/全国心理援助热线 12356）。
 - **退费/退单/退学/辍学/家庭破产等业务高危词**：创建业务高危预警（`student_high_risk_alert`）+ 同样人工转接（班主任→顾问），不承诺退费结果。
 - **情绪追问**：检测到心情低落时，先查该生最近考试成绩（最近两次是否下降 / 第一次是否未达标）再追问，如"最近一次《国际商务导论》91 分没有下降，是什么事让你有些低落呢？"；同一学生每日最多追问一次。
-- **7 天沉默召回**：超过 7 天未互动的学生，主动推送问候（可带网络热梗/目标国家宣传短视频），并写入站内消息；由定时任务与登录后概览共同触发。
+- **7 天沉默召回**：调度器按在读学生最近一次对话时间（无对话时用建档时间）计算。满 7 天首发，此后每满 24 小时且未回复推进一次，第二次问候后通知主顾问主动联系。失联跟进为业务高风险，不改心理评级。学生回复终止本轮。确认联系成功也关闭本轮。
+- **跟进**：当前接收人用 GET /admin/silence-recalls 取本人待办，用 POST /admin/silence-recalls/{event_id}/feedback 提交 {"outcome":"contacted"} 或顾问提交 {"outcome":"unreachable"} 升级。优先主顾问、在职顾问、申请经办人。无顾问直接转负责人，优先同部门在职经理，再按管理角色选取；无人可接时保留待分配。调度任务复用 student_operation_log 和 student_notify_outbox。明确失败至少间隔 24 小时再提交，结果未知暂停，人工核对通知中心记录。演示和真实环境请隔离数据。
+- **常见问题**：学生 GET /chat/popular-questions 查询近 30×24 小时全体学生消息，按公开问法白名单的意图和关键词归类。每条只算一次，同频按白名单顺序。最多返回 3 个固定问法，数据不足不补造，未展示原话或计数。
+- **C1 回执**：真实模式要求整数业务码 0 和对象 data。审计只认 approved 加有效 audit_log_id，拒绝返回 403，不可用返回 503。紧急求助失败时仅返回求助途径，dispatch_status=blocked。通知 sent 要求正整数 log_id 和非负整数 retry_count；failed 为明确失败，unknown 需核实。中心日志号与本地 outbox_id 分开，出站记录随调用方事务提交。CRM 暂按 success=true 且 lead_id 为正整数认定，明确失败为 push_failed，未确认或冲突为 push_unknown。重复提交已推送或待核实线索不会再发。待真实契约联调，Mock 模式仅演示。
+- **离线回归**：服务目录执行 python -B -X utf8 -m unittest discover -s scripts -p "test_*.py"。不需操作共享数据库或外部服务。
 - **工作日定时**：工作日 `07:00` 主动发送早间正能量问候；`07:50` 发送上课打卡提醒（默认 08:00 上课），每生每日去重。
 - **后台情绪记录**：`GET /admin/psych-records`（按时间、学生、情绪标签、程度筛选）、`GET /admin/psych-records/statistics`（分布统计）。
 - **情绪知识库维护**：`GET/POST /admin/emotion-kb`、`PUT/DELETE /admin/emotion-kb/{id}`；日常问候内容 `GET/POST /admin/wellbeing-content`、`PUT/DELETE /admin/wellbeing-content/{id}`。
@@ -235,10 +267,9 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 ## 8. Dify 工作流（`dify/qimei_assistant.yml`）
 
 - 格式：Dify DSL 0.1.5，`advanced-chat`（Chatflow）；导入方式与说明见 `dify/README.md`。
-- 结构：开始 → HTTP `POST /api/qimei/chat/messages`（Authorization Bearer `QIMEI_API_TOKEN`，body `{"content":"{{#sys.query#}}","force_new_session":false}`）→ Python 代码节点解析 `data.reply`/`data.intent`/`data.emotion` → 回复节点（附 AI 生成提示与紧急资源）。
-- 统一由后端处理心理关怀/学业考务/进度/生活支持/增值/高危/人工转接/考试申请/自定义提醒/多轮槽位，Dify 不再重复实现状态机。
-- 需配置环境变量：`QIMEI_API_BASE`（默认 `http://host.docker.internal:8099`，按部署端口调整；团队端口约定 8006）、`QIMEI_API_TOKEN`（**学生账号 token**，`POST /api/qimei/auth/dev-login` 返回的 `data.token`）。
-- 说明：Dify 工作流是本组 AI 编排的交付物/可替换引擎；后端自身默认用本地规则 + 吕清 LLM（Mock）运行，不依赖 Dify 即可完成演示。
+- 学生登录后使用 `POST /api/qimei/chat/messages`，首轮只传 content，续聊传前一轮返回的 session_id。会话关闭后不能继续发送。历史和反馈要求消息、会话、学生三者一致。
+- Dify 仅用于显式开启的隔离演示。学生通过 `POST /api/qimei/chat/dify/bindings` 获取短时绑定码，工作流用服务密钥调用 `POST /api/qimei/chat/dify/messages`，并可将开始表单的 `language`（auto/zh/en/de/fr/ja/ko/es/it/pt/ru）透传后端实现多语言输入与回复。不得保存固定学生登录凭证。绑定依赖单进程内存，配置、有效期和限制见同目录的 Dify 说明。
+- 从仓库根目录运行 `python -B -X utf8 backend/qimei_service/scripts/test_chat_isolation.py`。核对两名学生各三轮问答、本人历史、反馈范围、过期与停用账号。
 
 ## 9. 测试与验收
 

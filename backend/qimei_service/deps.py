@@ -1,13 +1,12 @@
 """依赖注入与权限校验（学生数据隔离 + 统一身份接入）。"""
 from __future__ import annotations
 
-import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 from fastapi import Depends, Request
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from config import settings
@@ -24,7 +23,10 @@ from models import (
 from security import decode_token
 from utils import now
 
-DEFAULT_GUARDIAN_SCOPES = ["progress", "documents"]
+GUARDIAN_SCOPES = (
+    "progress", "documents", "tasks", "materials", "applications",
+    "communications", "offers", "predeparture", "fees",
+)
 
 
 @dataclass
@@ -85,6 +87,8 @@ def _load_user(db: Session, user_id: int) -> AuthUser:
     user = db.get(SysUser, user_id)
     if user is None:
         raise ApiError("用户不存在", code=4001, http_status=401)
+    if user.status not in ("normal", "active"):
+        raise ApiError("账号已停用", code=4001, http_status=403)
     role = db.get(SysRole, user.role_id) if user.role_id else None
     return AuthUser(
         id=user.id,
@@ -98,64 +102,65 @@ def _load_user(db: Session, user_id: int) -> AuthUser:
     )
 
 
-def _load_shared_user(request: Request, db: Session) -> AuthUser | None:
-    """统一身份上下文：请求头 X-Session-Token -> shared.auth_client.verify_context。"""
+def _load_shared_user(request: Request, db: Session) -> AuthUser:
+    """只接受统一认证已验证且与本地档案一致的身份，拒绝模拟回退。"""
     token = (request.headers.get("X-Session-Token") or "").strip()
     if not token or not settings.shared_auth_enabled:
-        return None
+        raise ApiError("统一登录不可用", code=4001, http_status=401)
     backend_dir = str(Path(__file__).resolve().parent.parent)
     if backend_dir not in sys.path:
         sys.path.insert(0, backend_dir)
     try:
         from shared.auth_client import verify_context
-    except Exception:  # pragma: no cover - shared 模块缺失时退回本地登录
-        return None
-    try:
-        ctx = verify_context(token, None, True)
+        ctx = verify_context(token, None, False)
     except Exception as exc:
-        status = int(getattr(exc, "status_code", 401) or 401)
-        detail = str(getattr(exc, "detail", "统一身份校验未通过"))
-        raise ApiError(detail, code=4001, http_status=status) from exc
-    identity = (ctx or {}).get("identity") or {}
-    uid = identity.get("user_id")
-    if uid is None:
+        status = getattr(exc, "status_code", None)
+        if status in (401, 403):
+            raise ApiError("统一身份校验未通过", code=4001, http_status=status) from exc
+        raise ApiError("统一认证服务暂不可用", code=4001, http_status=503) from exc
+    if not isinstance(ctx, dict) or ctx.get("valid") is not True or ctx.get("demo_enabled"):
+        raise ApiError("统一身份无效", code=4001, http_status=401)
+    if ctx.get("authorized") is not True:
+        raise ApiError("账号未获授权", code=4001, http_status=403)
+    identity = ctx.get("identity")
+    if not isinstance(identity, dict) or not str(identity.get("user_id", "")).isdecimal():
         raise ApiError("统一身份缺少用户编号", code=4001, http_status=401)
-    try:
-        return _load_user(db, int(uid))
-    except ApiError:
-        role_code = str(identity.get("role_code") or "")
-        user_type = str(identity.get("user_type") or ("student" if role_code == "student" else "employee"))
-        return AuthUser(
-            id=int(uid),
-            username=f"shared_{uid}",
-            real_name=str(identity.get("real_name") or "用户"),
-            user_type=user_type,
-            role_code=role_code,
-            role_name=role_code,
-            department=identity.get("department"),
-            contact_info=identity.get("phone"),
-        )
+    user = _load_user(db, int(identity["user_id"]))
+    if identity.get("user_type") and identity["user_type"] != user.user_type:
+        raise ApiError("账号类型与统一身份不一致", code=4001, http_status=403)
+    if identity.get("role_code") and user.role_code and identity["role_code"] != user.role_code:
+        raise ApiError("账号角色与统一身份不一致", code=4001, http_status=403)
+    if user.is_student:
+        student = require_own_student(db, user)
+        sid = identity.get("student_id")
+        if sid is not None and str(sid) != str(student.id):
+            raise ApiError("学生档案与统一身份不一致", code=4001, http_status=403)
+    return user
 
 
 def get_current_user(request: Request, db: Session = Depends(get_db)) -> AuthUser:
-    auth = request.headers.get("Authorization") or ""
-    token = None
-    if auth.lower().startswith("bearer "):
-        token = auth[7:].strip()
-    if token:
-        payload = decode_token(token)
+    auth = request.headers.getlist("authorization")
+    shared = request.headers.getlist("x-session-token")
+    if len(auth) + len(shared) != 1:
+        raise ApiError("请使用一种有效登录凭证", code=4001, http_status=401)
+    if shared:
+        user = _load_shared_user(request, db)
+    else:
+        # 本服务签发的 Bearer 仅来自 dev-login。关闭演示时旧凭证一并失效。
+        if not settings.dev_login_enabled or not auth[0].lower().startswith("bearer "):
+            raise ApiError("请通过统一认证登录", code=4001, http_status=401)
+        payload = decode_token(auth[0][7:].strip())
         try:
-            return _load_user(db, int(payload["sub"]))
-        except ValueError as exc:
+            uid = int(payload["sub"])
+            request.state.demo_expires_at = int(payload["exp"])
+        except (TypeError, ValueError, KeyError) as exc:
             raise ApiError("登录凭证无效", code=4001, http_status=401) from exc
-    shared = _load_shared_user(request, db)
-    if shared is not None:
-        return shared
-    if settings.trust_gateway_headers:
-        header_uid = request.headers.get("X-User-Id")
-        if header_uid and header_uid.isdigit():
-            return _load_user(db, int(header_uid))
-    raise ApiError("未登录，请先登录", code=4001, http_status=401)
+        user = _load_user(db, uid)
+    # 网关转发的编号只能校对身份，不作为独立的登录方式。
+    forwarded = request.headers.getlist("x-user-id")
+    if forwarded and forwarded != [str(user.id)]:
+        raise ApiError("登录身份不一致", code=4001, http_status=403)
+    return user
 
 
 def require_staff(user: AuthUser = Depends(get_current_user)) -> AuthUser:
@@ -215,21 +220,42 @@ def require_own_student(db: Session, user: AuthUser) -> StudentInfo:
     return student
 
 
+def guardian_state(row: StudentGuardianAuthorization, current=None) -> str:
+    if row.status != "active":
+        return "revoked"
+    if row.expires_at is not None and row.expires_at <= (current or now()):
+        return "expired"
+    if row.visible_scopes is None:
+        return "unconfigured"
+    if row.visible_scopes == []:
+        return "cleared"
+    return "active" if guardian_scopes(row, current) else "unconfigured"
+
+
+def guardian_scopes(row: StudentGuardianAuthorization | None, current=None) -> list[str]:
+    """只承认显式配置的有效范围。旧记录缺省、空数组和异常格式均不授予权限。"""
+    if row is None or row.status != "active":
+        return []
+    if row.expires_at is not None and row.expires_at <= (current or now()):
+        return []
+    scopes = row.visible_scopes
+    if not isinstance(scopes, list):
+        return []
+    return [scope for scope in GUARDIAN_SCOPES if scope in scopes]
+
+
+def can_confirm_documents(row: StudentGuardianAuthorization | None, current=None) -> bool:
+    return bool(row and row.scope == "read_confirm" and "documents" in guardian_scopes(row, current))
+
+
 def get_active_guardian_authorization(
     db: Session, user_id: int, student_id: int
 ) -> StudentGuardianAuthorization | None:
-    """监护人授权：默认无权限，仅当存在生效（active 且未过期）授权时可访问。"""
-    return db.scalar(
-        select(StudentGuardianAuthorization).where(
-            StudentGuardianAuthorization.student_id == student_id,
-            StudentGuardianAuthorization.guardian_user_id == user_id,
-            StudentGuardianAuthorization.status == "active",
-            or_(
-                StudentGuardianAuthorization.expires_at.is_(None),
-                StudentGuardianAuthorization.expires_at > now(),
-            ),
-        ).limit(1)
-    )
+    row = db.scalar(select(StudentGuardianAuthorization).where(
+        StudentGuardianAuthorization.student_id == student_id,
+        StudentGuardianAuthorization.guardian_user_id == user_id,
+    ).order_by(StudentGuardianAuthorization.id.desc()).limit(1))
+    return row if guardian_scopes(row) and is_guardian_account(db, user_id) else None
 
 
 def has_guardian_authorization(db: Session, user_id: int, student_id: int) -> bool:
@@ -237,24 +263,38 @@ def has_guardian_authorization(db: Session, user_id: int, student_id: int) -> bo
 
 
 def get_guardian_scopes(db: Session, user_id: int, student_id: int) -> list[str]:
-    """返回监护人在该学生上的可见范围；旧授权无 visible_scopes 时默认仅进度+文书。"""
-    row = get_active_guardian_authorization(db, user_id, student_id)
-    if row is None:
-        return []
-    scopes = row.visible_scopes
-    if isinstance(scopes, str):
-        try:
-            scopes = json.loads(scopes)
-        except Exception:
-            scopes = None
-    if not scopes:
-        return list(DEFAULT_GUARDIAN_SCOPES)
-    return [str(x) for x in scopes if str(x).strip()]
+    return guardian_scopes(get_active_guardian_authorization(db, user_id, student_id))
+
+
+def guardian_accounts(db: Session, user_id: int) -> dict[int, StudentGuardianAuthorization]:
+    """每对关系只取最新记录，不能让撤销或过期的授权回退到旧记录。"""
+    if not is_guardian_account(db, user_id):
+        return {}
+    rows = db.scalars(select(StudentGuardianAuthorization).where(
+        StudentGuardianAuthorization.guardian_user_id == user_id,
+    ).order_by(StudentGuardianAuthorization.id.desc()))
+    latest = {}
+    for row in rows:
+        latest.setdefault(row.student_id, row)
+    return latest
+
+
+def guardian_student_ids(db: Session, user_id: int, scope: str) -> list[int]:
+    return [sid for sid, row in guardian_accounts(db, user_id).items() if scope in guardian_scopes(row)]
+
+
+def is_guardian_account(db: Session, user_id: int) -> bool:
+    account = db.get(SysUser, user_id)
+    if not account or account.user_type == "student" or account.status not in ("normal", "active"):
+        return False
+    return _load_user(db, user_id).is_guardian
 
 
 def can_access_student(db: Session, user: AuthUser, student: StudentInfo) -> bool:
     if user.is_student:
         return False
+    if user.is_guardian:
+        return has_guardian_authorization(db, user.id, student.id)
     if user.is_manager or user.is_admin:
         return True
     if student.class_teacher_id and student.class_teacher_id == user.id:
@@ -277,8 +317,7 @@ def can_access_student(db: Session, user: AuthUser, student: StudentInfo) -> boo
         )
         if team is not None:
             return True
-    # 监护人：必须单独授权；家长账号（非学生非工作人员）也走此分支
-    return has_guardian_authorization(db, user.id, student.id)
+    return False
 
 
 def accessible_student_ids(db: Session, user: AuthUser) -> list[int]:

@@ -13,11 +13,18 @@ from sqlalchemy.orm import Session
 
 from clients import audit_write_or_raise, llm_invoke, notify_send
 from deps import (
+    GUARDIAN_SCOPES,
     AuthUser,
+    can_confirm_documents,
+    guardian_scopes,
+    get_guardian_scopes,
+    guardian_state,
+    is_guardian_account,
     accessible_student_ids,
     get_student_by_user,
     require_own_student,
     require_student_access,
+    resolve_student,
 )
 from exceptions import ApiError
 from models import (
@@ -448,19 +455,70 @@ def remove_team_member(db: Session, user: AuthUser, member_id: int) -> dict:
 # ============================================================
 # 申请中心（ApplicationProgress 扩展 + 子资源）
 # ============================================================
-def _application_summary_counts(db: Session, application_id: int) -> dict:
-    tasks = db.scalars(select(StudentApplicationTask).where(StudentApplicationTask.application_id == application_id)).all()
-    materials = db.scalars(select(StudentMaterial).where(StudentMaterial.application_id == application_id, StudentMaterial.is_current == 1)).all()
-    return {
-        "task_total": len(tasks),
-        "task_open": len([t for t in tasks if t.status in ("todo", "in_progress")]),
-        "task_overdue": len([t for t in tasks if t.status in ("todo", "in_progress") and t.due_at and t.due_at < now()]),
-        "material_total": len(materials),
-        "material_issue": len([m for m in materials if m.verify_status == "issue"]),
-    }
+# 学生与受托监护人共用公开字段。工作人员的原有视图保持完整。
+_TASK_FIELDS = (
+    "id", "student_id", "application_id", "title", "description", "task_type", "task_type_label",
+    "owner_name", "due_at", "priority", "priority_label", "status", "status_label",
+    "overdue", "completed_at", "create_time", "update_time",
+)
+_APPLICATION_FIELDS = (
+    "id", "student_id", "target_school", "target_major", "country", "degree", "intake",
+    "stage", "progress_detail", "deadline", "next_action", "handler_name", "application_no",
+    "portal_url", "submitted_at", "app_status", "create_time", "update_time",
+)
+_JOURNAL_FIELDS = (
+    "id", "student_id", "application_id", "channel", "channel_label", "title",
+    "content", "occurred_at", "source", "create_time",
+)
+# 旧版提取的纪要草稿默认可见，且描述直接嵌入了内部沟通标题。
+_MINUTES_PREFIX = "来源：沟通记录 #"
 
 
-def application_to_dict(db: Session, row: ApplicationProgress, detail: bool = False) -> dict:
+def _fields(data: dict, keys: tuple[str, ...]) -> dict:
+    return {key: data[key] for key in keys if key in data}
+
+
+def _task_query(user: AuthUser, student_id: int):
+    q = select(StudentApplicationTask).where(StudentApplicationTask.student_id == student_id)
+    if not user.is_staff:
+        q = q.where(
+            StudentApplicationTask.student_visible == 1,
+            or_(StudentApplicationTask.description.is_(None),
+                ~StudentApplicationTask.description.startswith(_MINUTES_PREFIX)),
+        )
+    return q
+
+
+def _communication_query(user: AuthUser, student: StudentInfo):
+    q = select(StudentCommunicationRecord).where(StudentCommunicationRecord.student_id == student.id)
+    if not user.is_staff:
+        # 核对纪要不等于公开。旧数据缺少来源或作者时不展示。
+        q = q.where(
+            StudentCommunicationRecord.source == "student",
+            StudentCommunicationRecord.recorded_by.is_not(None),
+            StudentCommunicationRecord.recorded_by == student.user_id,
+        )
+    return q
+
+
+def _application_summary_counts(db: Session, row: ApplicationProgress, task_query, scopes) -> dict:
+    counts = {}
+    if "tasks" in scopes:
+        tasks = db.scalars(task_query).all()
+        pending = [t for t in tasks if t.status in ("todo", "in_progress")]
+        counts.update(task_total=len(tasks), task_open=len(pending),
+                      task_overdue=sum(1 for t in pending if t.due_at and t.due_at < now()))
+    if "materials" in scopes:
+        materials = db.scalars(select(StudentMaterial).where(
+            StudentMaterial.student_id == row.student_id, StudentMaterial.application_id == row.id,
+            StudentMaterial.is_current == 1,
+        )).all()
+        counts.update(material_total=len(materials),
+                      material_issue=sum(1 for m in materials if m.verify_status == "issue"))
+    return counts
+
+
+def application_to_dict(db: Session, row: ApplicationProgress, user: AuthUser, detail: bool = False) -> dict:
     handler = db.get(SysUser, row.handler_id) if row.handler_id else None
     data = {
         "id": row.id,
@@ -489,10 +547,20 @@ def application_to_dict(db: Session, row: ApplicationProgress, detail: bool = Fa
         "create_time": to_iso(row.create_time),
         "update_time": to_iso(row.update_time),
     }
-    data.update(_application_summary_counts(db, row.id))
+    if not user.is_staff:
+        data = _fields(data, _APPLICATION_FIELDS)
+    tasks = _task_query(user, row.student_id).where(StudentApplicationTask.application_id == row.id)
+    scopes = GUARDIAN_SCOPES
+    if user.is_guardian:
+        scopes = get_guardian_scopes(db, user.id, row.student_id)
+        data.pop("portal_url", None)
+        if "progress" not in scopes:
+            for field in ("progress_detail", "next_action", "stage"):
+                data.pop(field, None)
+    data.update(_application_summary_counts(db, row, tasks, scopes))
     if detail:
         events = db.scalars(
-            select(StudentProgressEvent).where(StudentProgressEvent.progress_id == row.id).order_by(StudentProgressEvent.create_time.desc()).limit(30)
+            select(StudentProgressEvent).where(StudentProgressEvent.progress_id == row.id, StudentProgressEvent.student_id == row.student_id).order_by(StudentProgressEvent.create_time.desc()).limit(30)
         ).all()
         data["events"] = [
             {
@@ -502,19 +570,30 @@ def application_to_dict(db: Session, row: ApplicationProgress, detail: bool = Fa
             }
             for e in events
         ]
-        data["tasks"] = [task_to_dict(db, t) for t in db.scalars(select(StudentApplicationTask).where(StudentApplicationTask.application_id == row.id).order_by(StudentApplicationTask.id.desc()).limit(50)).all()]
-        data["materials"] = [material_to_dict(db, m) for m in db.scalars(select(StudentMaterial).where(StudentMaterial.application_id == row.id, StudentMaterial.is_current == 1).order_by(StudentMaterial.id.desc()).limit(50)).all()]
-        data["email_digests"] = [digest_to_dict(d) for d in db.scalars(select(StudentEmailDigest).where(StudentEmailDigest.application_id == row.id).order_by(StudentEmailDigest.id.desc()).limit(30)).all()]
-        data["communications"] = [comm_to_dict(c) for c in db.scalars(select(StudentCommunicationRecord).where(StudentCommunicationRecord.application_id == row.id).order_by(StudentCommunicationRecord.id.desc()).limit(30)).all()]
+        student = _get_student(db, row.student_id)
+        communications = _communication_query(user, student).where(StudentCommunicationRecord.application_id == row.id)
+        data["tasks"] = [task_to_dict(db, t, user) for t in db.scalars(
+            tasks.order_by(StudentApplicationTask.id.desc()).limit(50)
+        )]
+        data["materials"] = [material_to_dict(db, m) for m in db.scalars(select(StudentMaterial).where(
+            StudentMaterial.student_id == row.student_id, StudentMaterial.application_id == row.id,
+            StudentMaterial.is_current == 1,
+        ).order_by(StudentMaterial.id.desc()).limit(50))]
+        data["email_digests"] = [digest_to_dict(d) for d in db.scalars(select(StudentEmailDigest).where(
+            StudentEmailDigest.student_id == row.student_id, StudentEmailDigest.application_id == row.id,
+        ).order_by(StudentEmailDigest.id.desc()).limit(30))]
+        data["communications"] = [comm_to_dict(c, user) for c in db.scalars(
+            communications.order_by(StudentCommunicationRecord.id.desc()).limit(30)
+        )]
     return data
 
 
 def list_applications(db: Session, user: AuthUser, student_id: int | None = None) -> dict:
-    student = _resolve_student(db, user, student_id)
+    student = resolve_student(db, user, student_id)
     rows = db.scalars(select(ApplicationProgress).where(ApplicationProgress.student_id == student.id).order_by(ApplicationProgress.id.desc())).all()
     _access(db, user, student.id, "applications.view", "application_progress")
     db.commit()
-    return {"student_id": student.id, "items": [application_to_dict(db, r) for r in rows], "student_name": _student_display_name(db, student)}
+    return {"student_id": student.id, "items": [application_to_dict(db, r, user) for r in rows], "student_name": _student_display_name(db, student)}
 
 
 def _student_display_name(db: Session, student: StudentInfo) -> str:
@@ -532,7 +611,7 @@ def get_application(db: Session, user: AuthUser, application_id: int) -> dict:
         raise ApiError("监护人仅可通过授权总览查看", code=4001, http_status=403)
     _access(db, user, student.id, "application.view", f"application_progress:{application_id}")
     db.commit()
-    return {"application": application_to_dict(db, row, detail=True), "student_name": _student_display_name(db, student)}
+    return {"application": application_to_dict(db, row, user, detail=True), "student_name": _student_display_name(db, student)}
 
 
 def create_application(db: Session, user: AuthUser, data: dict) -> dict:
@@ -575,7 +654,7 @@ def create_application(db: Session, user: AuthUser, data: dict) -> dict:
     _notify(db, sid, "application_created", "新增申请项目", f"你的申请项目已创建：{row.target_school} {row.target_major or ''}", related_type="application", related_id=row.id)
     db.commit()
     db.refresh(row)
-    return {"application": application_to_dict(db, row, detail=True)}
+    return {"application": application_to_dict(db, row, user, detail=True)}
 
 
 APPLICATION_FIELDS = [
@@ -609,7 +688,7 @@ def update_application(db: Session, user: AuthUser, application_id: int, data: d
             setattr(row, field, value)
             changed.append(field)
     if not changed:
-        return {"application": application_to_dict(db, row, detail=True)}
+        return {"application": application_to_dict(db, row, user, detail=True)}
     if old_stage != row.stage:
         db.add(StudentProgressEvent(
             progress_id=row.id, student_id=student.id, event_type="stage_change",
@@ -622,15 +701,15 @@ def update_application(db: Session, user: AuthUser, application_id: int, data: d
     _notify(db, sid, "application_updated", "申请项目已更新", f"{row.target_school} {row.target_major or ''} 的信息有更新，请查看。", related_type="application", related_id=row.id)
     db.commit()
     db.refresh(row)
-    return {"application": application_to_dict(db, row, detail=True)}
+    return {"application": application_to_dict(db, row, user, detail=True)}
 
 
 # ============================================================
 # 任务管理
 # ============================================================
-def task_to_dict(db: Session, row: StudentApplicationTask) -> dict:
+def task_to_dict(db: Session, row: StudentApplicationTask, user: AuthUser) -> dict:
     overdue = bool(row.status in ("todo", "in_progress") and row.due_at and row.due_at < now())
-    return {
+    data = {
         "id": row.id,
         "student_id": row.student_id,
         "student_name": _student_display_name(db, db.get(StudentInfo, row.student_id)) if db.get(StudentInfo, row.student_id) else None,
@@ -654,23 +733,17 @@ def task_to_dict(db: Session, row: StudentApplicationTask) -> dict:
         "create_time": to_iso(row.create_time),
         "update_time": to_iso(row.update_time),
     }
+    return data if user.is_staff else _fields(data, _TASK_FIELDS)
 
 
 def list_tasks(db: Session, user: AuthUser, filters: dict | None = None) -> dict:
     filters = filters or {}
-    q = select(StudentApplicationTask)
-    if user.is_student:
-        student = require_own_student(db, user)
-        q = q.where(StudentApplicationTask.student_id == student.id, StudentApplicationTask.student_visible == 1)
+    if user.is_student or filters.get("student_id") is not None:
+        student = resolve_student(db, user, filters.get("student_id"))
+        q = _task_query(user, student.id)
     else:
-        ids = accessible_student_ids(db, user)
-        if filters.get("student_id"):
-            sid = int(filters["student_id"])
-            if sid not in ids and not user.is_manager and not user.is_admin:
-                raise ApiError("无权访问该学生数据", code=4001, http_status=403)
-            q = q.where(StudentApplicationTask.student_id == sid)
-        else:
-            q = q.where(StudentApplicationTask.student_id.in_(ids or [-1]))
+        _require_staff_user(user)
+        q = select(StudentApplicationTask).where(StudentApplicationTask.student_id.in_(accessible_student_ids(db, user)))
     if filters.get("application_id"):
         q = q.where(StudentApplicationTask.application_id == int(filters["application_id"]))
     if filters.get("status"):
@@ -689,7 +762,28 @@ def list_tasks(db: Session, user: AuthUser, filters: dict | None = None) -> dict
         "done": len([r for r in rows if r.status == "done"]),
         "overdue": len([r for r in rows if r.status in ("todo", "in_progress") and r.due_at and r.due_at < now()]),
     }
-    return {"items": [task_to_dict(db, r) for r in rows], "summary": summary}
+    return {"items": [task_to_dict(db, r, user) for r in rows], "summary": summary}
+
+
+def _visibility_flag(value: Any) -> int:
+    if value in (0, "0", "false"):
+        return 0
+    if value in (1, "1", "true"):
+        return 1
+    raise ApiError("任务可见标记无效", code=4001, http_status=400)
+
+
+def _public_task(row: StudentApplicationTask) -> bool:
+    return row.student_visible == 1 and not (row.description or "").startswith(_MINUTES_PREFIX)
+
+
+def _can_notify_owner(db: Session, row: StudentApplicationTask) -> bool:
+    owner = db.get(SysUser, row.owner_id) if row.owner_id else None
+    if not owner:
+        return False
+    if owner.user_type == "student":
+        return _public_task(row) and owner.id == _student_user_id(db, row.student_id)
+    return owner.user_type in ("employee", "admin")
 
 
 def create_task(db: Session, user: AuthUser, data: dict) -> dict:
@@ -717,20 +811,21 @@ def create_task(db: Session, user: AuthUser, data: dict) -> dict:
         due_at=_parse_dt(data.get("due_at")),
         priority=str(data.get("priority") or "normal"),
         status="todo",
-        student_visible=int(data.get("student_visible", 1)),
+        student_visible=_visibility_flag(data.get("student_visible", 1)),
         created_by=user.id,
     )
     db.add(row)
     db.flush()
     _operation(db, user, student.id, "student_application_task", row.id, "create", title, row.application_id)
-    _notify(db, owner_id, "task_assigned", "你有一个新的学生服务任务", f"{_student_display_name(db, student)}：{title}，截止 {to_iso(row.due_at) or '未设置'}", related_type="task", related_id=row.id)
-    if row.student_visible:
+    if _can_notify_owner(db, row):
+        _notify(db, owner_id, "task_assigned", "你有一个新的学生服务任务", f"{_student_display_name(db, student)}：{title}，截止 {to_iso(row.due_at) or '未设置'}", related_type="task", related_id=row.id)
+    if _public_task(row):
         sid = _student_user_id(db, student.id)
         if sid and sid != owner_id:
             _notify(db, sid, "student_task", "有一个与你相关的待办", title, related_type="task", related_id=row.id)
     db.commit()
     db.refresh(row)
-    return {"task": task_to_dict(db, row)}
+    return {"task": task_to_dict(db, row, user)}
 
 
 def update_task(db: Session, user: AuthUser, task_id: int, data: dict) -> dict:
@@ -753,7 +848,7 @@ def update_task(db: Session, user: AuthUser, task_id: int, data: dict) -> dict:
             elif field == "owner_id":
                 value = int(value) if value else None
             elif field == "student_visible":
-                value = int(bool(value))
+                value = _visibility_flag(value)
             setattr(row, field, value)
             changed.append(field)
     if row.status == "done" and old_status != "done":
@@ -761,15 +856,15 @@ def update_task(db: Session, user: AuthUser, task_id: int, data: dict) -> dict:
     elif row.status != "done":
         row.completed_at = None
     if not changed:
-        return {"task": task_to_dict(db, row)}
+        return {"task": task_to_dict(db, row, user)}
     _operation(db, user, student.id, "student_application_task", row.id, "update", ",".join(changed), row.application_id)
-    if row.status == "done" and old_status != "done":
+    if row.status == "done" and old_status != "done" and _public_task(row):
         sid = _student_user_id(db, student.id)
         if sid:
             _notify(db, sid, "task_done", "服务任务已完成", f"{row.title} 已完成", related_type="task", related_id=row.id)
     db.commit()
     db.refresh(row)
-    return {"task": task_to_dict(db, row)}
+    return {"task": task_to_dict(db, row, user)}
 
 
 def scan_task_reminders(db: Session) -> dict:
@@ -785,6 +880,8 @@ def scan_task_reminders(db: Session) -> dict:
     ).all()
     sent = 0
     for row in rows:
+        if not _can_notify_owner(db, row):
+            continue
         overdue = row.due_at < now()
         _notify(
             db, row.owner_id, "task_reminder",
@@ -1077,8 +1174,8 @@ def ack_email_digest(db: Session, user: AuthUser, digest_id: int) -> dict:
 # ============================================================
 # 沟通记录 / AI 纪要 / 待办抽取
 # ============================================================
-def comm_to_dict(row: StudentCommunicationRecord) -> dict:
-    return {
+def comm_to_dict(row: StudentCommunicationRecord, user: AuthUser) -> dict:
+    data = {
         "id": row.id,
         "student_id": row.student_id,
         "application_id": row.application_id,
@@ -1098,26 +1195,33 @@ def comm_to_dict(row: StudentCommunicationRecord) -> dict:
         "create_time": to_iso(row.create_time),
         "notice": AI_NOTICE if row.ai_summary else None,
     }
+    return data if user.is_staff else _fields(data, _JOURNAL_FIELDS)
 
 
 def list_communications(db: Session, user: AuthUser, student_id: int | None = None, application_id: int | None = None) -> dict:
-    student = _resolve_student(db, user, student_id)
-    q = select(StudentCommunicationRecord).where(StudentCommunicationRecord.student_id == student.id)
+    student = resolve_student(db, user, student_id)
+    q = _communication_query(user, student)
     if application_id:
         q = q.where(StudentCommunicationRecord.application_id == application_id)
     rows = db.scalars(q.order_by(StudentCommunicationRecord.id.desc()).limit(300)).all()
     _access(db, user, student.id, "communications.view", "student_communication_record")
     db.commit()
-    return {"items": [comm_to_dict(r) for r in rows]}
+    return {"items": [comm_to_dict(r, user) for r in rows]}
 
 
 def create_communication(db: Session, user: AuthUser, data: dict) -> dict:
-    student = _resolve_student(db, user, data.get("student_id"))
+    student = resolve_student(db, user, data.get("student_id"))
     if not (user.is_staff or student.user_id == user.id or user.is_manager):
         raise ApiError("无权记录该学生沟通", code=4001, http_status=403)
+    application_id = data.get("application_id")
+    if application_id is not None:
+        application = db.get(ApplicationProgress, application_id)
+        if application is None or application.student_id != student.id:
+            raise ApiError("关联的申请项目不存在", code=4001, http_status=400)
+        application_id = application.id
     row = StudentCommunicationRecord(
         student_id=student.id,
-        application_id=data.get("application_id"),
+        application_id=application_id,
         channel=str(data.get("channel") or "wechat"),
         title=str(data.get("title") or "").strip(),
         content=data.get("content"),
@@ -1133,7 +1237,7 @@ def create_communication(db: Session, user: AuthUser, data: dict) -> dict:
     _operation(db, user, student.id, "student_communication_record", row.id, "create", row.title, row.application_id)
     db.commit()
     db.refresh(row)
-    return {"record": comm_to_dict(row)}
+    return {"record": comm_to_dict(row, user)}
 
 
 def _heuristic_summary(content: str) -> dict:
@@ -1194,7 +1298,7 @@ def generate_communication_summary(db: Session, user: AuthUser, record_id: int) 
     _operation(db, user, student.id, "student_communication_record", row.id, "ai_summary", summary[:200], row.application_id)
     db.commit()
     db.refresh(row)
-    return {"record": comm_to_dict(row), "model_used": res.get("model_used"), "is_fallback": res.get("is_fallback")}
+    return {"record": comm_to_dict(row, user), "model_used": res.get("model_used"), "is_fallback": res.get("is_fallback")}
 
 
 def confirm_communication_summary(db: Session, user: AuthUser, record_id: int, data: dict | None = None) -> dict:
@@ -1217,7 +1321,7 @@ def confirm_communication_summary(db: Session, user: AuthUser, record_id: int, d
     _operation(db, user, student.id, "student_communication_record", row.id, "ai_summary_confirm", row.ai_summary[:200] if row.ai_summary else "", row.application_id)
     db.commit()
     db.refresh(row)
-    return {"record": comm_to_dict(row)}
+    return {"record": comm_to_dict(row, user)}
 
 
 def extract_todos_to_tasks(db: Session, user: AuthUser, record_id: int) -> dict:
@@ -1245,11 +1349,11 @@ def extract_todos_to_tasks(db: Session, user: AuthUser, record_id: int) -> dict:
             application_id=row.application_id,
             task_type="follow_up",
             title=title[:250],
-            description=f"来源：沟通记录 #{row.id}《{row.title}》",
+            description=f"{_MINUTES_PREFIX}{row.id}《{row.title}》",
             owner_id=user.id,
             status="todo",
             priority="normal",
-            student_visible=1,
+            student_visible=0,
             created_by=user.id,
         )
         db.add(task)
@@ -1257,7 +1361,7 @@ def extract_todos_to_tasks(db: Session, user: AuthUser, record_id: int) -> dict:
         created.append(task)
     _operation(db, user, student.id, "student_application_task", None, "extract_from_communication", f"记录 #{row.id}，生成 {len(created)} 条", row.application_id)
     db.commit()
-    return {"created": [task_to_dict(db, t) for t in created]}
+    return {"created": [task_to_dict(db, t, user) for t in created]}
 
 
 # ============================================================
@@ -1309,20 +1413,23 @@ def list_access_logs(db: Session, user: AuthUser, limit: int = 100) -> dict:
 # 学生数字档案聚合（顾问流动交接 / 学生端只读+可确认）
 # ============================================================
 def get_archive(db: Session, user: AuthUser, student_id: int | None = None) -> dict:
-    student = _resolve_student(db, user, student_id)
+    student = resolve_student(db, user, student_id)
     detail = db.scalar(select(StudentProfileDetail).where(StudentProfileDetail.student_id == student.id))
     scores = db.scalars(select(StudentScore).where(StudentScore.student_id == student.id).order_by(StudentScore.id.desc())).all()
     team = db.scalars(select(StudentTeamMember).where(StudentTeamMember.student_id == student.id, StudentTeamMember.status == "active")).all()
     applications = db.scalars(select(ApplicationProgress).where(ApplicationProgress.student_id == student.id).order_by(ApplicationProgress.id.desc())).all()
     documents = db.scalars(select(StudentDocument).where(StudentDocument.student_id == student.id, StudentDocument.is_current == 1).order_by(StudentDocument.id.desc()).limit(100)).all()
-    tasks = db.scalars(select(StudentApplicationTask).where(StudentApplicationTask.student_id == student.id, StudentApplicationTask.status.in_(["todo", "in_progress"])).order_by(StudentApplicationTask.due_at.asc(), StudentApplicationTask.id.desc()).limit(50)).all()
+    tasks = db.scalars(_task_query(user, student.id).where(
+        StudentApplicationTask.status.in_(["todo", "in_progress"])
+    ).order_by(StudentApplicationTask.due_at.asc(), StudentApplicationTask.id.desc()).limit(50)).all()
     materials = db.scalars(select(StudentMaterial).where(StudentMaterial.student_id == student.id, StudentMaterial.is_current == 1).order_by(StudentMaterial.id.desc()).limit(100)).all()
-    communications = db.scalars(select(StudentCommunicationRecord).where(StudentCommunicationRecord.student_id == student.id).order_by(StudentCommunicationRecord.id.desc()).limit(30)).all()
+    communications = db.scalars(_communication_query(user, student).order_by(
+        StudentCommunicationRecord.id.desc()
+    ).limit(30)).all()
     offers = db.scalars(select(StudentOffer).where(StudentOffer.student_id == student.id).order_by(StudentOffer.id.desc()).limit(30)).all()
     from services import lifecycle_service, fee_service
     lifecycle = lifecycle_service.get_lifecycle_row(db, student.id)
     predeparture = db.scalars(select(StudentPreDepartureItem).where(StudentPreDepartureItem.student_id == student.id).order_by(StudentPreDepartureItem.id.desc()).limit(50)).all()
-    psych_profile = db.scalar(select(StudentPsychProfile).where(StudentPsychProfile.student_id == student.id))
     student_user = db.get(SysUser, student.user_id) if student.user_id else None
     contact = getattr(student_user, "contact_info", None) if student_user else None
     fees = fee_service.fees_overview(db, student.id)
@@ -1346,22 +1453,32 @@ def get_archive(db: Session, user: AuthUser, student_id: int | None = None) -> d
         ],
         "team": [team_to_dict(db, t) for t in team],
         "lifecycle": lifecycle_service.lifecycle_to_dict(db, lifecycle),
-        "applications": [application_to_dict(db, a) for a in applications],
+        "applications": [application_to_dict(db, a, user) for a in applications],
         "documents": [
             {"id": d.id, "doc_type": d.doc_type, "title": d.title, "version_no": d.version_no, "status": d.status, "ai_generated": bool(d.ai_generated), "student_confirmed": bool(d.student_confirmed), "update_time": to_iso(d.update_time)}
             for d in documents
         ],
-        "tasks": [task_to_dict(db, t) for t in tasks],
+        "tasks": [task_to_dict(db, t, user) for t in tasks],
         "materials": [material_to_dict(db, m) for m in materials],
-        "communications": [comm_to_dict(c) for c in communications],
+        "communications": [comm_to_dict(c, user) for c in communications],
         "offers": [lifecycle_service.offer_to_dict(o) for o in offers],
         "predeparture": [lifecycle_service.predeparture_to_dict(p) for p in predeparture],
         "fees": fees,
-        "psych_summary": {
+    }
+    if user.is_staff:
+        psych_profile = db.scalar(select(StudentPsychProfile).where(StudentPsychProfile.student_id == student.id))
+        data["psych_summary"] = {
             "risk_level": psych_profile.risk_level if psych_profile else None,
             "latest_emotion_tag": psych_profile.latest_emotion_tag if psych_profile else None,
-        },
-    }
+        }
+    else:
+        data["team"] = [_fields(member, ("id", "user_name", "team_role", "team_role_label", "is_primary"))
+                        for member in data["team"]]
+        data["lifecycle"] = _fields(data["lifecycle"], ("current_stage", "current_stage_label", "stage_started_at"))
+        data["profile"] = _fields(data["profile"], (
+            "gpa", "language_scores", "academic_background", "experiences", "career_goal", "target_country",
+            "target_major", "strengths", "weaknesses", "confirmed_by_student", "confirmed_at", "update_time",
+        ))
     _access(db, user, student.id, "archive.view", "student_archive")
     _operation(db, user, student.id, "student_archive", student.id, "view")
     db.commit()
@@ -1370,8 +1487,27 @@ def get_archive(db: Session, user: AuthUser, student_id: int | None = None) -> d
 
 def ai_archive_summary(db: Session, user: AuthUser, student_id: int | None = None) -> dict:
     """AI 汇总学生背景/策略/历史决策/待办/风险（只读生成，不直接写库）。"""
-    student = _resolve_student(db, user, student_id)
+    student = resolve_student(db, user, student_id)
     archive = get_archive(db, user, student.id)
+    if user.is_student:
+        # 学生摘要不使用交接提示词。模型输入与离线回退共用最小事实集，不传沟通原文。
+        apps = [(a["target_school"], a["stage"]) for a in archive["applications"][:8]]
+        pending = [t["title"] for t in archive["tasks"][:8]]
+        text = (
+            f"当前阶段：{archive['lifecycle'].get('current_stage_label') or '待确认'}。"
+            f"目标专业：{archive['profile'].get('target_major') or '待确认'}。"
+            f"申请进度：{'、'.join(f'{school}（{stage}）' for school, stage in apps) or '暂无申请'}。"
+            f"近期待办：{'、'.join(pending) or '暂无待办'}。"
+        )
+        prompt = "请面向学生，仅按以下事实概述申请进度和近期待办。不要推测或补充信息。\n" + text
+        res = llm_invoke("qimei_archive_summary", prompt, fallback_text=text)
+        return {
+            "student_id": student.id,
+            "summary": res.get("reply") or text,
+            "model_used": res.get("model_used"),
+            "is_fallback": res.get("is_fallback"),
+            "notice": AI_NOTICE,
+        }
     text = (
         f"学生：{archive['student']['name']}；学校：{archive['student']['school'] or '未知'}；"
         f"专业：{archive['student']['major'] or '未知'}；目标国家：{archive['student']['abroad_country'] or '未知'}；"
@@ -1399,40 +1535,78 @@ def ai_archive_summary(db: Session, user: AuthUser, student_id: int | None = Non
 # ============================================================
 # 监护人授权范围（学生可管理）
 # ============================================================
-def list_guardian_authorizations(db: Session, user: AuthUser) -> dict:
-    student = require_own_student(db, user) if user.is_student else _resolve_student(db, user, None)
-    if not user.is_student:
-        raise ApiError("仅学生本人可查看自己的授权列表", code=4001, http_status=403)
-    rows = db.scalars(select(StudentGuardianAuthorization).where(StudentGuardianAuthorization.student_id == student.id).order_by(StudentGuardianAuthorization.id.desc())).all()
+def _guardian_permissions(row: StudentGuardianAuthorization) -> dict:
     return {
-        "items": [
-            {
-                "id": r.id, "guardian_user_id": r.guardian_user_id,
-                "guardian_name": _user_name(db, r.guardian_user_id),
-                "relation": r.relation, "scope": r.scope,
-                "visible_scopes": r.visible_scopes or ["progress", "documents"],
-                "status": r.status, "authorized_at": to_iso(r.authorized_at), "expires_at": to_iso(r.expires_at),
-            }
-            for r in rows
-        ]
+        "visible_scopes": guardian_scopes(row),
+        "can_confirm_documents": can_confirm_documents(row),
+        "state": guardian_state(row),
+        "status": row.status,
+        "scope": row.scope,
     }
 
 
+def list_guardian_authorizations(db: Session, user: AuthUser) -> dict:
+    if not user.is_student:
+        raise ApiError("仅学生本人可查看自己的授权列表", code=4001, http_status=403)
+    student = require_own_student(db, user)
+    rows = db.scalars(select(StudentGuardianAuthorization).where(
+        StudentGuardianAuthorization.student_id == student.id
+    ).order_by(StudentGuardianAuthorization.id.desc()))
+    items = []
+    seen = set()
+    for row in rows:
+        permissions = _guardian_permissions(row)
+        if row.guardian_user_id in seen and permissions["state"] not in ("revoked", "expired"):
+            permissions.update(state="superseded", visible_scopes=[], can_confirm_documents=False)
+        seen.add(row.guardian_user_id)
+        items.append({
+            "id": row.id, "guardian_user_id": row.guardian_user_id,
+            "guardian_name": _user_name(db, row.guardian_user_id),
+            "relation": row.relation, "authorized_at": to_iso(row.authorized_at),
+            "expires_at": to_iso(row.expires_at), **permissions,
+        })
+    return {"items": items}
+
+
 def update_guardian_scope(db: Session, user: AuthUser, auth_id: int, data: dict) -> dict:
-    row = db.get(StudentGuardianAuthorization, auth_id)
+    from services.progress_service import reconcile_guardian_pending
+
+    row = db.scalar(select(StudentGuardianAuthorization).where(
+        StudentGuardianAuthorization.id == auth_id
+    ).with_for_update().execution_options(populate_existing=True))
     if row is None:
         raise ApiError("授权记录不存在", code=4001, http_status=404)
     student = _get_student(db, row.student_id)
-    if user.is_student and student.user_id != user.id:
-        raise ApiError("学生仅可管理自己的授权", code=4001, http_status=403)
-    if not (user.is_student or user.is_manager or user.is_admin) and student.user_id != user.id:
+    if not (user.is_student and student.user_id == user.id or user.is_manager):
         raise ApiError("无权修改该授权", code=4001, http_status=403)
-    if "visible_scopes" in data and isinstance(data["visible_scopes"], list):
-        allowed = {"progress", "documents", "tasks", "materials", "applications", "communications", "fees", "offers", "predeparture"}
-        scopes = [s for s in data["visible_scopes"] if s in allowed]
-        row.visible_scopes = scopes
-    if data.get("status"):
-        row.status = data["status"]
-    _operation(db, user, student.id, "student_guardian_authorization", row.id, "update_scope", str(row.visible_scopes))
+    if guardian_state(row) in ("expired", "revoked"):
+        raise ApiError("授权已失效，不能修改或重新激活", code=4001, http_status=409)
+    newer = db.scalar(select(StudentGuardianAuthorization.id).where(
+        StudentGuardianAuthorization.student_id == row.student_id,
+        StudentGuardianAuthorization.guardian_user_id == row.guardian_user_id,
+        StudentGuardianAuthorization.id > row.id,
+    ).limit(1))
+    if newer is not None:
+        raise ApiError("该关系已有更新记录，请刷新授权列表", code=4001, http_status=409)
+    if data == {"status": "revoked"}:
+        row.status = "revoked"
+        row.scope = "read"
+    else:
+        if not data or data.keys() - {"visible_scopes", "can_confirm_documents"}:
+            raise ApiError("仅支持调整范围、会签权限或单独撤销", code=4001, http_status=400)
+        scopes = data.get("visible_scopes", guardian_scopes(row))
+        if not isinstance(scopes, list) or any(k not in GUARDIAN_SCOPES for k in scopes):
+            raise ApiError("授权范围必须是有效范围的数组", code=4001, http_status=400)
+        sign = data.get("can_confirm_documents", can_confirm_documents(row) and "documents" in scopes)
+        if not isinstance(sign, bool) or (sign and "documents" not in scopes):
+            raise ApiError("会签权限必须是布尔值，开启会签还需授权文书查看", code=4001, http_status=400)
+        if scopes and not is_guardian_account(db, row.guardian_user_id):
+            raise ApiError("请先核对监护人账号", code=4001, http_status=400)
+        row.visible_scopes = list(dict.fromkeys(scopes))
+        row.scope = "read_confirm" if sign else "read"
+    db.flush()
+    reopened = reconcile_guardian_pending(db, student.id)
+    permissions = _guardian_permissions(row)
+    _operation(db, user, student.id, "student_guardian_authorization", row.id, "update_scope", str(permissions))
     db.commit()
-    return {"visible_scopes": row.visible_scopes, "status": row.status}
+    return {**permissions, "reopened_documents": reopened}

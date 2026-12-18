@@ -5,7 +5,7 @@ from fastapi import APIRouter, Body, Depends
 from sqlalchemy.orm import Session
 
 from db import get_db
-from deps import AuthUser, require_non_guardian
+from deps import AuthUser, require_non_guardian, resolve_student
 from exceptions import ok
 from services import fee_service
 
@@ -139,11 +139,12 @@ def create_satisfaction(
 # ---------------- 汇总与质量指标 ----------------
 @router.get("/overview")
 def fees_overview(
-    student_id: int,
+    student_id: int | None = None,
     user: AuthUser = Depends(require_non_guardian),
     db: Session = Depends(get_db),
 ):
-    return ok(fee_service.fees_overview(db, student_id))
+    student = resolve_student(db, user, student_id)
+    return ok(fee_service.fees_overview(db, student.id))
 
 
 @router.get("/quality-metrics")

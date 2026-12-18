@@ -8,7 +8,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from clients import audit_write_or_raise, notify_send
-from deps import AuthUser
+from deps import AuthUser, can_confirm_documents, guardian_scopes, guardian_state, is_guardian_account
 from exceptions import ApiError
 from models import (
     EmotionKnowledge,
@@ -604,6 +604,9 @@ def guardian_to_dict(db: Session, row: StudentGuardianAuthorization) -> dict[str
         "guardian_name": guardian.real_name if guardian else "",
         "relation": row.relation,
         "scope": row.scope,
+        "visible_scopes": guardian_scopes(row),
+        "can_confirm_documents": can_confirm_documents(row),
+        "state": guardian_state(row),
         "status": row.status,
         "authorized_by": row.authorized_by,
         "authorized_by_name": authorizer.real_name if authorizer else None,
@@ -633,21 +636,22 @@ def create_guardian(
     guardian = db.get(SysUser, int(guardian_user_id))
     if guardian is None:
         raise ApiError("监护人账号不存在", code=4001, http_status=404)
-    exists = db.scalar(
-        select(StudentGuardianAuthorization).where(
-            StudentGuardianAuthorization.student_id == student.id,
-            StudentGuardianAuthorization.guardian_user_id == guardian.id,
-            StudentGuardianAuthorization.status == "active",
-        )
-    )
-    if exists is not None:
+    if not is_guardian_account(db, guardian.id):
+        raise ApiError("请先核对监护人账号", code=4001, http_status=400)
+    exists = db.scalar(select(StudentGuardianAuthorization).where(
+        StudentGuardianAuthorization.student_id == student.id,
+        StudentGuardianAuthorization.guardian_user_id == guardian.id,
+    ).order_by(StudentGuardianAuthorization.id.desc()).limit(1).with_for_update())
+    if exists is not None and guardian_state(exists) not in ("expired", "revoked"):
         raise ApiError("该监护人已有生效授权", code=4001, http_status=400)
     expires_at = None
     if data.get("expires_at"):
         try:
             expires_at = datetime.fromisoformat(str(data["expires_at"]).replace("/", "-"))
         except ValueError:
-            expires_at = None
+            raise ApiError("授权到期时间格式有误", code=4001, http_status=400)
+        if expires_at.tzinfo is not None or expires_at <= now():
+            raise ApiError("请使用将来的本地到期时间", code=4001, http_status=400)
     audit_write_or_raise(
         user.id,
         "student_guardian_authorization",
@@ -667,18 +671,19 @@ def create_guardian(
     db.add(row)
     db.commit()
     db.refresh(row)
-    # 通知监护人：授权已开通
+    # 关联账号不会自动开放学生信息。
     notify_send(
         db,
         user_id=guardian.id,
         notification_type="guardian_authorized",
-        title="已获得学生数据查看授权",
-        content=f"你已被授权查看学生（{student.id}）的相关信息，默认仅可查看，请妥善保管。",
+        title="监护关系已登记",
+        content="请等待学生设置可查看的范围，文书会签需要单独授权。",
         target_url="/qimei/?view=guardian",
         channels=["system"],
         related_type="student_guardian_authorization",
         related_id=row.id,
     )
+    db.commit()
     return guardian_to_dict(db, row)
 
 
@@ -692,8 +697,12 @@ def revoke_guardian(db: Session, user: AuthUser, auth_id: int) -> dict[str, Any]
         "StudentGuardianAuthorization",
         {"auth_id": auth_id, "action": "revoke"},
     )
+    from services.progress_service import reconcile_guardian_pending
+
     row.status = "revoked"
-    db.add(row)
+    row.scope = "read"
+    db.flush()
+    reconcile_guardian_pending(db, row.student_id)
     db.commit()
     db.refresh(row)
     return guardian_to_dict(db, row)

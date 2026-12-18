@@ -507,17 +507,25 @@ def scan_reminders(db: Session) -> dict[str, Any]:
     sent_count = 0
     skipped = 0
     missed = 0
-    changed = False
+    audited = False
+
+    def audit_scan():
+        nonlocal audited
+        if not audited:
+            audit_write_or_raise("system", "student_deadline_reminder_log", "StudentDeadlineReminderLog",
+                                 {"scan_date": day.isoformat(), "action": "scan"})
+            audited = True
+
     for d in deadlines:
         recipients = _recipient_students(db, d)
         if not recipients:
             continue
         if d.deadline < current:
             if d.status != "missed":
+                audit_scan()
                 d.status = "missed"
                 db.add(d)
                 missed += 1
-                changed = True
             continue
         left = (d.deadline.date() - day).days
         for s in recipients:
@@ -541,6 +549,7 @@ def scan_reminders(db: Session) -> dict[str, Any]:
                 when = "今天截止"
             else:
                 when = f"还有 {left} 天截止"
+            audit_scan()
             res = notify_send(
                 db,
                 user_id=s.user_id,
@@ -570,14 +579,6 @@ def scan_reminders(db: Session) -> dict[str, Any]:
             if d.status == "pending" and status == "sent":
                 d.status = "reminded"
                 db.add(d)
-            changed = True
-    if changed:
-        audit_write_or_raise(
-            "system",
-            "student_deadline_reminder_log",
-            "StudentDeadlineReminderLog",
-            {"scan_date": day.isoformat(), "sent": sent_count, "skipped": skipped, "missed": missed},
-        )
     db.commit()
     return {
         "scan_date": day.isoformat(),
@@ -968,7 +969,8 @@ def create_exam_application(
             notification_type="exam_application_created",
             title=f"考试申请已提交：{country}·{exam_name}",
             content=(
-                f"你的{country}·{exam_name}考试申请已登记，负责老师/顾问会跟进确认。"
+                f"你的{country}·{exam_name}考试申请已登记。"
+                + ("已向负责人发送通知。" if handover.get("notified") else "未确认通知送达，请直接联系顾问。")
                 + (f"已自动设置考前 3 天、1 天提醒（考试日期 {date_value.isoformat()}）。" if date_value else "")
             ),
             target_url="/qimei/?view=academic",
@@ -976,6 +978,7 @@ def create_exam_application(
             related_type="student_exam_application",
             related_id=app_row.id,
         )
+        db.commit()
     out = exam_application_to_dict(db, app_row)
     out["reminders"] = reminders
     out["handover"] = handover

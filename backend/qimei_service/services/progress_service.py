@@ -8,7 +8,10 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from clients import audit_write_or_raise, notify_send
-from deps import AuthUser, accessible_student_ids, can_access_student, has_guardian_authorization
+from deps import (
+    AuthUser, accessible_student_ids, can_access_student, can_confirm_documents,
+    guardian_student_ids, is_guardian_account,
+)
 from exceptions import ApiError
 from models import (
     AcademicDeadline,
@@ -168,7 +171,13 @@ def _add_progress_event(
     return row
 
 
-def progress_to_dict(db: Session, p: ApplicationProgress) -> dict[str, Any]:
+def progress_to_dict(db: Session, p: ApplicationProgress, *, guardian: bool = False) -> dict[str, Any]:
+    events = [event_to_dict(e) for e in list_progress_events(db, p.id) if e.student_id == p.student_id]
+    if guardian:
+        # 进度查看权不包含原始邮件、文书或回执附件。
+        for event in events:
+            event.pop("evidence", None)
+            event.pop("operator_id", None)
     updated = p.update_time or p.create_time
     flags = stuck_flags(p)
     sla = compute_sla(p)
@@ -194,7 +203,7 @@ def progress_to_dict(db: Session, p: ApplicationProgress) -> dict[str, Any]:
         "sla_remaining_days": sla["sla_remaining_days"],
         "is_stuck": bool(flags),
         "stuck_tips": flags,
-        "events": [event_to_dict(e) for e in list_progress_events(db, p.id)],
+        "events": events,
         "data_source": "申请进度库（qimei 维护，最新更新时间与 CRM/申请系统同步）",
     }
 
@@ -217,6 +226,15 @@ def list_progress(
         if student is None:
             raise ApiError("当前账号未关联学生档案", code=4001, http_status=403)
         rows = list_student_progress(db, student)
+    elif user.is_guardian:
+        ids = guardian_student_ids(db, user.id, "progress")
+        if student_id is not None:
+            if student_id not in ids:
+                raise ApiError("未获申请进度查看授权", code=4001, http_status=403)
+            ids = [student_id]
+        rows = db.scalars(select(ApplicationProgress).where(
+            ApplicationProgress.student_id.in_(ids)
+        ).order_by(ApplicationProgress.id.desc())).all()
     else:
         accessible = accessible_student_ids(db, user)
         stmt = select(ApplicationProgress)
@@ -232,7 +250,7 @@ def list_progress(
         else:
             stmt = stmt.where(ApplicationProgress.student_id.in_([-1]))
         rows = list(db.scalars(stmt.order_by(ApplicationProgress.id.desc())).all())
-    items = [progress_to_dict(db, p) for p in rows]
+    items = [progress_to_dict(db, p, guardian=user.is_guardian) for p in rows]
     stage_counts: dict[str, int] = {}
     name_cache: dict[int, str] = {}
     for item in items:
@@ -427,8 +445,6 @@ def _student_for_access(db: Session, user: AuthUser, student_id: int) -> Student
         if not can_access_student(db, user, student):
             raise ApiError("无权访问该学生数据", code=4001, http_status=403)
         return student
-    if has_guardian_authorization(db, user.id, student.id):
-        return student
     raise ApiError("无权访问该学生数据", code=4001, http_status=403)
 
 
@@ -605,19 +621,42 @@ def scan_progress_sla(db: Session, *, current: datetime | None = None) -> dict[s
 
 
 # ---------------- 文书版本库与确认 ----------------
-def _active_guardian_rows(db: Session, student_id: int) -> list[StudentGuardianAuthorization]:
-    return list(
-        db.scalars(
-            select(StudentGuardianAuthorization).where(
-                StudentGuardianAuthorization.student_id == student_id,
-                StudentGuardianAuthorization.status == "active",
-                or_(
-                    StudentGuardianAuthorization.expires_at.is_(None),
-                    StudentGuardianAuthorization.expires_at > now(),
-                ),
-            )
-        ).all()
-    )
+def _document_signers(db: Session, student_id: int, current=None) -> list[StudentGuardianAuthorization]:
+    # 与授权变更按相同顺序锁定，防止并发撤回后仍使用旧授权确认。
+    rows = db.scalars(select(StudentGuardianAuthorization).where(
+        StudentGuardianAuthorization.student_id == student_id,
+    ).order_by(StudentGuardianAuthorization.id.desc()).with_for_update().execution_options(populate_existing=True))
+    latest = {}
+    for row in rows:
+        latest.setdefault(row.guardian_user_id, row)
+    return [row for row in latest.values()
+            if can_confirm_documents(row, current) and is_guardian_account(db, row.guardian_user_id)]
+
+
+def reconcile_guardian_pending(db: Session, student_id: int, current=None) -> int:
+    """最后一位会签人失效后退回学生复核，保留原确认历史，由调用方提交。"""
+    if _document_signers(db, student_id, current):
+        return 0
+    docs = db.scalars(select(StudentDocument).where(
+        StudentDocument.student_id == student_id, StudentDocument.is_current == 1,
+        StudentDocument.status == "pending_guardian",
+    ).with_for_update().execution_options(populate_existing=True)).all()
+    for doc in docs:
+        doc.status = "pending_student"
+        doc.student_confirmed = 0
+        doc.student_confirmed_at = None
+        doc.student_comment = None
+        doc.update_time = now()
+    return len(docs)
+
+
+def scan_guardian_pending(db: Session, current=None) -> dict:
+    ids = db.scalars(select(StudentDocument.student_id).where(
+        StudentDocument.status == "pending_guardian", StudentDocument.is_current == 1,
+    ).distinct().order_by(StudentDocument.student_id)).all()
+    reopened = sum(reconcile_guardian_pending(db, sid, current) for sid in ids)
+    db.commit()
+    return {"reopened": reopened}
 
 
 def doc_to_dict(db: Session, row: StudentDocument) -> dict[str, Any]:
@@ -683,6 +722,12 @@ def list_documents(
         if student is None:
             raise ApiError("当前账号未关联学生档案", code=4001, http_status=403)
         ids = [student.id]
+    elif user.is_guardian:
+        ids = guardian_student_ids(db, user.id, "documents")
+        if student_id is not None:
+            if student_id not in ids:
+                raise ApiError("未获文书查看授权", code=4001, http_status=403)
+            ids = [student_id]
     else:
         if student_id is not None:
             _student_for_access(db, user, int(student_id))
@@ -801,7 +846,13 @@ def confirm_document(
     action: str,
     comment: str | None = None,
 ) -> dict[str, Any]:
-    doc = db.get(StudentDocument, doc_id)
+    student_id = db.scalar(select(StudentDocument.student_id).where(StudentDocument.id == doc_id))
+    if student_id is None:
+        raise ApiError("文书不存在", code=4001, http_status=404)
+    guardians = _document_signers(db, student_id)
+    doc = db.scalar(select(StudentDocument).where(
+        StudentDocument.id == doc_id, StudentDocument.student_id == student_id,
+    ).with_for_update().execution_options(populate_existing=True))
     if doc is None:
         raise ApiError("文书不存在", code=4001, http_status=404)
     student = db.get(StudentInfo, doc.student_id)
@@ -811,10 +862,12 @@ def confirm_document(
         if student.user_id != user.id:
             raise ApiError("学生仅可确认本人文书", code=4001, http_status=403)
         role = "student"
-    elif has_guardian_authorization(db, user.id, student.id):
+    elif user.is_guardian and any(g.guardian_user_id == user.id for g in guardians):
         role = "guardian"
     else:
         raise ApiError("仅学生本人或已授权监护人可确认文书", code=4001, http_status=403)
+    if not doc.is_current:
+        raise ApiError("仅可确认当前文书版本", code=4001, http_status=409)
     if action not in ("confirm", "reject"):
         raise ApiError("action 仅支持 confirm / reject", code=4001, http_status=400)
     if role == "student" and doc.status != "pending_student":
@@ -822,6 +875,12 @@ def confirm_document(
     if role == "guardian" and doc.status != "pending_guardian":
         raise ApiError("该文书当前无需监护人确认", code=4001, http_status=400)
     comment = (comment or "").strip() or None
+    audit_write_or_raise(
+        user.id,
+        "student_document",
+        "StudentDocumentConfirmation",
+        {"document_id": doc.id, "role": role, "action": action},
+    )
     conf = StudentDocumentConfirmation(
         document_id=doc.id,
         student_id=student.id,
@@ -855,7 +914,6 @@ def confirm_document(
             doc.student_confirmed = 1
             doc.student_confirmed_at = now()
             doc.student_comment = comment
-            guardians = _active_guardian_rows(db, student.id)
             if guardians:
                 doc.status = "pending_guardian"
                 for g in guardians:
@@ -904,12 +962,6 @@ def confirm_document(
             )
     doc.update_time = now()
     db.add(doc)
-    audit_write_or_raise(
-        user.id,
-        "student_document",
-        "StudentDocumentConfirmation",
-        {"document_id": doc.id, "role": role, "action": action},
-    )
     db.commit()
     db.refresh(doc)
     return doc_to_dict(db, doc)

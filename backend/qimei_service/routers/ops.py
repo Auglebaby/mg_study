@@ -8,10 +8,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from db import get_db
-from deps import AuthUser, get_current_user, has_guardian_authorization, require_manager, require_teacher
+from deps import (
+    GUARDIAN_SCOPES, AuthUser, can_confirm_documents, get_active_guardian_authorization,
+    get_current_user, guardian_accounts, guardian_scopes, require_manager, require_staff, require_teacher,
+)
 from exceptions import ApiError, ok
 from models import (
-    StudentGuardianAuthorization,
     StudentInfo,
     StudentPsychAlert,
     StudentPsychProfile,
@@ -28,10 +30,24 @@ from services import (
     ops_service,
     progress_service,
     psych_service,
+    recall_service,
     workspace_service,
 )
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+
+
+@router.get("/silence-recalls")
+def pending_recalls(user: AuthUser = Depends(require_staff), db: Session = Depends(get_db)):
+    """仅本人当前负责、学生尚未回复的跟进。"""
+    return ok({"items": recall_service.pending(db, user)})
+
+
+@router.post("/silence-recalls/{event_id}/feedback")
+def recall_feedback(event_id: int, body: dict[str, str], user: AuthUser = Depends(require_staff),
+                    db: Session = Depends(get_db)):
+    """顾问反馈 contacted / unreachable；负责人确认联系成功后关闭。"""
+    return ok(recall_service.feedback(db, user, event_id, body.get("outcome", "")))
 
 
 # ---------------- 总览 ----------------
@@ -317,8 +333,6 @@ def _authorized_student(db: Session, user: AuthUser, student_id: int) -> Student
         if not can_access_student(db, user, student):
             raise ApiError("无权访问该学生数据", code=4001, http_status=403)
         return student
-    if not has_guardian_authorization(db, user.id, student_id):
-        raise ApiError("未获得该学生的单独授权", code=4001, http_status=403)
     student = db.get(StudentInfo, student_id)
     if student is None:
         raise ApiError("学生不存在", code=4001, http_status=404)
@@ -330,15 +344,9 @@ def my_children(user: AuthUser = Depends(get_current_user), db: Session = Depend
     """监护人查看自己已获授权的学生列表（只读）。"""
     if not user.is_guardian:
         raise ApiError("仅监护人账号可访问", code=4001, http_status=403)
-    rows = db.scalars(
-        select(StudentGuardianAuthorization).where(
-            StudentGuardianAuthorization.guardian_user_id == user.id,
-            StudentGuardianAuthorization.status == "active",
-        )
-    ).all()
     items = []
-    for row in rows:
-        if row.expires_at is not None and row.expires_at <= __import__("utils").now():
+    for row in guardian_accounts(db, user.id).values():
+        if not guardian_scopes(row):
             continue
         student = db.get(StudentInfo, row.student_id)
         if student is None:
@@ -359,55 +367,23 @@ def my_children(user: AuthUser = Depends(get_current_user), db: Session = Depend
     return ok({"items": items, "total": len(items)})
 
 
-ALL_GUARDIAN_SCOPES = [
-    "progress",
-    "documents",
-    "tasks",
-    "materials",
-    "applications",
-    "communications",
-    "offers",
-    "predeparture",
-    "fees",
-]
-
-
-def _guardian_auth_row(db: Session, user: AuthUser, student_id: int) -> StudentGuardianAuthorization | None:
-    if not user.is_guardian:
-        return None
-    rows = db.scalars(
-        select(StudentGuardianAuthorization).where(
-            StudentGuardianAuthorization.guardian_user_id == user.id,
-            StudentGuardianAuthorization.student_id == student_id,
-            StudentGuardianAuthorization.status == "active",
-        )
-    ).all()
-    from utils import now as _now
-
-    current = _now()
-    for row in rows:
-        if row.expires_at is None or row.expires_at > current:
-            return row
-    return None
-
-
 @guardian_router.get("/children/{student_id}/overview")
 def child_overview(
     student_id: int,
     user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """被授权监护人只读查看：按授权 visible_scopes 返回（默认 进度+文书，不开放心理/学业/生活/增值数据）。"""
+    """按监护人的有效范围返回数据，文书会签必须单独授权。"""
+    row = get_active_guardian_authorization(db, user.id, student_id) if user.is_guardian else None
+    if user.is_guardian and not row:
+        raise ApiError("未获得该学生的有效授权", code=4001, http_status=403)
     student = _authorized_student(db, user, student_id)
     st_user = db.get(SysUser, student.user_id)
-    if user.is_staff:
-        scopes = list(ALL_GUARDIAN_SCOPES)
-    else:
-        row = _guardian_auth_row(db, user, student_id)
-        scopes = list(row.visible_scopes) if row and row.visible_scopes else ["progress", "documents"]
-        scopes = [s for s in scopes if s in ALL_GUARDIAN_SCOPES]
+    scopes = list(GUARDIAN_SCOPES) if user.is_staff else guardian_scopes(row)
+    may_sign = can_confirm_documents(row)
     data: dict[str, Any] = {
-        "read_only": True,
+        "read_only": not may_sign,
+        "can_confirm_documents": may_sign,
         "visible_scopes": scopes,
         "student": {
             "id": student.id,
@@ -419,7 +395,7 @@ def child_overview(
     }
     if "progress" in scopes:
         data["progress"] = [
-            progress_service.progress_to_dict(db, p)
+            progress_service.progress_to_dict(db, p, guardian=user.is_guardian)
             for p in progress_service.list_student_progress(db, student)
         ]
     if "documents" in scopes:

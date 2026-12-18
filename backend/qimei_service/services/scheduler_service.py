@@ -62,8 +62,8 @@ def run_morning_greeting(db: Session, *, current: datetime | None = None) -> dic
             profile.last_morning_greeting_date = day
             db.add(profile)
             sent += 1
-    if sent:
-        db.commit()
+    if students:
+        db.commit()  # 即使全部失败也要保留出站回执。
     return {"scanned": len(students), "sent": sent}
 
 
@@ -102,8 +102,8 @@ def run_class_reminder(db: Session, *, current: datetime | None = None) -> dict:
             profile.last_class_reminder_date = day
             db.add(profile)
             sent += 1
-    if sent:
-        db.commit()
+    if students:
+        db.commit()  # 即使全部失败也要保留出站回执。
     return {"scanned": len(students), "sent": sent}
 
 
@@ -116,8 +116,9 @@ def run_scheduler_tick(db: Session, *, current: datetime | None = None) -> dict:
         ("deadline_reminders", lambda: academic_service.scan_reminders(db)),
         ("morning_greeting", lambda: run_morning_greeting(db, current=current)),
         ("class_reminder", lambda: run_class_reminder(db, current=current)),
-        ("silence_recall", lambda: psych_service.run_silence_recall_scan(db)),
+        ("silence_recall", lambda: psych_service.run_silence_recall_scan(db, current=current)),
         ("progress_sla", lambda: progress_service.scan_progress_sla(db, current=current)),
+        ("guardian_pending", lambda: progress_service.scan_guardian_pending(db, current=current)),
         ("task_reminders", lambda: workspace_service.scan_task_reminders(db)),
     ]
     for name, fn in steps:

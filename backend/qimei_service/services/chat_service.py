@@ -8,10 +8,10 @@ import time
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
-from clients import deepseek_chat, llm_invoke, notify_send
+from clients import AuditError, deepseek_chat, llm_invoke, notify_send
 from config import settings
 from deps import AuthUser, require_own_student
 from exceptions import ApiError
@@ -167,6 +167,39 @@ COMMON_EXAM_NAMES = [
     "A-Level", "AP", "JLPT", "TOPIK", "德福", "语培", "期末考", "期末考试", "补考", "模拟考",
 ]
 _GENERIC_EXAM_TOKENS = {"什么", "哪个", "哪门", "这个", "那个", "一场", "国家", "学校", "所有", "相关", "各种", "考"}
+
+
+# 仅对公开标准问法计数，不展示原文、个人资料、人数或命中次数。
+# 每条消息按首个匹配项计一次，同频按下表顺序稳定排序。
+PUBLIC_QUESTIONS = (
+    ("progress_query", ("进度", "申请到哪", "申请状态"), "如何查看申请进度？"),
+    ("progress_query", ("文书",), "如何确认申请文书？"),
+    ("progress_query", ("录取", "offer", "申请结果"), "如何查询录取结果？"),
+    ("academic_query", ("考试时间", "考试日期", "考试安排", "什么时候考试"), "如何查询考试时间？"),
+    ("academic_query", ("成绩", "分数", "绩点"), "如何查看考试成绩？"),
+    ("academic_query", ("截止", "ddl"), "如何查看学业截止日期？"),
+    ("exam_apply", ("报名", "报考", "申请考试"), "如何报名考试？"),
+    ("overseas_life", ("交通", "公交", "地铁", "出行"), "当地交通有哪些出行方式？"),
+    ("overseas_life", ("租房",), "在当地租房要注意什么？"),
+    ("custom_reminder", ("提醒", "闹钟"), "如何设置提醒？"),
+    ("leave_request", ("请假",), "如何申请请假？"),
+)
+
+
+def popular_questions(db: Session, *, current: datetime | None = None) -> list[str]:
+    current = current or now()
+    msg = StudentChatMessage
+    topic = case(*[
+        ((msg.intent_code == intent) & or_(*(msg.content.like(f"%{word}%") for word in words)), i)
+        for i, (intent, words, _) in enumerate(PUBLIC_QUESTIONS)
+    ]).label("topic")
+    hits = select(topic).join(StudentInfo, StudentInfo.id == msg.student_id).where(
+        msg.role == "user", msg.create_time >= current - timedelta(days=30), msg.create_time <= current,
+        msg.intent_code.in_({item[0] for item in PUBLIC_QUESTIONS}),
+    ).subquery()
+    top = db.scalars(select(hits.c.topic).where(hits.c.topic.is_not(None))
+                     .group_by(hits.c.topic).order_by(func.count().desc(), hits.c.topic).limit(3))
+    return [PUBLIC_QUESTIONS[index][2] for index in top]
 
 
 def classify_intent(content: str) -> str:
@@ -1153,7 +1186,7 @@ def _upsell_reply(db: Session, user: AuthUser, student: StudentInfo, content: st
             select(StudentUpsellLead).where(
                 StudentUpsellLead.student_id == student.id,
                 StudentUpsellLead.interest_type == interest,
-                StudentUpsellLead.status.in_(("pending_push", "pushed", "waiting_api", "push_failed")),
+                StudentUpsellLead.status.in_(("pending_push", "pushed", "waiting_api", "push_failed", "push_unknown")),
             ).order_by(StudentUpsellLead.id.desc())
         )
         if dup is None and rec["items"]:
@@ -1164,7 +1197,7 @@ def _upsell_reply(db: Session, user: AuthUser, student: StudentInfo, content: st
             lead_note = created["message"]
         elif dup is not None:
             lead_data = upsell_service.lead_to_dict(db, dup, viewer_is_staff=False)
-            lead_note = "你之前已表达过相同的意向，线索已在处理中。"
+            lead_note = "你之前已表达过相同的意向，当前状态：" + lead_data["status_label"] + "。"
     else:
         cooldown = timedelta(days=upsell_service.settings.upsell_prompt_cooldown_days)
         last_prompt = consent_row.last_prompt_time if consent_row else None
@@ -1249,18 +1282,18 @@ def _handover_who(handover: dict[str, Any] | None) -> str:
             handover.get("target_role"), "负责老师/顾问"
         )
         return f"已通知你的{role}（{handover['target_name']}），会尽快联系你"
-    return "系统已记录并安排人工跟进，工作人员会尽快联系你"
+    return "系统已记录，尚未确认通知送达，请直接联系负责顾问"
 
 
 def _high_risk_reply(analysis: dict[str, Any], high: dict[str, Any]) -> str:
     handover = high.get("handover") or {}
     who = _handover_who(handover)
-    if "crisis" in (analysis.get("emotion_tag") or "") or (
+    if analysis.get("is_crisis") or "crisis" in (analysis.get("emotion_tag") or "") or (
         analysis["risk_level"] == "high" and not high.get("business_risks")
     ):
         reply = (
             "我听到你现在非常难受，也很感谢你愿意说出来。你现在的状态需要立刻被关注："
-            "我已经启动高危预警，" + who + "进行人工介入。\n"
+            "我已经启动高危预警，" + who + "。\n"
             "请现在就拨打心理援助热线 12356（24小时）或 010-82951332；"
             "如果你有伤害自己的冲动，请立即拨打 110/120 或前往最近医院急诊，并告诉身边可信任的人陪着你。\n"
             "我会一直在这里，但我只是AI助手，不能替代专业心理咨询和医疗帮助。"
@@ -1271,7 +1304,7 @@ def _high_risk_reply(analysis: dict[str, Any], high: dict[str, Any]) -> str:
         )
         reply = (
             f"我理解你刚才提到了“{labels}”相关的想法，这很重要，谢谢你愿意说出来。"
-            "我已经记录，" + who + "一起商量解决办法。"
+            "我已经记录，" + who + "。"
             "在做决定前，也可以先和老师、家人或信任的朋友聊聊；此外，你也可以随时拨打心理援助热线 12356 或 010-82951332 获得支持。"
             "我只是AI助手，不能替代专业心理咨询或医疗帮助。"
         )
@@ -1453,6 +1486,27 @@ def _deepseek_fallback(
     }
 
 
+def _owned_session(db: Session, student_id: int, session_id: int) -> StudentChatSession:
+    session = db.scalar(select(StudentChatSession).where(
+        StudentChatSession.id == session_id, StudentChatSession.student_id == student_id,
+    ))
+    if session is None:
+        raise ApiError("会话不存在或无权访问", code=4001, http_status=404)
+    return session
+
+
+def _help_without_dispatch(session_id: int | None, lang: str) -> dict[str, Any]:
+    return {
+        "session_id": session_id, "message_id": None, "intent": "human_handover",
+        "intent_label": "人工求助", "language": lang,
+        "reply": "本次未能登记转接，尚未通知工作人员。请直接联系负责顾问或身边可信任的人。"
+                 "如果有紧急危险，请立即联系当地急救服务，不要等待系统回复。",
+        "risk": {"triggered": True, "teacher_notified": False, "handover": None, "business_types": []},
+        "suggestions": [], "resources": PSYCH_RESOURCES, "notice": AI_NOTICE,
+        "actions": [], "data": {"dispatch_status": "blocked"},
+    }
+
+
 def handle_chat(
     db: Session,
     user: AuthUser,
@@ -1461,6 +1515,7 @@ def handle_chat(
     session_id: int | None = None,
     language: str | None = None,
     ip_country: str | None = None,
+    client_ip: str | None = None,
 ) -> dict[str, Any]:
     if not user.is_student:
         raise ApiError("聊天入口仅面向学生账号", code=4001, http_status=403)
@@ -1470,6 +1525,11 @@ def handle_chat(
     if len(original_content) > 2000:
         raise ApiError("消息内容过长（最多 2000 字）", code=4001, http_status=400)
     student = require_own_student(db, user)
+    session = _owned_session(db, student.id, session_id) if session_id is not None else None
+    if session is not None and session.status != "active":
+        raise ApiError("会话已关闭，请新建会话", code=4001, http_status=409)
+    if client_ip:
+        ip_country = life_service.resolve_ip_country(client_ip, student.abroad_country)
     lang = language_service.resolve_language(student, language)
     # 非中文输入先归一为中文，复用既有意图识别/情绪识别/工具与知识库逻辑
     content = language_service.normalize_input(original_content, lang)
@@ -1484,11 +1544,7 @@ def handle_chat(
         if _info and (_info.get("schools") or _info.get("countries")):
             intent = "knowledge_query"
 
-    if session_id is not None:
-        session = db.get(StudentChatSession, session_id)
-        if session is None or session.student_id != student.id:
-            raise ApiError("会话不存在或无权访问", code=4001, http_status=404)
-    else:
+    if session is None:
         session = StudentChatSession(student_id=student.id, title=original_content[:30], last_intent=intent)
         db.add(session)
         db.flush()
@@ -1503,7 +1559,13 @@ def handle_chat(
     psych_service.add_record(
         db, student.id, content, analysis, source="chat", session_id=session.id, message_id=user_msg.id
     )
-    high = psych_service.process_high_risk(db, student, content, analysis, operator_id=user.id)
+    try:
+        high = psych_service.process_high_risk(db, student, content, analysis, operator_id=user.id)
+    except AuditError:
+        db.rollback()
+        if analysis.get("risk_level") != "high" and not analysis.get("is_crisis"):
+            raise
+        return _help_without_dispatch(session_id, lang)
     psych_service.update_profile(db, student.id, analysis, force_high=bool(high.get("triggered")))
 
     reply_text: str
@@ -1538,8 +1600,6 @@ def handle_chat(
         if flow is not None:
             _close_flow(db, flow, "interrupted")
         reply_text = _high_risk_reply(analysis, high)
-        if high.get("business_risks"):
-            reply_text += "\n\n【安全提示】" + _high_risk_reply(analysis, high)
         data = {
             "suggestions": analysis["suggestions"],
             "resources": PSYCH_RESOURCES,
@@ -1571,22 +1631,15 @@ def handle_chat(
         reply_text = "售后反馈/投诉工单由反馈模块提供，本入口不代办。请前往反馈入口提交，提交后可在“我的反馈”查看处理进度；如涉及心理压力，也可以在这里和我聊聊。"
         data = {"note": "feedback_submit 属于俊钦模块，本服务仅做引导，不写入其数据"}
     elif intent == "human_handover":
-        handover = psych_service.open_handover(
-            db,
-            student,
-            source_type="manual",
-            reason="学生主动要求转接人工",
-            detail=content[:500],
-            operator_id=user.id,
-        )
-        role_label = {"teacher": "负责老师", "consultant": "负责顾问", "manager": "管理员"}.get(
-            handover.get("target_role"), "负责老师/顾问"
-        )
-        target = handover.get("target_name") or "工作人员"
-        reply_text = (
-            f"好的，已为你转接人工服务，{role_label}（{target}）会尽快联系你。"
-            "在等待期间如果情绪很难受，也可以拨打心理援助热线 12356。"
-        )
+        try:
+            handover = psych_service.open_handover(
+                db, student, source_type="manual", reason="学生主动要求转接人工",
+                detail=content[:500], operator_id=user.id,
+            )
+        except AuditError:
+            db.rollback()
+            return _help_without_dispatch(session_id, lang)
+        reply_text = _handover_who(handover) + "。"
         data = {"handover": handover}
         actions = []
     elif intent == "academic_query":
@@ -1871,12 +1924,10 @@ def get_messages(db: Session, user: AuthUser, session_id: int) -> dict[str, Any]
     if not user.is_student:
         raise ApiError("聊天记录仅本人可见", code=4001, http_status=403)
     student = require_own_student(db, user)
-    session = db.get(StudentChatSession, session_id)
-    if session is None or session.student_id != student.id:
-        raise ApiError("会话不存在或无权访问", code=4001, http_status=404)
+    session = _owned_session(db, student.id, session_id)
     rows = db.scalars(
         select(StudentChatMessage)
-        .where(StudentChatMessage.session_id == session_id)
+        .where(StudentChatMessage.session_id == session_id, StudentChatMessage.student_id == student.id)
         .order_by(StudentChatMessage.id.asc())
     ).all()
     return {
@@ -1908,6 +1959,7 @@ def submit_feedback(
     message = db.get(StudentChatMessage, message_id)
     if message is None or message.student_id != student.id:
         raise ApiError("消息不存在或无权访问", code=4001, http_status=404)
+    _owned_session(db, student.id, message.session_id)
     if message.role != "assistant":
         raise ApiError("只能对助手回复提交反馈", code=4002, http_status=400)
     if rating not in (1, -1):

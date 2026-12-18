@@ -6,7 +6,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from deps import AuthUser, accessible_student_ids, require_own_student, require_student_access
+from deps import AuthUser, accessible_student_ids, require_own_student, require_student_access, resolve_student
 from exceptions import ApiError
 from models import (
     ServiceCatalog,
@@ -30,7 +30,6 @@ from services.workspace_service import (
     _parse_date,
     _parse_dt,
     _require_staff_user,
-    _resolve_student,
     _student_user_id,
 )
 from utils import now, to_iso
@@ -148,7 +147,7 @@ def contract_to_dict(row: StudentServiceContract) -> dict:
 
 
 def list_contracts(db: Session, user: AuthUser, student_id: int | None = None) -> dict:
-    student = _resolve_student(db, user, student_id)
+    student = resolve_student(db, user, student_id)
     rows = db.scalars(select(StudentServiceContract).where(StudentServiceContract.student_id == student.id).order_by(StudentServiceContract.id.desc()).limit(100)).all()
     _access(db, user, student.id, "contracts.view", "student_service_contract")
     db.commit()
@@ -157,7 +156,7 @@ def list_contracts(db: Session, user: AuthUser, student_id: int | None = None) -
 
 def create_contract(db: Session, user: AuthUser, data: dict) -> dict:
     _require_staff_user(user)
-    student = _resolve_student(db, user, data.get("student_id"))
+    student = resolve_student(db, user, data.get("student_id"))
     name = str(data.get("service_name") or "").strip()
     if not name:
         raise ApiError("缺服务名称", code=4001, http_status=400)
@@ -257,7 +256,7 @@ def charge_to_dict(row: StudentChargeItem) -> dict:
 
 
 def list_charges(db: Session, user: AuthUser, student_id: int | None = None) -> dict:
-    student = _resolve_student(db, user, student_id)
+    student = resolve_student(db, user, student_id)
     rows = db.scalars(select(StudentChargeItem).where(StudentChargeItem.student_id == student.id).order_by(StudentChargeItem.id.desc()).limit(200)).all()
     _access(db, user, student.id, "charges.view", "student_charge_item")
     db.commit()
@@ -266,7 +265,7 @@ def list_charges(db: Session, user: AuthUser, student_id: int | None = None) -> 
 
 def create_charge(db: Session, user: AuthUser, data: dict) -> dict:
     _require_staff_user(user)
-    student = _resolve_student(db, user, data.get("student_id"))
+    student = resolve_student(db, user, data.get("student_id"))
     name = str(data.get("item_name") or "").strip()
     if not name:
         raise ApiError("缺费用项名称", code=4001, http_status=400)
@@ -355,7 +354,7 @@ def satisfaction_to_dict(row: StudentSatisfaction) -> dict:
 
 
 def create_satisfaction(db: Session, user: AuthUser, data: dict) -> dict:
-    student = _resolve_student(db, user, data.get("student_id"))
+    student = resolve_student(db, user, data.get("student_id"))
     if not (user.is_student and user.id == (db.get(StudentInfo, student.id).user_id if db.get(StudentInfo, student.id) else None) or user.is_manager):
         raise ApiError("仅学生本人或管理员可提交评价", code=4001, http_status=403)
     try:
@@ -379,7 +378,7 @@ def create_satisfaction(db: Session, user: AuthUser, data: dict) -> dict:
 
 
 def list_satisfaction(db: Session, user: AuthUser, student_id: int | None = None) -> dict:
-    student = _resolve_student(db, user, student_id)
+    student = resolve_student(db, user, student_id)
     rows = db.scalars(select(StudentSatisfaction).where(StudentSatisfaction.student_id == student.id).order_by(StudentSatisfaction.id.desc()).limit(100)).all()
     _access(db, user, student.id, "satisfaction.view", "student_satisfaction")
     db.commit()
@@ -411,12 +410,12 @@ def fees_overview(db: Session, student_id: int) -> dict:
 def quality_metrics(db: Session, user: AuthUser, student_id: int | None = None) -> dict:
     """服务质量看板：任务准时率/材料问题率/进度更新及时率/满意度/交付完整度/合规问题率。"""
     _require_staff_user(user)
-    if user.is_manager or user.is_admin:
+    if student_id is not None:
+        ids = [resolve_student(db, user, student_id).id]
+    elif user.is_manager or user.is_admin:
         ids = None
     else:
-        ids = accessible_student_ids(db, user) or [-1]
-    if student_id:
-        ids = [student_id]
+        ids = accessible_student_ids(db, user)
 
     def scoped(model: Any, *conds: Any):
         q = select(model)
@@ -445,7 +444,7 @@ def quality_metrics(db: Session, user: AuthUser, student_id: int | None = None) 
         return round(num / den, 4) if den else None
 
     return {
-        "scope": "all" if ids is None else ("student" if student_id else "accessible"),
+        "scope": "all" if ids is None else ("student" if student_id is not None else "accessible"),
         "counts": {
             "tasks_total": len(tasks), "tasks_open": len(open_tasks), "tasks_overdue": len(overdue_tasks),
             "documents_current": len(documents), "offers_total": len(offers),
