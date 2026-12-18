@@ -17,6 +17,7 @@ backend/qimei_service/
 ├─ clients.py              跨组服务客户端：俊钦审计 / 吕清 LLM / 文浩通知 / 泽南 CRM（默认 Mock 降级）
 ├─ routers/                按模块拆分的 API 路由（含 admin 后台、guardian 监护人只读）
 ├─ services/               业务逻辑（规则 + 情绪知识库 + 多轮槽位 + 定时推送 + 人工转接）
+├─ scripts/test_fee_access.py  学生账单与质量指标的数据隔离回归（内存 SQLite，不依赖运行中的服务）
 ├─ scripts/smoke_test.py   端到端冒烟测试（61 项，覆盖权限/越权/六大模块/老带新）
 ├─ scripts/smoke_test_five_pains.py  五大痛点扩展冒烟测试（58 项，覆盖 workspace/doc-ai/lifecycle/fees/guardian/资产）
 ├─ dify/qimei_assistant.yml  Dify Chatflow 工作流 DSL（0.1.5，advanced-chat，统一转发到后端对话接口）
@@ -27,6 +28,12 @@ frontend/qimei_web/
 ├─ app.js                  页面逻辑（纯原生 JS，无构建依赖）
 └─ workspace.js            透明申请管理中心/学生数字档案/文书协同/全周期/费用与质量指标页面逻辑
 ```
+
+### A1 学生账单权限回归
+
+在仓库根目录运行 `python -B backend/qimei_service/scripts/test_fee_access.py`。测试仅使用合成数据，预期 5 项通过。改动费用路由、服务或学生身份解析后重跑，另在隔离服务上检查登录失效和页面重试。
+
+学生查询 `GET /api/qimei/fees/overview` 不需要传 `student_id`。总览、合同、明细和评价读取都拒绝学生指定非本人编号。没有合同和明细时显示“暂无账单”，零元明细仍显示总览。请求失败可以重新加载，失效会话需重新登录。质量指标只允许已有授权的工作人员查询，指定编号需要先通过数据范围校验。内部 `fees_overview(db, student_id)` 仅供已完成鉴权和范围校验的调用方使用。
 
 ## 2. 快速启动
 
@@ -154,9 +161,9 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 - 仅当学生问题本身在询问国家/院校/政策/生活知识（`knowledge_query` 意图）时检索 `overseas_school_knowledge`、留学政策与生活知识并返回（`data.knowledge_push`）；时间/天气/计算/换算、考务、进度、情绪等回答不再额外追加无关知识推送；
 - `GET /chat/sessions`、`GET /chat/sessions/{id}/messages`：会话与历史；
 - 学生助手回复体不再返回情绪标签/评分（已移除 `emotion` 字段），前端气泡不显示“情绪：xx · n分”；不向学生展示关怀等级/风险徽章（教师端仍可见）；`suggestions`/`resources`/`notice` 仅在情绪关怀、人工转接或高危场景返回，其余场景为空；仅在学生明确要链接或助手无法代办时附页面链接。
-- **按国家切换语言（语言库）**：`GET /chat/language?language=auto|<代码>` 返回学生当前语言、可选语言（中文/English/Deutsch/Français/日本語/한국어/Español/Italiano/Português/Русский）、界面文案与推荐问题；`POST /chat/messages` 可带 `language`（缺省或 `auto` 按学生 `abroad_country` 推断：德国→de、英国/美国/澳洲/加拿大/新西兰→en、日本→ja、韩国→ko、法国→fr 等，中国/新加坡/马来西亚→zh，未知国家→en）。非中文输入先归一翻译为中文再做意图识别、槽位与工具调用，回复正文与模板标题再翻译回目标语言；翻译失败时回退语言库词表与中文正文（不报错）。`QIMEI_TRANSLATION_ENABLED=false` 可关闭在线翻译。前端学生智能助手侧栏提供语言切换（会话内生效）。
-- **统一回复模板**：回复按 `**答** / **依据** / **补充** / **来源**` 组织，小节标题随语言本地化（如 `**Answer** / **Basis** / **Extra tips** / **Sources**`）；简单问题可省略依据/补充，涉及事实、数据、外部信息或知识库查询时附带来源（`- [标题](URL)`）；前端支持粗体与 Markdown 链接渲染。
-- **DeepSeek-V4.1-Flash 兜底**：当学生的提问经齐镁业务数据库/知识库检索不到、无法由现有规则回答，或与常见问题不相关（既非情绪倾诉、也非已覆盖的业务/工具问题）时，学生智能助手在 `backend/qimei_service/clients.py` 中通过 OpenAI 兼容的 `POST /chat/completions` 直连 DeepSeek-V4.1-Flash（默认 `deepseek-flash`，可在 `.env` 配置 `QIMEI_DEEPSEEK_API_KEY` / `QIMEI_DEEPSEEK_API_URL` / `QIMEI_DEEPSEEK_MODEL` / `QIMEI_DEEPSEEK_TIMEOUT` / `QIMEI_DEEPSEEK_MAX_TOKENS`，Key 也可用 `DEEPSEEK_API_KEY` 或 `PRIMARY_LLM_API_KEY`）；回复仍套用统一模板，并在 **依据/补充/来源** 中明确标注由通用大模型生成、不在齐镁知识库范围内；未配置 Key、调用失败或关闭 `QIMEI_DEEPSEEK_ENABLED=false` 时自动降级为原有规则/模板回复，不影响业务；高危心理/人工转接场景不调用兜底模型。旧 `llm_invoke`（吕清接口，Mock 降级）仍保留用于既有功能。当前 API 实际支持的模型名为 `deepseek-flash`、`deepseek-v4-pro`（请求 `deepseek-v4.1-flash` 会返回 HTTP 400 invalid_model），默认 `QIMEI_DEEPSEEK_MODEL=deepseek-flash`。
+- **按国家切换语言（语言库）**：`GET /chat/language?language=auto|<代码>` 返回学生当前语言、可选语言（中文/English/Deutsch/Français/日本語/한국어/Español/Italiano/Português/Русский）、界面文案与推荐问题；`POST /chat/messages` 可带 `language`（缺省或 `auto` 按学生 `abroad_country` 推断：德国→de、英国/美国/澳洲/加拿大/新西兰→en、日本→ja、韩国→ko、法国→fr 等，中国/新加坡/马来西亚→zh，未知国家→en）。非中文输入先归一翻译为中文再做意图识别、槽位与工具调用，回复正文再翻译回目标语言；翻译失败时回退语言库词表与中文正文（不报错）。`QIMEI_TRANSLATION_ENABLED=false` 可关闭在线翻译。前端学生智能助手侧栏提供语言切换（会话内生效）。
+- **自然回复格式**：回复直接输出自然语言正文，不再使用 `**答** / **依据** / **补充** / **来源**` 四段模板标题；前端支持粗体与 Markdown 链接渲染。
+- **DeepSeek-V4.1-Flash 兜底**：当学生的提问经齐镁业务数据库/知识库检索不到、无法由现有规则回答，或与常见问题不相关（既非情绪倾诉、也非已覆盖的业务/工具问题）时，学生智能助手在 `backend/qimei_service/clients.py` 中通过 OpenAI 兼容的 `POST /chat/completions` 直连 DeepSeek-V4.1-Flash（默认 `deepseek-flash`，可在 `.env` 配置 `QIMEI_DEEPSEEK_API_KEY` / `QIMEI_DEEPSEEK_API_URL` / `QIMEI_DEEPSEEK_MODEL` / `QIMEI_DEEPSEEK_TIMEOUT` / `QIMEI_DEEPSEEK_MAX_TOKENS`，Key 也可用 `DEEPSEEK_API_KEY` 或 `PRIMARY_LLM_API_KEY`）；回复正文末尾以自然语言标注由通用大模型生成、不在齐镁知识库范围内；未配置 Key、调用失败或关闭 `QIMEI_DEEPSEEK_ENABLED=false` 时自动降级为原有规则回复，不影响业务；高危心理/人工转接场景不调用兜底模型。旧 `llm_invoke`（吕清接口，Mock 降级）仍保留用于既有功能。当前 API 实际支持的模型名为 `deepseek-flash`、`deepseek-v4-pro`（请求 `deepseek-v4.1-flash` 会返回 HTTP 400 invalid_model），默认 `QIMEI_DEEPSEEK_MODEL=deepseek-flash`。
 
 ### 5.8 后台管理中心（`admin`）
 - `GET /admin/overview`（各实体计数、未处理预警/转接/兴趣）、`POST /admin/seed-defaults`（补种默认情绪知识/问候内容/政策/视频）；

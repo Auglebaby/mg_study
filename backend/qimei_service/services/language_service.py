@@ -4,8 +4,8 @@
 1. 按学生留学国家解析语言（可选手动指定，`auto`/缺省时自动）。
 2. 输入归一化：非中文输入先翻译成中文（联网翻译失败时用语言库关键词兜底），
    再交给既有意图识别/工具/知识检索逻辑处理。
-3. 回复本地化：中文回复翻译为目标语言，再按统一模板
-   **答** / **依据** / **补充** / **来源** 组装。
+3. 回复本地化：中文回复翻译为目标语言，直接返回自然回复正文
+   （不再拼接 **答** / **依据** / **补充** / **来源** 四段模板标题）。
 4. 翻译链路：Google 翻译公开接口 → MyMemory 公开接口（均无需 API Key）；
    `QIMEI_TRANSLATION_ENABLED=false` 或网络失败时回退为本地语言库/原文。
 """
@@ -333,20 +333,8 @@ def normalize_input(text: str, language: str | None) -> str:
 
 
 # ============================================================
-# 统一回复模板
+# 回复本地化（直接返回自然回复正文，不再拼接四段模板）
 # ============================================================
-def _as_list(value: str | Iterable[str] | None) -> list[str]:
-    if value is None:
-        return []
-    if isinstance(value, str):
-        return [value] if value.strip() else []
-    return [str(v) for v in value if str(v).strip()]
-
-
-def _colon(code: str) -> str:
-    return "：" if code in ("zh", "ja") else ": "
-
-
 def format_reply(
     body: str,
     language: str | None,
@@ -355,40 +343,12 @@ def format_reply(
     extra: str | Iterable[str] | None = None,
     sources: Iterable[Any] | None = None,
 ) -> str:
-    """按统一模板组装最终回复（**答**/**依据**/**补充**/**来源**）。"""
+    """返回自然语言回复正文（不再输出 **答**/**依据**/**补充**/**来源** 模板标题）。
+
+    basis/extra/sources 参数保留用于兼容旧调用方，但不再拼接到回复中。
+    """
     code = normalize_code(language) or "zh"
-    labels = lib.TEMPLATE_LABELS.get(code) or lib.TEMPLATE_LABELS["en"]
-    sep = _colon(code)
-
-    def tr(value: str) -> str:
-        return value if code == "zh" else translate_text(value, code, "zh")
-
-    answer = tr(str(body or "").strip())
-    parts = [f"**{labels['answer']}**{sep}{answer}"]
-
-    for key, value in (("basis", basis), ("extra", extra)):
-        items = _as_list(value)
-        if not items:
-            continue
-        block = "\n".join("- " + tr(item).strip() for item in items)
-        parts.append(f"**{labels[key]}**{sep}\n{block}")
-
-    source_lines: list[str] = []
-    for source in sources or []:
-        title = ""
-        url = ""
-        if isinstance(source, dict):
-            title = str(source.get("title") or "").strip()
-            url = str(source.get("url") or "").strip()
-        else:
-            title = str(source or "").strip()
-        title = tr(title).strip()
-        if url and title:
-            source_lines.append(f"- [{title}]({url})")
-        elif url:
-            source_lines.append(f"- {url}")
-        elif title:
-            source_lines.append(f"- {title}")
-    if source_lines:
-        parts.append(f"**{labels['sources']}**{sep}\n" + "\n".join(source_lines))
-    return "\n\n".join(parts)
+    text = str(body or "").strip()
+    if code == "zh" or not text:
+        return text
+    return translate_text(text, code, "zh")

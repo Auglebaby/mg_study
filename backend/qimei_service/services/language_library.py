@@ -1,11 +1,11 @@
 """齐镁学生智能助手多语言语言库（自有静态资源，不依赖外部包）。
 
 说明：
-- 语言元数据、国家→语言映射、界面文案、模板标题、快捷问题都集中在这里。
+- 语言元数据、国家→语言映射、界面文案、快捷问题都集中在这里。
 - 输入/回复的语言切换由 language_service 完成：国家映射决定默认语言，
   学生也可以在界面上手动选择语言；中文以外的输入会先归一化为中文再交给
   现有意图识别/工具/知识检索逻辑处理，回复再翻译为目标语言。
-- 新增语言时只需在本文件的 LANGUAGES / TEMPLATE_LABELS / UI_TEXT 等表里
+- 新增语言时只需在本文件的 LANGUAGES / UI_TEXT 等表里
   追加对应语言条目即可。
 """
 from __future__ import annotations
@@ -78,22 +78,6 @@ CITY_ALIASES: dict[str, str] = {
     "Toronto": "多伦多", "Vancouver": "温哥华", "Sydney": "悉尼", "Melbourne": "墨尔本",
     "Tokyo": "东京", "Seoul": "首尔", "Paris": "巴黎", "Bangkok": "曼谷",
     "Kuala Lumpur": "吉隆坡", "Rome": "罗马", "Madrid": "马德里",
-}
-
-# ============================================================
-# 统一回复模板的标题（答 / 依据 / 补充 / 来源）
-# ============================================================
-TEMPLATE_LABELS: dict[str, dict[str, str]] = {
-    "zh": {"answer": "答", "basis": "依据", "extra": "补充", "sources": "来源"},
-    "en": {"answer": "Answer", "basis": "Basis", "extra": "Extra", "sources": "Sources"},
-    "de": {"answer": "Antwort", "basis": "Grundlage", "extra": "Ergänzung", "sources": "Quellen"},
-    "fr": {"answer": "Réponse", "basis": "Base", "extra": "Complément", "sources": "Sources"},
-    "ja": {"answer": "答え", "basis": "根拠", "extra": "補足", "sources": "出典"},
-    "ko": {"answer": "답변", "basis": "근거", "extra": "보충", "sources": "출처"},
-    "es": {"answer": "Respuesta", "basis": "Base", "extra": "Complemento", "sources": "Fuentes"},
-    "it": {"answer": "Risposta", "basis": "Base", "extra": "Approfondimento", "sources": "Fonti"},
-    "pt": {"answer": "Resposta", "basis": "Base", "extra": "Complemento", "sources": "Fontes"},
-    "ru": {"answer": "Ответ", "basis": "Основание", "extra": "Дополнение", "sources": "Источники"},
 }
 
 # ============================================================

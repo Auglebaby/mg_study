@@ -1574,48 +1574,21 @@ def handle_chat(
         unique_actions.append(action)
     actions = unique_actions
 
-    # 统一回复模板：**答** / **依据** / **补充** / **来源**
-    basis: list[str] = []
-    extra: list[str] = []
-    sources: list[dict[str, str]] = []
+    # 直接返回自然语言回复（不再拼接 **答**/**依据**/**补充**/**来源** 四段模板）
     ds_info = data.get("deepseek") if isinstance(data, dict) else None
     if ds_info:
         ds_model = str(ds_info.get("model") or settings.deepseek_model)
-        basis.append(f"系统业务数据库/知识库未检索到可回答内容，由 {ds_model} 大模型生成")
-        extra.append(
-            "该回答来自通用大模型，不在齐镁知识库范围内；涉及政策、院校、签证、费用等时效信息，请以学校或官方最新发布为准。"
+        reply_text = reply_text.rstrip() + (
+            f"\n\n本回答由通用大模型 {ds_model} 生成，不在齐镁知识库范围内；"
+            "涉及政策、院校、签证、费用等时效信息，请以学校或官方最新发布为准。"
         )
-        sources.append({"title": f"{ds_model}（通用大模型生成）"})
-    elif intent == "agent_time":
-        basis.append("当前时间取自服务器系统时钟")
     elif intent == "agent_weather":
-        basis.append("实时天气与未来几天预报来自 Open-Meteo 天气接口")
-        sources.append({"title": "Open-Meteo 天气预报", "url": "https://open-meteo.com/"})
-    elif intent == "agent_calc":
-        basis.append("由内置计算器按四则运算与百分比规则实时计算")
-    elif intent == "agent_convert":
-        basis.append("按内置长度、重量、温度单位换算表换算")
-    elif intent == "knowledge_query":
-        basis.append("按你提到的国家/院校在齐镁海外知识库中检索匹配")
-        sources.append({"title": "齐镁海外知识库（内部资料）"})
-    elif intent in ("academic_query", "exam_apply", "custom_reminder", "life_interest"):
-        basis.append("依据你的个人考务与日程记录")
-        sources.append({"title": "齐镁学生服务系统·学业数据（内部资料）"})
-    elif intent == "progress_query":
-        basis.append("依据你的申请与文书进度记录")
-        sources.append({"title": "齐镁学生服务系统·进度数据（内部资料）"})
-    elif intent == "overseas_life":
-        basis.append("依据你所在国家的生活政策与知识库条目")
-        sources.append({"title": "齐镁海外生活知识库（内部资料）"})
-    elif intent == "upselling":
-        basis.append("依据齐镁课程/项目目录")
-        sources.append({"title": "齐镁增值服务课程项目库（内部资料）"})
-    if high.get("triggered"):
-        basis.append("已按心理安全流程通知负责老师/顾问跟进")
-        extra.append("AI 不能替代专业心理咨询或医疗诊断；如情况紧急，请直接拨打当地急救电话或心理援助热线。")
-    reply_text = language_service.format_reply(
-        reply_text, lang, basis=basis, extra=extra, sources=sources
-    )
+        reply_text = reply_text.rstrip() + "\n\n天气数据来自 Open-Meteo（https://open-meteo.com/）。"
+    if high.get("triggered") and "不能替代" not in reply_text:
+        reply_text = reply_text.rstrip() + (
+            "\n\nAI 不能替代专业心理咨询或医疗诊断；如情况紧急，请直接拨打当地急救电话或心理援助热线。"
+        )
+    reply_text = language_service.format_reply(reply_text, lang)
 
     # 界面文案本地化（动作标签、提示、建议），失败时保留中文
     notice_text = AI_NOTICE
