@@ -162,6 +162,83 @@ def llm_invoke(
 
 
 # ------------------------------------------------------------
+# DeepSeek-V4.1-Flash 兜底模型（OpenAI 兼容 /chat/completions）
+# ------------------------------------------------------------
+def deepseek_chat(
+    messages: list[dict[str, str]],
+    *,
+    model: str | None = None,
+    max_tokens: int | None = None,
+    temperature: float = 0.6,
+) -> dict[str, Any]:
+    """调用 DeepSeek 对话接口。
+
+    仅用于学生提问经业务数据库/知识库无法回答、且与常见问题不相关时的兜底回答。
+    未启用、未配置 API Key 或调用失败时返回 ok=False，由调用方降级为原有规则/模板回复。
+    """
+    model_name = model or settings.deepseek_model
+    if not settings.deepseek_enabled:
+        return {"ok": False, "reply": "", "model": model_name, "error": "disabled"}
+    api_key = (settings.deepseek_api_key or "").strip()
+    if not api_key:
+        logger.warning("DeepSeek API Key 未配置，跳过兜底模型调用")
+        return {"ok": False, "reply": "", "model": model_name, "error": "no_api_key"}
+    url = settings.deepseek_api_url.strip()
+    if not url:
+        return {"ok": False, "reply": "", "model": model_name, "error": "no_api_url"}
+    payload: dict[str, Any] = {
+        "model": model_name,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens or settings.deepseek_max_tokens,
+        "stream": False,
+    }
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urlrequest.Request(
+        url,
+        data=data,
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="POST",
+    )
+    try:
+        with urlrequest.urlopen(req, timeout=settings.deepseek_timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        result = json.loads(raw) if raw else {}
+        choices = result.get("choices") or []
+        content = ""
+        if choices:
+            message = choices[0].get("message") or {}
+            content = str(message.get("content") or "").strip()
+        if not content:
+            raise ValueError("DeepSeek 返回为空")
+        return {
+            "ok": True,
+            "reply": content,
+            "model": result.get("model") or model_name,
+            "usage": result.get("usage") or {},
+        }
+    except urlerror.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", errors="replace")[:300]
+        except Exception:  # noqa: BLE001
+            pass
+        logger.warning("DeepSeek 调用失败: HTTP %s %s", exc.code, detail)
+        return {
+            "ok": False,
+            "reply": "",
+            "model": model_name,
+            "error": f"HTTP {exc.code}: {detail or exc.reason}",
+        }
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("DeepSeek 调用失败: %s", exc)
+        return {"ok": False, "reply": "", "model": model_name, "error": str(exc)}
+
+
+# ------------------------------------------------------------
 # 通知（文浩）
 # ------------------------------------------------------------
 def _record_outbox(

@@ -74,6 +74,19 @@ class Settings:
     # --- 多语言助手：翻译（Google 公开接口 → MyMemory 公开接口，无需 Key） ---
     translation_enabled = _env_bool("QIMEI_TRANSLATION_ENABLED", True)
     translation_timeout = float(_env("QIMEI_TRANSLATION_TIMEOUT", "6"))
+    # --- DeepSeek-V4.1-Flash 兜底模型（OpenAI 兼容 chat/completions） ---
+    # 业务数据库/知识库检索不到或与常见问题不相关时调用；未配置 Key 或调用失败自动降级为原规则回复
+    deepseek_enabled = _env_bool("QIMEI_DEEPSEEK_ENABLED", True)
+    deepseek_api_key = _env(
+        "QIMEI_DEEPSEEK_API_KEY",
+        _env("DEEPSEEK_API_KEY", _env("PRIMARY_LLM_API_KEY", "")),
+    )
+    deepseek_api_url = _env(
+        "QIMEI_DEEPSEEK_API_URL", "https://api.deepseek.com/v1/chat/completions"
+    )
+    deepseek_model = _env("QIMEI_DEEPSEEK_MODEL", "deepseek-v4.1-flash")
+    deepseek_timeout = float(_env("QIMEI_DEEPSEEK_TIMEOUT", "20"))
+    deepseek_max_tokens = int(_env("QIMEI_DEEPSEEK_MAX_TOKENS", "800"))
 
     # --- 鉴权 ---
     jwt_secret = _env("JWT_SECRET", "qimei-dev-secret-change-me")

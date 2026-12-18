@@ -10,7 +10,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from clients import llm_invoke
+from clients import deepseek_chat, llm_invoke
+from config import settings
 from deps import AuthUser, require_own_student
 from exceptions import ApiError
 from models import (
@@ -1065,16 +1066,28 @@ def _life_reply(db: Session, student: StudentInfo, content: str) -> dict[str, An
         lines.append(f"- [{it['country']}/{it['category_label']}] {it['title']}：{text}")
     numbers = "、".join(f"{n['name']} {n['number']}" for n in emg["emergency_numbers"][:4])
     reply_parts: list[str] = []
+    ds_reply = None
     if lines:
         reply_parts.append(f"为你找到以下{('（' + country + '）') if country else ''}生活信息：\n" + "\n".join(lines))
+        if country:
+            reply_parts.append(f"当地紧急电话（{country}）：{numbers}。")
+        reply_parts.append(life_service.DISCLAIMER)
     else:
-        reply_parts.append(f"暂未找到与“{content[:20]}”直接匹配的{('（' + country + '）') if country else ''}生活知识，建议咨询班主任或查看生活支持页。")
-    if country:
-        reply_parts.append(f"当地紧急电话（{country}）：{numbers}。")
-    reply_parts.append(life_service.DISCLAIMER)
+        # 生活知识库检索不到时，交给 DeepSeek-V4.1-Flash 兜底回答
+        ds_reply = _deepseek_fallback(student, content, reason="life_knowledge_not_found")
+        if ds_reply:
+            reply_parts.append(ds_reply["reply"])
+        else:
+            reply_parts.append(f"暂未找到与“{content[:20]}”直接匹配的{('（' + country + '）') if country else ''}生活知识，建议咨询班主任或查看生活支持页。")
+            if country:
+                reply_parts.append(f"当地紧急电话（{country}）：{numbers}。")
+            reply_parts.append(life_service.DISCLAIMER)
+    data = {"country": country, "items": items[:6], "emergency": emg}
+    if ds_reply:
+        data["deepseek"] = ds_reply
     return {
         "reply": "\n\n".join(reply_parts),
-        "data": {"country": country, "items": items[:6], "emergency": emg},
+        "data": data,
         "actions": [{"type": "link", "label": "查看生活支持页", "url": "/qimei/?view=life"}],
     }
 
@@ -1251,6 +1264,44 @@ def _localize_texts(values: list[str], lang: str) -> list[str]:
     return [language_service.localize_label(v, lang) for v in values]
 
 
+def _deepseek_fallback(
+    student: StudentInfo,
+    content: str,
+    *,
+    reason: str,
+) -> dict[str, Any] | None:
+    """业务数据库/知识库检索不到、与常见问题不相关时，用 DeepSeek-V4.1-Flash 兜底回答。"""
+    if not settings.deepseek_enabled:
+        return None
+    system_prompt = (
+        "你是齐镁学生智能助手。学生的提问未能通过齐镁业务数据库、知识库或固定业务规则回答。"
+        "请用简体中文、简洁准确地直接回答学生的问题，不要输出“答/依据/补充/来源”等模板标题，不要输出 JSON。"
+        "回答控制在 260 字以内；涉及政策、签证、院校、费用、申请等时效性信息时提醒以学校或官方最新发布为准；"
+        "不要编造齐镁内部政策、费用、录取或签证承诺；不提供医疗诊断；"
+        "如果学生表达自伤、自杀或紧急危险，请明确建议立即联系专业机构或当地急救/心理援助热线。"
+    )
+    if student.abroad_country:
+        system_prompt += f"学生留学国家：{student.abroad_country}。"
+    try:
+        result = deepseek_chat(
+            [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": content},
+            ],
+            max_tokens=settings.deepseek_max_tokens,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("DeepSeek 兜底调用异常（%s）: %s", reason, exc)
+        return None
+    if not result.get("ok") or not result.get("reply"):
+        logger.info("DeepSeek 兜底未返回内容（%s）: %s", reason, result.get("error"))
+        return None
+    return {
+        "reply": str(result["reply"]).strip(),
+        "model": result.get("model") or settings.deepseek_model,
+    }
+
+
 def handle_chat(
     db: Session,
     user: AuthUser,
@@ -1420,54 +1471,69 @@ def handle_chat(
                 }
             }
         else:
-            reply_text = "暂时没有查到相关的院校或国家信息，你可以告诉我具体国家或学校名称，我再帮你查。"
+            # 知识库未检索到相关内容时，交给 DeepSeek-V4.1-Flash 兜底回答
+            ds_reply = _deepseek_fallback(student, content, reason="knowledge_not_found")
+            if ds_reply:
+                reply_text = ds_reply["reply"]
+                data = {"deepseek": ds_reply}
+            else:
+                reply_text = "暂时没有查到相关的院校或国家信息，你可以告诉我具体国家或学校名称，我再帮你查。"
         actions = []
     else:
         # 情绪关怀 + 心理高危
-        if analysis["risk_level"] in ("high", "medium"):
-            fallback = _high_risk_reply(analysis, high) if analysis["risk_level"] == "high" else (
-                "听起来你现在有些" + analysis["emotion_tag"] + "，谢谢你愿意说出来。"
-                "可以试着先做几次深呼吸，把担心的事情写下来；也建议你和班主任或学校心理老师约一次谈话。\n"
-                + "\n".join(f"· {s}" for s in analysis["suggestions"][:3])
-                + "\n如果你愿意，也可以继续跟我说说发生了什么。"
-            )
+        mood_signal = any(k in content for k in MOOD_SIGNAL_KEYWORDS)
+        ds_reply = None
+        if analysis["risk_level"] == "low" and not mood_signal and not high.get("triggered"):
+            # 既不是情绪倾诉、也不属于系统已覆盖的业务/知识问题：交给 DeepSeek-V4.1-Flash 回答
+            ds_reply = _deepseek_fallback(student, content, reason="unmatched_question")
+        if ds_reply:
+            reply_text = ds_reply["reply"]
+            data = {"deepseek": ds_reply}
         else:
-            fallback = (
-                "我在听，也谢谢你和我说这些。"
-                + ("看到你状态不错，继续保持～" if analysis["emotion_tag"] in ("积极", "平稳") else "")
-                + "如果有什么具体困扰（比如考试、进度、想家），也可以直接问我；想和老师聊聊可以随时预约学校心理老师。"
+            if analysis["risk_level"] in ("high", "medium"):
+                fallback = _high_risk_reply(analysis, high) if analysis["risk_level"] == "high" else (
+                    "听起来你现在有些" + analysis["emotion_tag"] + "，谢谢你愿意说出来。"
+                    "可以试着先做几次深呼吸，把担心的事情写下来；也建议你和班主任或学校心理老师约一次谈话。\n"
+                    + "\n".join(f"· {s}" for s in analysis["suggestions"][:3])
+                    + "\n如果你愿意，也可以继续跟我说说发生了什么。"
+                )
+            else:
+                fallback = (
+                    "我在听，也谢谢你和我说这些。"
+                    + ("看到你状态不错，继续保持～" if analysis["emotion_tag"] in ("积极", "平稳") else "")
+                    + "如果有什么具体困扰（比如考试、进度、想家），也可以直接问我；想和老师聊聊可以随时预约学校心理老师。"
+                )
+            llm = llm_invoke(
+                "emotion_chat",
+                prompt=(
+                    "你是齐镁学生的心理关怀助手，遵循：不做医学诊断、不替代专业咨询、不承诺保密例外、"
+                    "涉及生命安全风险必须明确告知人工介入与危机处理方式。"
+                    f"学生情绪标签={analysis['emotion_tag']}，程度={analysis.get('emotion_degree')}，"
+                    f"评分={analysis['emotion_score']}，风险={analysis['risk_level']}。"
+                    f"学生说：{content}"
+                ),
+                fallback_text=fallback,
+                allow_fallback=True,
             )
-        llm = llm_invoke(
-            "emotion_chat",
-            prompt=(
-                "你是齐镁学生的心理关怀助手，遵循：不做医学诊断、不替代专业咨询、不承诺保密例外、"
-                "涉及生命安全风险必须明确告知人工介入与危机处理方式。"
-                f"学生情绪标签={analysis['emotion_tag']}，程度={analysis.get('emotion_degree')}，"
-                f"评分={analysis['emotion_score']}，风险={analysis['risk_level']}。"
-                f"学生说：{content}"
-            ),
-            fallback_text=fallback,
-            allow_fallback=True,
-        )
-        reply_text = llm.get("reply") or fallback
-        if analysis["risk_level"] == "high":
-            reply_text = _high_risk_reply(analysis, high) + (
-                "\n\n请记住：AI 不能替代专业心理咨询或医疗诊断；如你有立即的生命危险，请拨打 110/120 或前往最近医院急诊。"
-            )
-        data = {
-            "suggestions": analysis["suggestions"],
-            "resources": PSYCH_RESOURCES,
-        }
-        # 负面情绪：先查最近成绩，再追问是否因成绩不理想；同时推送站内消息
-        if not high.get("triggered"):
-            followup = psych_service.build_mood_followup(db, student, analysis)
-            if followup:
-                reply_text = reply_text.rstrip() + "\n\n" + followup
-                try:
-                    psych_service.notify_emotion_care(db, student, followup)
-                except Exception:  # noqa: BLE001
-                    logger.exception("notify emotion care failed")
-                data["emotion_followup"] = followup
+            reply_text = llm.get("reply") or fallback
+            if analysis["risk_level"] == "high":
+                reply_text = _high_risk_reply(analysis, high) + (
+                    "\n\n请记住：AI 不能替代专业心理咨询或医疗诊断；如你有立即的生命危险，请拨打 110/120 或前往最近医院急诊。"
+                )
+            data = {
+                "suggestions": analysis["suggestions"],
+                "resources": PSYCH_RESOURCES,
+            }
+            # 负面情绪：先查最近成绩，再追问是否因成绩不理想；同时推送站内消息
+            if not high.get("triggered"):
+                followup = psych_service.build_mood_followup(db, student, analysis)
+                if followup:
+                    reply_text = reply_text.rstrip() + "\n\n" + followup
+                    try:
+                        psych_service.notify_emotion_care(db, student, followup)
+                    except Exception:  # noqa: BLE001
+                        logger.exception("notify emotion care failed")
+                    data["emotion_followup"] = followup
 
     # 只有学生问题本身是在询问国家/院校/政策/生活知识时，才走 knowledge_query 分支返回知识库内容；
     # 其他意图（工具、考务、进度、情绪等）不再额外追加“知识库推送”，避免答非所问。
@@ -1512,7 +1578,15 @@ def handle_chat(
     basis: list[str] = []
     extra: list[str] = []
     sources: list[dict[str, str]] = []
-    if intent == "agent_time":
+    ds_info = data.get("deepseek") if isinstance(data, dict) else None
+    if ds_info:
+        ds_model = str(ds_info.get("model") or settings.deepseek_model)
+        basis.append(f"系统业务数据库/知识库未检索到可回答内容，由 {ds_model} 大模型生成")
+        extra.append(
+            "该回答来自通用大模型，不在齐镁知识库范围内；涉及政策、院校、签证、费用等时效信息，请以学校或官方最新发布为准。"
+        )
+        sources.append({"title": f"{ds_model}（通用大模型生成）"})
+    elif intent == "agent_time":
         basis.append("当前时间取自服务器系统时钟")
     elif intent == "agent_weather":
         basis.append("实时天气与未来几天预报来自 Open-Meteo 天气接口")
@@ -1564,6 +1638,8 @@ def handle_chat(
             suggestion_localized = [
                 language_service.localize_label(str(s), lang) for s in suggestion_localized
             ]
+    if isinstance(data, dict) and data.get("deepseek"):
+        intent_label_override = "AI 助手"
     intent_label = intent_label_override or INTENT_LABELS.get(intent, intent)
     if lang != "zh":
         intent_label = language_service.localize_label(intent_label, lang)
@@ -1579,7 +1655,10 @@ def handle_chat(
     db.refresh(assistant_msg)
 
     # 心理支持类附加内容只在情绪关怀/转人工/高危场景返回，避免工具、学业、进度等回答被无关内容打扰
-    show_support = intent in ("emotion_chat", "human_handover") or bool(high.get("triggered"))
+    show_support = (
+        (intent in ("emotion_chat", "human_handover") and not (isinstance(data, dict) and data.get("deepseek")))
+        or bool(high.get("triggered"))
+    )
     return {
         "session_id": session.id,
         "message_id": assistant_msg.id,
