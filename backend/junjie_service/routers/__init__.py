@@ -1,1 +1,1 @@
-"""API routers for junjie_service."""
+"""FastAPI routers for junjie_service."""

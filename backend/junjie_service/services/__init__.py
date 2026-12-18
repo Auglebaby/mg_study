@@ -1,1 +1,1 @@
-"""Business services for junjie_service."""
+"""Service layer for junjie_service."""

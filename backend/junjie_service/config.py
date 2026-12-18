@@ -1,12 +1,9 @@
-"""Configuration for junjie_service (M0-04).
+"""Configuration for junjie_service (M3-06 / M5-07 / M5-06 / M5-02 input).
 
 Priority: process environment > backend/junjie_service/.env > repo-root .env.
-The service-level .env is ignored by git and is only for local development.
-
-The audit *decision* is produced by zenan's Dify workflow EX-01_审计审核. Its
-base URL and workflow path are configurable here; junjie never stores or uses
-an LLM-provider API key. AUDIT_LLM_SERVICE_TOKEN is the Dify app API key and
-belongs only in untracked local configuration.
+The report service is pure Python/SQL; notifications only call wenhao's HTTP
+interface when NOTIFICATION_BASE_URL is configured (otherwise the caller keeps
+an explicit stub record).
 """
 
 from __future__ import annotations
@@ -22,13 +19,6 @@ REPO_ROOT = SERVICE_DIR.parents[1]
 
 load_dotenv(SERVICE_DIR / ".env", override=False)
 load_dotenv(REPO_ROOT / ".env", override=False)
-
-
-def _env_bool(name: str, default: bool = False) -> bool:
-    raw = os.getenv(name)
-    if raw is None:
-        return default
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _env_int(name: str, default: int) -> int:
@@ -47,6 +37,13 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 @dataclass(frozen=True)
 class Settings:
     mysql_host: str
@@ -54,53 +51,40 @@ class Settings:
     mysql_database: str
     mysql_user: str
     mysql_password: str
-    mock_base_services: bool
-    audit_llm_base_url: str
-    audit_llm_review_path: str
-    audit_llm_service_token: str
-    audit_llm_timeout_seconds: float
-    audit_llm_insecure_tls: bool = False
+    # M5-06 scheduler / notification settings (defaults preserve existing callers)
+    report_scheduler_enabled: bool = True
+    report_timezone: str = "Asia/Shanghai"
+    notification_base_url: str = ""
+    notification_send_path: str = "/api/wenhao/notify/send"
+    notification_service_token: str = ""
+    notification_timeout_seconds: float = 3.0
 
     @property
-    def audit_interface_url(self) -> str:
-        """Full URL of the external audit decision interface."""
-
-        base = self.audit_llm_base_url.strip().rstrip("/")
+    def notification_url(self) -> str:
+        base = (self.notification_base_url or "").strip().rstrip("/")
+        path = (self.notification_send_path or "").strip()
         if not base:
             return ""
-        path = self.audit_llm_review_path.strip()
+        if path.startswith("http://") or path.startswith("https://"):
+            return path
         if not path:
             return base
-        if path.startswith(("http://", "https://")):
-            return path
-        if base.endswith(path.rstrip("/")):
-            return base
-        return base + "/" + path.lstrip("/")
-
-    @property
-    def audit_interface_configured(self) -> bool:
-        return bool(self.audit_interface_url)
+        return f"{base}/{path.lstrip('/')}"
 
 
 def load_settings() -> Settings:
-    audit_base_url = os.getenv("AUDIT_LLM_BASE_URL")
-    if audit_base_url is None:
-        audit_base_url = os.getenv("AUDIT_SERVICE_BASE_URL", "https://192.168.2.137/v1")
-
-    audit_review_path = os.getenv("AUDIT_LLM_REVIEW_PATH")
-    if audit_review_path is None:
-        audit_review_path = os.getenv("AUDIT_LLM_PATH", "/workflows/run")
-
     return Settings(
         mysql_host=os.getenv("MYSQL_HOST", "127.0.0.1"),
         mysql_port=_env_int("MYSQL_PORT", 3306),
         mysql_database=os.getenv("MYSQL_DATABASE", "education_service"),
         mysql_user=os.getenv("MYSQL_USER", "root"),
         mysql_password=os.getenv("MYSQL_PASSWORD", ""),
-        mock_base_services=_env_bool("MOCK_BASE_SERVICES", True),
-        audit_llm_base_url=audit_base_url.strip().rstrip("/"),
-        audit_llm_review_path=audit_review_path.strip(),
-        audit_llm_service_token=os.getenv("AUDIT_LLM_SERVICE_TOKEN", "").strip(),
-        audit_llm_timeout_seconds=_env_float("AUDIT_LLM_TIMEOUT_SECONDS", 60.0),
-        audit_llm_insecure_tls=_env_bool("AUDIT_LLM_INSECURE_TLS", True),
+        report_scheduler_enabled=_env_bool("REPORT_SCHEDULER_ENABLED", True),
+        report_timezone=os.getenv("REPORT_TIMEZONE", "Asia/Shanghai"),
+        notification_base_url=os.getenv("NOTIFICATION_BASE_URL", ""),
+        notification_send_path=os.getenv(
+            "NOTIFICATION_SEND_PATH", "/api/wenhao/notify/send"
+        ),
+        notification_service_token=os.getenv("NOTIFICATION_SERVICE_TOKEN", ""),
+        notification_timeout_seconds=_env_float("NOTIFICATION_TIMEOUT_SECONDS", 3.0),
     )
