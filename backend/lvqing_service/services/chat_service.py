@@ -66,6 +66,15 @@ CASUAL_REPLIES = [
     "哈哈，好呀～不过我更擅长留学咨询和活动报名，要不要我帮你推荐个项目？",
     "谢谢你的关注～我会一直在线帮你解答留学相关问题，人工顾问非在线时段也可以先给我留言哦。",
 ]
+PROFILE_QUESTIONS = {
+    "education": "为了帮您筛选合适项目，方便说一下您目前的学历吗？（如高中、本科；也可以跳过）",
+    "country": "您目前更想去哪个国家或地区？（如新加坡、德国；也可以跳过）",
+    "major": "您想申请或学习什么专业方向？（也可以跳过）",
+    "timeline": "您大概计划什么时候开始申请或入学？（也可以跳过）",
+    "budget": "您对留学预算有没有大致范围？（也可以跳过）",
+}
+PROFILE_SKIP_RE = re.compile(r"^(不想说|不方便说|暂时不说|先不说|跳过|不确定|不知道|暂时没有|没有想好)[。！!，, ]*$")
+PROFILE_TRIGGER_RE = re.compile(r"(想留学|想出国|准备留学|打算留学|计划留学|想申请|准备申请|打算申请|留学规划|升学规划)")
 PERSONA_UNSAFE_PATTERNS = (
     re.compile(r"(?:(?:保证|承诺|确保|包办).{0,10}(?:录取|签证|退费|退款)|包录取|保签证)"),
     re.compile(r"(?:私下|单独).{0,8}(?:见面|约会)"),
@@ -260,6 +269,21 @@ class ChatService:
 
     def _persona_reply(self, db: Session, state: Dict[str, Any], message: str) -> Dict[str, Any]:
         """闲聊：模型可用时走模型 + 年轻化人设提示词；否则用规则话术兜底。"""
+        if self.customer_dify is not None:
+            try:
+                context = state.setdefault("context", {})
+                result = self.customer_dify.invoke(
+                    message,
+                    session_id=state["session_id"],
+                    conversation_id=context.get("dify_conversation_id"),
+                )
+                if result.get("conversation_id"):
+                    context["dify_conversation_id"] = result["conversation_id"]
+                if result.get("reply") and _persona_reply_is_safe(result["reply"]):
+                    return {"content": mask_text(result["reply"][:400]), "tokens": 0, "from_llm": True}
+                logger.warning("Dify casual reply triggered safety rules; using local persona")
+            except CustomerDifyError as exc:
+                logger.warning("Dify casual route unavailable; using local persona: %s", exc)
         if self.llm.is_available(db):
             messages = [{"role": "system", "content": PERSONA_SYSTEM}]
             for h in state["history"][-6:]:
@@ -281,6 +305,17 @@ class ChatService:
         self._casual_seq += 1
         idx = (self._casual_seq + len(message)) % len(CASUAL_REPLIES)
         return {"content": mask_text(CASUAL_REPLIES[idx]), "tokens": tokens, "from_llm": False}
+
+    @staticmethod
+    def _next_profile_question(state: Dict[str, Any]) -> str:
+        slots = state.get("slots", {})
+        skipped = set(state.get("context", {}).get("profile_skipped", []))
+        for field in PROFILE_QUESTIONS:
+            if not slots.get(field) and field not in skipped:
+                state.setdefault("context", {})["pending_profile_field"] = field
+                return PROFILE_QUESTIONS[field]
+        state.setdefault("context", {}).pop("pending_profile_field", None)
+        return ""
 
     # ---------------- 转人工/留资 ----------------
     def _make_handoff(
@@ -507,6 +542,15 @@ class ChatService:
     def _handle_recommend(self, db: Session, state: Dict[str, Any], query: str) -> Dict[str, Any]:
         res = recommend(db, state["slots"], top_k=3)
         if res.get("need_more_info"):
+            state.setdefault("context", {})["profile_capture_active"] = True
+            missing = res.get("missing") or []
+            question = next(
+                (PROFILE_QUESTIONS[field] for field in missing if field in PROFILE_QUESTIONS),
+                "为了继续筛选项目，您方便补充一下目前的升学情况吗？（也可以跳过）",
+            )
+            state.setdefault("context", {})["pending_profile_field"] = next(
+                (field for field in missing if field in PROFILE_QUESTIONS), None
+            )
             state["clarify_count"] += 1
             if state["clarify_count"] > self.settings.max_clarify_rounds:
                 state["clarify_count"] = 0
@@ -517,7 +561,7 @@ class ChatService:
                     "handoff": self._handoff_public(h),
                 }
             return {
-                "reply": res.get("question") or clarify_question(res.get("missing") or []),
+                "reply": question,
                 "handoff": None,
                 "clarify": True,
             }
@@ -627,6 +671,43 @@ class ChatService:
             codes = classification["intent_codes"]
             resolved = classification["resolved"]
             self._push_history(state, "user", message)
+
+            # 正在回答画像补充问题时，接收一个字段即可；允许用户明确跳过。
+            pending_profile = state.get("context", {}).get("pending_profile_field")
+            if pending_profile and PROFILE_SKIP_RE.fullmatch(message):
+                skipped = state.setdefault("context", {}).setdefault("profile_skipped", [])
+                if pending_profile not in skipped:
+                    skipped.append(pending_profile)
+                state["context"].pop("pending_profile_field", None)
+                result = {
+                    "reply": "好的，这项先跳过。您可以继续咨询；需要推荐项目时也可以再补充。",
+                    "handoff": None,
+                    "citations": [],
+                    "recommendations": [],
+                    "clarify": False,
+                    "pending_intents": [],
+                    "tokens": 0,
+                }
+                return self._finish(db, state, message, result, primary, classification, started)
+            if pending_profile and state["slots"].get(pending_profile):
+                state["context"].pop("pending_profile_field", None)
+                result = {
+                    "reply": "收到，我会用这项信息帮您筛选。",
+                    "handoff": None,
+                    "citations": [],
+                    "recommendations": [],
+                    "clarify": False,
+                    "pending_intents": [],
+                    "tokens": 0,
+                }
+                next_question = self._next_profile_question(state)
+                if next_question:
+                    result["reply"] += " " + next_question
+                    result["clarify"] = True
+                return self._finish(db, state, message, result, "slots", classification, started)
+            if pending_profile:
+                # 用户换了话题，继续处理新问题，不反复追问旧字段。
+                state["context"].pop("pending_profile_field", None)
 
             # 最新联系方式（供留资/报名使用）
             contact = state["slots"].get("contact")
@@ -829,6 +910,17 @@ class ChatService:
                     + "”吗？请回复具体问题，我会接着处理。"
                 )
                 result["clarify"] = True
+            profile_active = state.setdefault("context", {}).get("profile_capture_active")
+            if (
+                not result.get("handoff")
+                and not result.get("clarify")
+                and (primary == "course_recommend" or PROFILE_TRIGGER_RE.search(message))
+            ):
+                state["context"]["profile_capture_active"] = True
+                followup = self._next_profile_question(state)
+                if followup:
+                    result["reply"] += "\n\n" + followup
+                    result["clarify"] = True
             result["citations"] = all_citations
             result["recommendations"] = all_recs
             state["context"]["last_intent"] = primary

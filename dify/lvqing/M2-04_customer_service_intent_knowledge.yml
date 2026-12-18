@@ -1,5 +1,5 @@
 app:
-  description: 吕庆客服Agent：识别用户意图，基于公司信息、业务政策和客服FAQ知识库回答；对项目/报名/投诉/转人工等业务意图返回结构化路由信息，不代替后端执行业务写操作。
+  description: 吕庆客服Agent：识别FAQ、公司业务政策、日常闲聊和业务办理等意图；知识问题基于公开知识库回答，闲聊走独立回复，实际业务写操作由Python接口执行。
   icon: face_with_monocle
   icon_background: '#FFE4E8'
   icon_type: emoji
@@ -24,7 +24,7 @@ site:
   copyright: null
   custom_disclaimer: ''
   default_language: zh-Hans
-  description: null
+  description: 吕庆客服Agent：识别FAQ、公司业务政策、日常闲聊和业务办理等意图；知识问题基于公开知识库回答，闲聊走独立回复，实际业务写操作由Python接口执行。
   icon: face_with_monocle
   icon_background: '#FFE4E8'
   icon_type: emoji
@@ -326,6 +326,45 @@ workflow:
       source: '1797586590207'
       sourceHandle: source
       target: '1797585758356'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: if-else
+        targetType: llm
+      id: 1797585758356-lvqing-casual-chat-case-1798010000001-target
+      selected: false
+      source: '1797585758356'
+      sourceHandle: lvqing-casual-chat-case
+      target: '1798010000001'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: llm
+        targetType: answer
+      id: 1798010000001-1798010000002
+      selected: false
+      source: '1798010000001'
+      sourceHandle: source
+      target: '1798010000002'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: llm
+        targetType: answer
+      id: 1798010000001-fail-branch-1798010000002-target
+      selected: false
+      source: '1798010000001'
+      sourceHandle: fail-branch
+      target: '1798010000002'
       targetHandle: target
       type: custom
       zIndex: 0
@@ -803,7 +842,7 @@ workflow:
         context:
           enabled: false
           variable_selector: []
-        desc: 识别客户当前主要意图，仅输出一个分类标签；不回答问题。公司信息/留学业务/留学政策归公司业务政策问答；公司服务流程/常见问题归客服FAQ；报名、申请、投诉、退款、个人信息、安全风险、要求人工、闲聊或资料不支持的问题归业务办理或暂不支持。多意图按最先提出的主要问题分类。只基于公开信息，不使用员工内部制度或个人信息。输出必须严格为以下三项之一：客服常见问题；公司信息、留学业务与政策知识问答；业务办理、投诉/人工或其他暂不支持。不要输出解释、标点或其他内容。
+        desc: 识别客服意图：FAQ、公司业务政策、日常闲聊或业务办理/暂不支持。
         error_strategy: fail-branch
         model:
           completion_params:
@@ -815,16 +854,19 @@ workflow:
         prompt_template:
         - id: 0a6ea2b6-7d74-4f1f-9d2e-6d7e06854362
           role: system
-          text: '你是客服意图分类器，只负责分类，不回答用户问题。严格按以下规则判断，只输出下面三个标签之一，不能输出解释、标点或其他文字。
+          text: '你是客服意图分类器，只负责分类，不回答用户问题。严格按以下规则判断，只输出下面四个标签之一，不能输出解释、标点或其他文字。
 
 
-            优先归类为第3类「业务办理、投诉/人工或其他暂不支持」：用户明确要求替自己采取实际业务动作，例如“我要/现在报名”“帮我申请/办理”“帮我提交或上传个人材料”“查询我的申请进度”“我要投诉/退款”“转人工/联系工作人员”。即使同时问服务内容、申请材料、费用或流程，只要明确要为自己办理，仍归第3类。闲聊、彩票等无关问题、员工个人信息、内部制度/账号密码、知识库无法支持的问题也归第3类。
+            优先归类为第3类「业务办理、投诉/人工或其他暂不支持」：用户明确要求替自己采取实际业务动作，例如“我要/现在报名”“帮我申请/办理”“帮我提交或上传个人材料”“查询我的申请进度”“我要投诉/退款”“转人工/联系工作人员”。即使同时问服务内容、申请材料、费用或流程，只要明确要为自己办理，仍归第3类。彩票等无关问题、员工个人信息、内部制度/账号密码、知识库无法支持的问题也归第3类。
 
 
             第2类「公司信息、留学业务与政策知识问答」：用户只是在了解公开信息，没有要求代办自己的事务；例如公司介绍、留学服务/项目、国家政策、申请条件、材料清单、费用和准备时间。
 
 
             第1类「客服常见问题」：常见客服问答，例如客服工作时间、联系方式、付款和售后常见流程。
+
+
+            第4类「日常闲聊」：问候、寒暄、轻松聊天等非业务问题。用户提出留学业务问题时，应归入相应业务类别。
 
 
             多意图时，明确的本人办理或人工请求优先归第3类；否则按用户最先提出的主要问题分类。只使用公开信息，不使用员工内部制度或个人信息。
@@ -857,7 +899,7 @@ workflow:
         context:
           enabled: false
           variable_selector: []
-        desc: 主分类模型失败时，用备用模型对用户问题执行相同的三类意图分类；仅输出一个标签。
+        desc: 识别客服意图：FAQ、公司业务政策、日常闲聊或业务办理/暂不支持。
         error_strategy: fail-branch
         model:
           completion_params:
@@ -868,16 +910,19 @@ workflow:
         prompt_template:
         - id: 4f908946-eba2-460f-ba9e-b4f742981179
           role: system
-          text: '你是客服意图分类器，只负责分类，不回答用户问题。严格按以下规则判断，只输出下面三个标签之一，不能输出解释、标点或其他文字。
+          text: '你是客服意图分类器，只负责分类，不回答用户问题。严格按以下规则判断，只输出下面四个标签之一，不能输出解释、标点或其他文字。
 
 
-            优先归类为第3类「业务办理、投诉/人工或其他暂不支持」：用户明确要求替自己采取实际业务动作，例如“我要/现在报名”“帮我申请/办理”“帮我提交或上传个人材料”“查询我的申请进度”“我要投诉/退款”“转人工/联系工作人员”。即使同时问服务内容、申请材料、费用或流程，只要明确要为自己办理，仍归第3类。闲聊、彩票等无关问题、员工个人信息、内部制度/账号密码、知识库无法支持的问题也归第3类。
+            优先归类为第3类「业务办理、投诉/人工或其他暂不支持」：用户明确要求替自己采取实际业务动作，例如“我要/现在报名”“帮我申请/办理”“帮我提交或上传个人材料”“查询我的申请进度”“我要投诉/退款”“转人工/联系工作人员”。即使同时问服务内容、申请材料、费用或流程，只要明确要为自己办理，仍归第3类。彩票等无关问题、员工个人信息、内部制度/账号密码、知识库无法支持的问题也归第3类。
 
 
             第2类「公司信息、留学业务与政策知识问答」：用户只是在了解公开信息，没有要求代办自己的事务；例如公司介绍、留学服务/项目、国家政策、申请条件、材料清单、费用和准备时间。
 
 
             第1类「客服常见问题」：常见客服问答，例如客服工作时间、联系方式、付款和售后常见流程。
+
+
+            第4类「日常闲聊」：问候、寒暄、轻松聊天等非业务问题。用户提出留学业务问题时，应归入相应业务类别。
 
 
             多意图时，明确的本人办理或人工请求优先归第3类；否则按用户最先提出的主要问题分类。只使用公开信息，不使用员工内部制度或个人信息。
@@ -923,6 +968,16 @@ workflow:
           - comparison_operator: contains
             id: d17b90ce-c5ca-4f79-b2aa-e650e36ecdef
             value: 公司信息、留学业务与政策知识问答
+            varType: string
+            variable_selector:
+            - '1797586590207'
+            - output
+          logical_operator: and
+        - case_id: lvqing-casual-chat-case
+          conditions:
+          - comparison_operator: contains
+            id: lvqing-casual-chat-condition
+            value: 日常闲聊
             varType: string
             variable_selector:
             - '1797586590207'
@@ -983,6 +1038,80 @@ workflow:
       positionAbsolute:
         x: 930.3433672973194
         y: 566.1732375398966
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 241
+      zIndex: 0
+    - data:
+        context:
+          enabled: false
+          variable_selector: []
+        desc: '仅处理问候和轻松闲聊，不收集联系方式，不承诺录取、签证或退款。'
+        error_strategy: fail-branch
+        memory:
+          role_prefix:
+            assistant: ''
+            user: ''
+          window:
+            enabled: false
+            size: 50
+        model:
+          completion_params:
+            temperature: 0.7
+          mode: chat
+          name: deepseek-v4.1-flash
+          provider: langgenius/tongyi/tongyi
+        model_selector: null
+        prompt_template:
+        - id: lvqing-casual-system
+          role: system
+          text: 你是留学服务机构的年轻化客服吕青。对问候、感谢和轻松闲聊用自然、亲切、简短的中文回应，最多80字；可顺带提醒用户可以咨询留学规划、课程或活动，但不要强行推销。不要索取手机号、邮箱、证件或其他隐私；不要引导线下单独见面；不要承诺录取、签证、就业或退款；遇到危机、投诉、办理请求时，简短建议联系人工客服。
+        - id: lvqing-casual-user
+          role: user
+          text: '{{#sys.query#}}'
+        selected: false
+        title: '日常闲聊回复'
+        type: llm
+        variables: []
+        vision:
+          enabled: false
+      dragging: false
+      height: 122
+      id: '1798010000001'
+      position:
+        x: 1600
+        y: 820
+      positionAbsolute:
+        x: 1600
+        y: 820
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 241
+      zIndex: 0
+    - data:
+        answer: '{{#1798010000001.text#}}'
+        desc: ''
+        selected: false
+        title: 日常闲聊答复
+        type: answer
+        variables:
+        - value_selector:
+          - '1798010000001'
+          - text
+          variable: text
+      dragging: false
+      height: 101
+      id: '1798010000002'
+      position:
+        x: 1960
+        y: 820
+      positionAbsolute:
+        x: 1960
+        y: 820
       selected: false
       sourcePosition: right
       targetPosition: left

@@ -52,6 +52,33 @@ def test_chat_multi_turn_recommend(client, app):
     )
 
 
+def test_recommendation_collects_profile_one_field_at_a_time(client, app):
+    seed_business_data(app)
+    session_id = "s-profile-guidance"
+
+    first = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": session_id, "message": "推荐一下项目"},
+    ).json()["data"]
+    assert "目前的学历" in first["reply"]
+    assert "国家" not in first["reply"]
+
+    second = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": session_id, "message": "高中"},
+    ).json()["data"]
+    assert "收到" in second["reply"]
+    assert "国家或地区" in second["reply"]
+    assert second["handoff"] is None
+
+    skipped = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": session_id, "message": "跳过"},
+    ).json()["data"]
+    assert "先跳过" in skipped["reply"]
+    assert skipped["handoff"] is None
+
+
 def test_chat_multi_intent_runs_primary_and_queues_secondary(client, app):
     seed_business_data(app)
     response = client.post(
