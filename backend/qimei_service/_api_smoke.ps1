@@ -59,13 +59,13 @@ Write-Output "student GET /admin/overview -> code=$($r.code) http=$($r.http_stat
 # 4) 情绪关怀对话：心情不好 + 成绩
 $r = Req 'POST' '/chat/send' $stu @{ message = '我最近心情不好，成绩下降了，好难受' }
 $d = $r.data
-Write-Output "chat emotion -> code=$($r.code) intent=$($d.intent) emotion_tag=$($d.emotion.emotion_tag) degree=$($d.emotion.emotion_degree) followup=$($d.data.emotion_followup)"
+Write-Output "chat emotion -> code=$($r.code) intent=$($d.intent) risk=$($d.risk.triggered) followup=$($d.data.emotion_followup)"
 Write-Output "reply: $($d.reply)"
 
 # 5) 危机关键词 -> 人工转接
 $r = Req 'POST' '/chat/send' $stu @{ message = '我真的活不下去了，不想活了' }
 $d = $r.data
-Write-Output "chat crisis -> code=$($r.code) intent=$($d.intent) risk=$($d.emotion.risk_level) handover=$($d.data.handover.handover_user_name) role=$($d.data.handover.handover_role)"
+Write-Output "chat crisis -> code=$($r.code) intent=$($d.intent) risk=$($d.risk.triggered) handover=$($d.data.handover.handover_user_name) role=$($d.data.handover.handover_role)"
 Write-Output "reply: $($d.reply)"
 
 # 6) 学业多轮确认：德国考试

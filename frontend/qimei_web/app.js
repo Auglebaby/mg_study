@@ -604,32 +604,29 @@ async function sendChat() {
 function appendAssistantResult(res) {
   const box = document.getElementById('chatMsgs');
   if (!box) return;
-  const emo = res.emotion || {};
   const risk = res.risk || {};
-  const tags = [];
-  if (emo.emotion_tag) {
-    tags.push(`<span class="badge badge-blue">情绪：${esc(emo.emotion_tag)}${emo.emotion_score != null ? ' · ' + esc(emo.emotion_score) + '分' : ''}</span>`);
-  }
+  // 只在情绪关怀/人工转接/高危场景展示心理支持附加内容，避免与问题无关的打扰
+  const support = ['emotion_chat', 'human_handover'].includes(res.intent) || !!risk.triggered;
   const actions = (res.actions || []).map((a) => `<button class="btn small" data-chat-action="${esc(a.url || '')}">${esc(a.label || '查看')}</button>`).join('');
   const pageLinks = (res.actions || []).filter((a) => a.url).map((a) => {
     const full = pageUrlOf(a.url);
     return `<a href="${esc(full)}" target="_blank" rel="noopener">${esc(full)}</a>`;
   }).join(' · ');
-  const suggestions = (res.suggestions || []).map((s) => `<button class="chip" data-suggest="${esc(s)}">${esc(s)}</button>`).join('');
-  const resources = (res.resources || []).length
+  const suggestions = support ? (res.suggestions || []).map((s) => `<button class="chip" data-suggest="${esc(s)}">${esc(s)}</button>`).join('') : '';
+  const resources = support && (res.resources || []).length
     ? `<details class="resource-box"><summary class="small">心理支持资源（点击展开）</summary>${res.resources.map((r) => `<div class="r-row"><div><b>${esc(r.name)}</b><div class="muted small">${esc(r.desc || '')}</div></div><span class="r-phone">${esc(r.phone || '')}</span></div>`).join('')}</details>`
     : '';
+  const notice = support && res.notice ? `<div class="notice">${esc(res.notice)}</div>` : '';
   const html = `
     <div class="msg assistant">
       <div class="msg-meta">${esc(res.intent_label || '助手')}</div>
       <div class="msg-bubble">${linkify(res.reply || '')}</div>
       <div class="msg-extra">
-        ${tags.length ? `<div class="msg-tags">${tags.join('')}</div>` : ''}
         ${actions ? `<div class="row">${actions}</div>` : ''}
         ${pageLinks ? `<div class="page-link-row small">🔗 对应页面：<span>${pageLinks}</span></div>` : ''}
         ${suggestions ? `<div class="chat-suggest">${suggestions}</div>` : ''}
         ${resources}
-        ${res.notice ? `<div class="notice">${esc(res.notice)}</div>` : ''}
+        ${notice}
       </div>
     </div>`;
   box.insertAdjacentHTML('beforeend', html);

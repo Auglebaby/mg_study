@@ -66,14 +66,14 @@ def main():
     r = req("POST", "/chat/messages", stu, {"content": "我最近心情不好，成绩下降了，好难受"})
     d = r["data"]
     out("chat emotion -> code=", r.get("code"), "intent=", d.get("intent"),
-        "tag=", d["emotion"].get("emotion_tag"), "degree=", d["emotion"].get("emotion_degree"),
+        "risk=", d.get("risk", {}).get("triggered"),
         "followup=", d.get("data", {}).get("emotion_followup"))
     out("reply:", d.get("reply"))
 
     r = req("POST", "/chat/messages", stu, {"content": "我真的活不下去了，不想活了"})
     d = r["data"]
     out("chat crisis -> code=", r.get("code"), "intent=", d.get("intent"),
-        "risk=", d["emotion"].get("risk_level"),
+        "risk=", d.get("risk", {}).get("triggered"),
         "handover=", d.get("data", {}).get("handover", {}).get("handover_user_name"),
         "role=", d.get("data", {}).get("handover", {}).get("handover_role"))
     out("reply:", d.get("reply"))

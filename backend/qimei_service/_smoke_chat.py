@@ -1,4 +1,4 @@
-﻿import sys, io
+import sys, io
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
 from db import SessionLocal
 from deps import _load_user
@@ -16,7 +16,7 @@ def say(text, sid=None):
     r = chat_service.handle_chat(db, user, content=text, session_id=sid)
     print("USER>", text)
     print("BOT>", r["reply"][:300].replace("\n", " | "))
-    print("INTENT>", r["intent"], "| risk:", r["emotion"]["risk_level"], r["emotion"].get("emotion_degree"))
+    print("INTENT>", r["intent"], "| risk:", r.get("risk", {}).get("triggered"), r.get("risk", {}).get("business_types"))
     print("-"*60)
     return r
 

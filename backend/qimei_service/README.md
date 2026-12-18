@@ -151,9 +151,9 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 ### 5.7 学生智能助手对话（学生端）
 - `POST /chat/messages`：统一意图识别（情绪关怀/学业考务/申请进度/海外生活/增值服务/老带新/请假/反馈/考试申请/自定义提醒/知识库检索）+ 情绪知识库分析 + 多轮槽位（`student_chat_flow`：国家/考试名/提醒时间/申请确认）+ 心理/业务高危检测 + 人工转接 + 模块数据回答 + 危机话术与资源 + 通知老师；
 - 基础工具调用：现在时间（按学生所在国家时区）、Open-Meteo 天气、安全表达式计算、常用单位换算；`定闹钟/叫我起床` 走自定义提醒；
-- 国家/学校关键字自动检索 `overseas_school_knowledge`、留学政策与生活知识并推送（`data.knowledge_push`）；
+- 仅当学生问题本身在询问国家/院校/政策/生活知识（`knowledge_query` 意图）时检索 `overseas_school_knowledge`、留学政策与生活知识并返回（`data.knowledge_push`）；时间/天气/计算/换算、考务、进度、情绪等回答不再额外追加无关知识推送；
 - `GET /chat/sessions`、`GET /chat/sessions/{id}/messages`：会话与历史；
-- 回复中保留情绪标签与评分，不向学生展示关怀等级/风险徽章（教师端仍可见）；仅在学生明确要链接或助手无法代办时附页面链接。
+- 学生助手回复体不再返回情绪标签/评分（已移除 `emotion` 字段），前端气泡不显示“情绪：xx · n分”；不向学生展示关怀等级/风险徽章（教师端仍可见）；`suggestions`/`resources`/`notice` 仅在情绪关怀、人工转接或高危场景返回，其余场景为空；仅在学生明确要链接或助手无法代办时附页面链接。
 - **按国家切换语言（语言库）**：`GET /chat/language?language=auto|<代码>` 返回学生当前语言、可选语言（中文/English/Deutsch/Français/日本語/한국어/Español/Italiano/Português/Русский）、界面文案与推荐问题；`POST /chat/messages` 可带 `language`（缺省或 `auto` 按学生 `abroad_country` 推断：德国→de、英国/美国/澳洲/加拿大/新西兰→en、日本→ja、韩国→ko、法国→fr 等，中国/新加坡/马来西亚→zh，未知国家→en）。非中文输入先归一翻译为中文再做意图识别、槽位与工具调用，回复正文与模板标题再翻译回目标语言；翻译失败时回退语言库词表与中文正文（不报错）。`QIMEI_TRANSLATION_ENABLED=false` 可关闭在线翻译。前端学生智能助手侧栏提供语言切换（会话内生效）。
 - **统一回复模板**：回复按 `**答** / **依据** / **补充** / **来源**` 组织，小节标题随语言本地化（如 `**Answer** / **Basis** / **Extra tips** / **Sources**`）；简单问题可省略依据/补充，涉及事实、数据、外部信息或知识库查询时附带来源（`- [标题](URL)`）；前端支持粗体与 Markdown 链接渲染。
 

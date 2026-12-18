@@ -1469,21 +1469,8 @@ def handle_chat(
                     logger.exception("notify emotion care failed")
                 data["emotion_followup"] = followup
 
-    # 国家/学校关键字自动检索知识库并推送（仅在无进行中流程、非高危、非工具调用时）
-    if not high.get("triggered") and flow is None and not intent.startswith("agent_") and intent != "knowledge_query":
-        try:
-            push = knowledge_service.build_push(db, student, content, intent)
-        except Exception:  # noqa: BLE001 - 知识推送失败不影响主回复
-            logger.exception("knowledge push failed")
-            push = None
-        if push:
-            reply_text = reply_text.rstrip() + "\n\n" + push["text"]
-            data["knowledge_push"] = {
-                "countries": push.get("countries", []),
-                "schools": push.get("schools", []),
-                "policy_id": push.get("policy_id"),
-                "life_ids": push.get("life_ids", []),
-            }
+    # 只有学生问题本身是在询问国家/院校/政策/生活知识时，才走 knowledge_query 分支返回知识库内容；
+    # 其他意图（工具、考务、进度、情绪等）不再额外追加“知识库推送”，避免答非所问。
 
     page_view = {
         "academic_query": "academic",
@@ -1549,9 +1536,6 @@ def handle_chat(
     elif intent == "upselling":
         basis.append("依据齐镁课程/项目目录")
         sources.append({"title": "齐镁增值服务课程项目库（内部资料）"})
-    if data.get("knowledge_push") and intent != "knowledge_query":
-        basis.append("同时参考了与国家/院校相关的知识库条目")
-        sources.append({"title": "齐镁海外知识库（内部资料）"})
     if high.get("triggered"):
         basis.append("已按心理安全流程通知负责老师/顾问跟进")
         extra.append("AI 不能替代专业心理咨询或医疗诊断；如情况紧急，请直接拨打当地急救电话或心理援助热线。")
@@ -1594,6 +1578,8 @@ def handle_chat(
     db.commit()
     db.refresh(assistant_msg)
 
+    # 心理支持类附加内容只在情绪关怀/转人工/高危场景返回，避免工具、学业、进度等回答被无关内容打扰
+    show_support = intent in ("emotion_chat", "human_handover") or bool(high.get("triggered"))
     return {
         "session_id": session.id,
         "message_id": assistant_msg.id,
@@ -1601,21 +1587,15 @@ def handle_chat(
         "intent_label": intent_label,
         "language": lang,
         "reply": reply_text,
-        "emotion": {
-            "emotion_tag": analysis["emotion_tag"],
-            "emotion_degree": analysis.get("emotion_degree"),
-            "emotion_score": analysis["emotion_score"],
-            "keywords": analysis["keywords"],
-        },
         "risk": {
             "triggered": bool(high.get("triggered")),
             "business_types": high.get("business_risks", []),
             "teacher_notified": bool(high.get("notified")),
             "handover": high.get("handover"),
         },
-        "suggestions": suggestion_localized,
-        "resources": PSYCH_RESOURCES,
-        "notice": notice_text,
+        "suggestions": suggestion_localized if show_support else [],
+        "resources": PSYCH_RESOURCES if show_support else [],
+        "notice": notice_text if show_support else "",
         "actions": actions,
         "data": data,
     }
