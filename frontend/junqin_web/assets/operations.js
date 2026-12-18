@@ -32,7 +32,7 @@ export function chat(s) {
     (s.compact ? '' : icon(glyph, 17)) + q, 'soft', `data-value="${q}" ${loading}`)).join('')
   const dialogue = s.messages.map(m => `<div class="bubble ${m.mine ? 'mine' : ''}">
     <p>${messageText(m, s.views)}</p>
-    ${m.source ? `<small>${m.source === 'dify' ? 'Dify' : '本地引导 · Dify 已降级'}</small>` : ''}
+    ${m.source ? `<small>${m.source === 'dify' ? 'Dify' : '本地智能助手'}</small>` : ''}
   </div>`).join('') + (s.loading ? '<p class="hint">正在查询…</p>' : '')
   const composer = `<form data-form="chat">
     <input name="query" autocomplete="off" required maxlength="2000" aria-label="对话内容"

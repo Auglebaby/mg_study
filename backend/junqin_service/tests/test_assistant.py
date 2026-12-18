@@ -58,7 +58,9 @@ def test_cancel_and_confirm_permissions(client, headers, monkeypatch):
             client.post(CHAT, headers=student, json={"query": "确认"}).status_code
             == 403
         )
-    assert "已取消" in chat(client, student, "取消")["answer"]
+    reply = chat(client, student, "取消")
+    assert reply["source"] == "local_rule"
+    assert reply["answer"] == "已取消本次操作。"
     assert client.post(CHAT, headers=student, json={"query": "确认"}).status_code == 409
     chat(client, student, "我的工单和成绩")
     chat(client, student, "取消")

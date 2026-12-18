@@ -102,10 +102,14 @@ async function enter(user, fresh = true) {
   reviewPreview = null
   s.month = new Date()
   if (compact) s.mode = (await api('/wechat/mode')).mode
-  const target = initialTarget || (!fresh && location.hash.slice(1))
+  const target = initialTarget || (!fresh && hashTarget())
   initialTarget = ''
-  history.replaceState(null,'',location.pathname)
   await navigate(target)
+}
+
+function hashTarget() {
+  const page = location.hash.slice(1)
+  return page === 'manage' && s.modules?.includes('manage') ? history.state?.kind || page : page
 }
 
 async function navigate(page, id = focusId) {
@@ -118,9 +122,11 @@ async function navigate(page, id = focusId) {
     page = compact ? 'inbox' : s.modules[0]
     id = 0
   }
-  history.replaceState(null,'',`#${page}`)
   s.page = s.modules.includes('manage') && Object.hasOwn(s.views,page) ? 'manage' : page
   s.kind = page === 'manage' ? Object.keys(s.views)[0] : page
+  // Web 综管的子页签随历史记录恢复，移动端仍用业务类型作路由。
+  const route = compact ? page : s.page
+  history.replaceState(route === 'manage' ? { kind:s.kind } : null,'',`${location.pathname}#${route}`)
   resetFilters()
   s.rows = []
   focusId = 0
@@ -334,7 +340,11 @@ async function click(button) {
     if (!field.reportValidity()) return
     const content = field.value.trim()
     const r = await api('/feedback/preview',{ content })
-    if (field.isConnected && field.value.trim() === content) $('#summary').innerHTML = summaryCard(r.summary,r.category,r.summary_source)
+    if (field.isConnected && field.value.trim() === content) {
+      const summary = $('#summary')
+      summary.innerHTML = summaryCard(r.summary,r.category,r.summary_source)
+      summary.scrollIntoView({block:'nearest'})
+    }
   }
   if (name === 'detail') return open(...detail(s.kind,record(id),s.user))
   if (edits.includes(name)) return open(...change(name,record(id),s.kind))
@@ -362,7 +372,7 @@ async function submit(form) {
     const button = footer.querySelector('.primary')
     button.dataset.label = button.textContent
     button.textContent = '确认提交'
-    footer.scrollIntoView({block:'nearest'})
+    form.querySelector('.preview').scrollIntoView({block:'start'})
     return
   }
   const response = await api(...request)
@@ -448,7 +458,7 @@ document.addEventListener('keydown', e => {
   }
 })
 dialog.addEventListener('cancel', close)
-window.addEventListener('hashchange', () => navigate(location.hash.slice(1)))
+window.addEventListener('hashchange', () => navigate(hashTarget()))
 window.addEventListener('focus', async () => {
   if (!s.user || dialog.open || document.hidden) return
   try {

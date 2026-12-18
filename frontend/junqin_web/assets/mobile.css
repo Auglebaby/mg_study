@@ -76,6 +76,7 @@ body:not([data-mode=web]) #app {
 .mp-nav > div > div > :first-child { border-top: 0 }
 body:not([data-mode=web]) .pair { grid-template-columns: minmax(0,1fr); gap: 0 }
 body:not([data-mode=web]) .dialog-body, body:not([data-mode=web]) dialog > header { padding: 15px 18px }
+body:not([data-mode=web]) .dialog-body footer { flex-wrap: wrap }
 body:not([data-mode=web]) .account .tabs button { padding-inline: 8px }
 body:not([data-mode=web]) #toast { max-width: min(90vw, 345px); bottom: 13vh }
 body:not([data-mode=web]) .welcome { width: 94%; padding: 18px }

@@ -265,7 +265,7 @@ def chat(db, user, token, body):
             answer = "暂无待继续的事项。"
     return {
         "source": "local_rule",
-        "answer": "Dify 暂不可用，已切换本地服务。\n" + answer,
+        "answer": answer,
         "conversation_id": None,
         "followups": followups,
         "visible_menus": user["visible_menus"],

@@ -108,12 +108,13 @@ ul { padding: 0; list-style: none }
 .form-error { color: #a22a33; background: #fff2f1; padding: 9px 12px; border-radius: 8px; margin-top: 12px }
 .no-results { text-align: center; padding-bottom: 22px }
 .no-results .empty { padding-bottom: 18px }
-dialog { overscroll-behavior: contain }
 body:has(dialog[open]) { overflow: hidden }
 dialog { border: 0; border-radius: 17px; color: inherit; padding: 0; width: min(520px, 92vw); max-height: 86vh; box-shadow: 0 24px 70px #12384625 }
+dialog[open] { display: flex; flex-direction: column; overflow: hidden }
 dialog::backdrop { background: #0c273d66 }
-dialog > header { position: sticky; top: 0; background: #fff; border-bottom: 1px solid var(--line); padding: 16px 24px; z-index: 2 }
-.dialog-body { padding: 23px 24px; overflow-wrap: anywhere }
+dialog > header { flex: none; border-bottom: 1px solid var(--line); padding: 16px 24px }
+.dialog-body { padding: 23px 24px; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere }
+dialog .dialog-body:has(footer:not(:empty)) { padding-bottom: 0; scroll-padding-bottom: 72px }
 .dialog-body > .tabs { margin-bottom: 14px }
 input, textarea, select { width: 100%; border: 1px solid #cfdbdf; border-radius: 8px; padding: 10px 12px; background: white; font-size: 14px; text-align: left }
 textarea { display: block; resize: vertical; min-height: 104px }
@@ -124,6 +125,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--pine); outline: 
 .pair input { padding: 9px 6px }
 .code { display: flex; gap: 12px }
 footer { display: flex; justify-content: flex-end; gap: 12px; margin-top: 22px }
+.dialog-body footer { position: sticky; bottom: 0; z-index: 1; background: white; padding: 16px 0 }
 footer:empty { display: none }
 dl { display: grid; grid-template-columns: auto 1fr; gap: 12px 19px; margin: 12px 0 19px }
 dt { color: var(--dim) }

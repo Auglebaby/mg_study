@@ -13,7 +13,7 @@ const range = row => {
   const a = date(row.start_time), b = date(row.end_time)
   return `${a} 至 ${a.slice(0,10) === b.slice(0,10) ? b.slice(11) : b}`
 }
-const source = code => ({ dify: 'Dify 摘要', local_rule: '本地规则摘要 · 已降级' })[code] || '内容摘要'
+const source = code => ({ dify: 'Dify 摘要', local_rule: '本地智能摘要' })[code] || '内容摘要'
 const resources = { leave: 'leave', feedback: 'feedback', scores: 'score' }
 export function businessViews(user) {
   const can = permission => user.capabilities.includes(permission)
