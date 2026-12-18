@@ -544,6 +544,31 @@ async function loadSessions() {
   });
 }
 
+function chatFeedbackHtml(messageId) {
+  if (!messageId) return '';
+  return `<div class="chat-feedback" data-feedback-box="${messageId}">
+    <button type="button" class="fb-btn" data-feedback="1" data-message-id="${messageId}">👍 有帮助</button>
+    <button type="button" class="fb-btn" data-feedback="-1" data-message-id="${messageId}">🤔 没帮上</button>
+    <span class="fb-tip"></span>
+  </div>`;
+}
+
+function bindChatFeedback(root) {
+  $$('[data-feedback]', root).forEach((el) => el.addEventListener('click', async () => {
+    const mid = Number(el.dataset.messageId);
+    const rating = Number(el.dataset.feedback);
+    const box = el.closest('.chat-feedback');
+    try {
+      await api('POST', '/chat/feedback', { message_id: mid, rating });
+      if (box) {
+        $$('[data-feedback]', box).forEach((b) => b.classList.toggle('active', b === el));
+        const tip = $('.fb-tip', box);
+        if (tip) tip.textContent = rating === 1 ? '谢谢你的反馈～' : '已记录，我们会继续改进';
+      }
+    } catch (e) { toast(e.message, 'error'); }
+  }));
+}
+
 async function loadChatMessages() {
   const box = document.getElementById('chatMsgs');
   if (!box || !state.chat.sessionId) return;
@@ -559,8 +584,10 @@ async function loadChatMessages() {
         <div class="msg assistant">
           <div class="msg-meta">${esc(intentLabel)} · ${fmt(m.create_time)}</div>
           <div class="msg-bubble">${linkify(m.content)}</div>
+          ${chatFeedbackHtml(m.id)}
         </div>`;
     }).join('');
+    bindChatFeedback(box);
     box.scrollTop = box.scrollHeight;
   } catch (e) {
     box.innerHTML = emptyHtml(e.message);
@@ -627,9 +654,11 @@ function appendAssistantResult(res) {
         ${suggestions ? `<div class="chat-suggest">${suggestions}</div>` : ''}
         ${resources}
         ${notice}
+        ${chatFeedbackHtml(res.message_id)}
       </div>
     </div>`;
   box.insertAdjacentHTML('beforeend', html);
+  bindChatFeedback(box.querySelector('.msg:last-child'));
   const nodes = box.querySelectorAll('.msg:last-child [data-suggest]');
   nodes.forEach((el) => el.addEventListener('click', () => {
     const inp = document.getElementById('chatInput');
@@ -2333,7 +2362,7 @@ async function viewUpsellStaff() {
 const OPS_TABS = [
   ['overview', '总览'], ['emotion', '情绪记录'], ['kb', '情绪知识库'], ['content', '推送内容'],
   ['policy', '升学政策'], ['video', '宣传视频'], ['handover', '人工转接'],
-  ['interest', '兴趣线索'], ['guardian', '监护人授权'],
+  ['interest', '兴趣线索'], ['guardian', '监护人授权'], ['gaps', '学生提问'],
 ];
 
 function opsField(f, val) {
@@ -2403,6 +2432,7 @@ async function renderOpsTab() {
     else if (state.opsTab === 'handover') await renderOpsHandovers(box);
     else if (state.opsTab === 'interest') await renderOpsInterests(box);
     else if (state.opsTab === 'guardian') await renderOpsGuardians(box);
+    else if (state.opsTab === 'gaps') await renderOpsGaps(box);
   } catch (e) {
     box.innerHTML = `<div class="card"><div class="alert-box warn">${esc(e.message)}</div></div>`;
   }
@@ -2751,6 +2781,57 @@ async function renderOpsGuardians(box) {
   bind(box, '[data-guardian-revoke]', 'click', async (el) => {
     if (!confirm('确定撤销该授权？')) return;
     try { await api('POST', `/admin/guardians/${el.dataset.guardianRevoke}/revoke`); toast('已撤销', 'ok'); renderOpsTab(); } catch (e) { toast(e.message, 'error'); }
+  });
+}
+
+async function renderOpsGaps(box) {
+  const [gapData, fbData] = await Promise.all([
+    api('GET', '/admin/knowledge-gaps'),
+    api('GET', '/admin/chat-feedback?limit=50'),
+  ]);
+  const gaps = gapData.items || [];
+  const fbs = fbData.items || [];
+  box.innerHTML = `
+    <div class="card">
+      <div class="section-title">学生提问待确认（${gaps.length}）</div>
+      ${gaps.length ? gaps.map((g) => `
+        <div class="ops-item" data-gap="${g.id}" style="padding:10px 0">
+          <div class="row" style="justify-content:space-between">
+            <b>${esc(g.student_name || '学生')}</b>
+            <span class="badge ${g.status === 'pending' ? 'badge-orange' : 'badge-green'}">${g.status === 'pending' ? '待确认' : '已回复'}</span>
+          </div>
+          <div class="small muted">${esc(g.create_time || '')}</div>
+          <div class="muted" style="margin:6px 0;white-space:pre-wrap">${esc(g.question || '')}</div>
+          ${g.answer ? `<div class="alert-box ok">老师回复：${esc(g.answer)}</div>` : `
+          <div class="row">
+            <input type="text" id="gapAnswer_${g.id}" placeholder="回复学生（学生将收到通知）" style="flex:1;min-width:200px" />
+            <button class="btn small primary" data-gap-send="${g.id}">回复学生</button>
+          </div>`}
+        </div>`).join('<hr/>') : emptyHtml('暂无学生提问')}
+    </div>
+    <div class="card">
+      <div class="section-title">学生反馈（最近 50 条）</div>
+      ${fbs.length ? fbs.map((f) => `
+        <div class="ops-item" style="padding:10px 0">
+          <div class="row" style="justify-content:space-between">
+            <b>${esc(f.student_name || '学生')}</b>
+            <span class="badge ${f.rating === 1 ? 'badge-green' : 'badge-red'}">${f.rating === 1 ? '有帮助' : '没帮上'}</span>
+          </div>
+          <div class="small muted">${esc(f.create_time || '')}</div>
+          <div class="muted" style="margin:4px 0;white-space:pre-wrap">${esc((f.reply || '').slice(0, 200))}</div>
+          ${f.comment ? `<div>${esc(f.comment)}</div>` : ''}
+        </div>`).join('<hr/>') : emptyHtml('暂无反馈')}
+    </div>`;
+  bind(box, '[data-gap-send]', 'click', async (el) => {
+    const id = el.dataset.gapSend;
+    const inp = document.getElementById('gapAnswer_' + id);
+    const answer = (inp && inp.value || '').trim();
+    if (!answer) { toast('请输入回复内容'); return; }
+    try {
+      await api('POST', `/admin/knowledge-gaps/${id}/answer`, { answer });
+      toast('已回复学生', 'ok');
+      renderOpsTab();
+    } catch (e) { toast(e.message, 'error'); }
   });
 }
 

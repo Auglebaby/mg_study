@@ -20,6 +20,7 @@ from models import (
 )
 from services import (
     academic_service,
+    chat_service,
     document_ai_service,
     fee_service,
     life_service,
@@ -223,6 +224,42 @@ def close_handover(
     db: Session = Depends(get_db),
 ):
     return ok(psych_service.close_handover(db, handover_id, status=(body or {}).get("status", "closed")))
+
+
+# ---------------- 学生提问知识缺口 / 回复反馈 ----------------
+@router.get("/knowledge-gaps")
+def list_knowledge_gaps(
+    status: str | None = None,
+    student_id: int | None = None,
+    limit: int = 100,
+    user: AuthUser = Depends(require_teacher),
+    db: Session = Depends(get_db),
+):
+    items = chat_service.list_knowledge_gaps(db, status=status, student_id=student_id, limit=limit)
+    return ok({"items": items, "total": len(items)})
+
+
+@router.post("/knowledge-gaps/{gap_id}/answer")
+def answer_knowledge_gap(
+    gap_id: int,
+    body: dict[str, Any] = Body(default_factory=dict),
+    user: AuthUser = Depends(require_teacher),
+    db: Session = Depends(get_db),
+):
+    return ok(
+        chat_service.answer_knowledge_gap(db, gap_id, str((body or {}).get("answer") or ""), user)
+    )
+
+
+@router.get("/chat-feedback")
+def chat_feedback(
+    rating: int | None = None,
+    limit: int = 100,
+    user: AuthUser = Depends(require_teacher),
+    db: Session = Depends(get_db),
+):
+    items = chat_service.list_chat_feedback(db, rating=rating, limit=limit)
+    return ok({"items": items, "total": len(items)})
 
 
 # ---------------- 兴趣线索 ----------------

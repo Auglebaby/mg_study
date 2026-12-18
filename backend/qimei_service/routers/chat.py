@@ -19,6 +19,12 @@ class ChatRequest(BaseModel):
     language: str | None = None
 
 
+class FeedbackRequest(BaseModel):
+    message_id: int
+    rating: int
+    comment: str | None = None
+
+
 @router.post("/messages")
 def send_message(
     body: ChatRequest,
@@ -60,3 +66,13 @@ def messages(
     db: Session = Depends(get_db),
 ):
     return ok(chat_service.get_messages(db, user, session_id))
+
+
+@router.post("/feedback")
+def feedback(
+    body: FeedbackRequest,
+    user: AuthUser = Depends(require_student_user),
+    db: Session = Depends(get_db),
+):
+    """学生对助手回复的体验反馈（1=有帮助，-1=没帮上）。"""
+    return ok(chat_service.submit_feedback(db, user, body.message_id, body.rating, body.comment))

@@ -87,6 +87,7 @@ class Settings:
     deepseek_model = _env("QIMEI_DEEPSEEK_MODEL", "deepseek-flash")
     deepseek_timeout = float(_env("QIMEI_DEEPSEEK_TIMEOUT", "20"))
     deepseek_max_tokens = int(_env("QIMEI_DEEPSEEK_MAX_TOKENS", "800"))
+    deepseek_daily_limit = int(_env("QIMEI_DEEPSEEK_DAILY_LIMIT", "30"))
 
     # --- 鉴权 ---
     jwt_secret = _env("JWT_SECRET", "qimei-dev-secret-change-me")

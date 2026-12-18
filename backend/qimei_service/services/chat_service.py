@@ -4,25 +4,30 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from clients import deepseek_chat, llm_invoke
+from clients import deepseek_chat, llm_invoke, notify_send
 from config import settings
 from deps import AuthUser, require_own_student
 from exceptions import ApiError
 from models import (
     AcademicDeadline,
+    StudentAiUsageLog,
+    StudentChatFeedback,
     StudentChatFlow,
     StudentChatMessage,
     StudentChatSession,
     StudentInfo,
+    StudentKnowledgeGap,
     StudentPsychProfile,
     StudentUpsellConsent,
     StudentUpsellLead,
+    SysUser,
 )
 from services import (
     academic_service,
@@ -114,6 +119,36 @@ LINK_LIMIT_HINTS = [
     "无法代办", "不能代办", "不代办", "请前往", "请自行", "请到", "仅做引导",
     "需要你自己", "需由你本人", "我做不到", "本助手不代办", "不在本助手", "无法直接",
 ]
+
+# 涉及政策/费用/录取等关键事实的问题：知识库未命中时不交给通用大模型自由发挥，
+# 改为温柔告知并记录知识缺口，请负责老师确认后再回复学生，避免错误信息让学生担心。
+FACT_TOPIC_KEYWORDS = [
+    "政策", "签证", "移民", "身份", "学费", "费用", "收费", "退款", "退费", "合同", "录取",
+    "offer", "申请条件", "申请要求", "招生", "奖学金", "截止", "ddl", "入学", "报到", "学籍",
+    "挂科", "休学", "转学", "拒签", "申诉", "投诉", "医疗", "用药", "处方", "法律", "打工", "税",
+]
+FACT_QUESTION_HINTS = [
+    "吗", "怎么", "如何", "多少", "什么", "可以", "需要", "要求", "是否", "在哪", "哪里",
+    "为什么", "能不能", "行不行", "?", "？",
+]
+# 学生端回复语气柔和化：避免生硬的否定与内部术语，让学生感到被接住、被鼓励。
+SOFTEN_RULES = [
+    ("抱歉，确认后仍没有查到", "我还在帮你确认，暂时还没有拿到准确结果～"),
+    ("抱歉，", "别着急，"),
+    ("我在数据库里没有查到", "我暂时还没查到"),
+    ("数据库里没有查到", "暂时还没查到准确信息"),
+    ("暂时没有查到", "我还在帮你确认"),
+    ("暂未找到", "我还在帮你找"),
+    ("无法回答", "这个问题我还在学习，可以先请老师帮你确认"),
+    ("不能回答", "我还在学习，暂时还没法直接回答"),
+    ("不知道", "还不太确定"),
+    ("知识库推送", "我帮你整理的小贴士"),
+    ("不在齐镁知识库范围内", "我还在不断补充中"),
+]
+GENTLE_CONFIRM_REPLY = (
+    "这个问题很关键，我想给你最准确的答复，不想让你因为信息不准而多担心～\n"
+    "我已经先记下来，并请负责老师帮忙确认，有结果会尽快告诉你。也可以再告诉我一些细节，我继续帮你查。"
+)
 
 COUNTRY_ALIASES = {
     "澳洲": "澳大利亚",
@@ -1067,24 +1102,29 @@ def _life_reply(db: Session, student: StudentInfo, content: str) -> dict[str, An
     numbers = "、".join(f"{n['name']} {n['number']}" for n in emg["emergency_numbers"][:4])
     reply_parts: list[str] = []
     ds_reply = None
+    gap: dict[str, Any] | None = None
     if lines:
         reply_parts.append(f"为你找到以下{('（' + country + '）') if country else ''}生活信息：\n" + "\n".join(lines))
         if country:
             reply_parts.append(f"当地紧急电话（{country}）：{numbers}。")
         reply_parts.append(life_service.DISCLAIMER)
     else:
-        # 生活知识库检索不到时，交给 DeepSeek-V4.1-Flash 兜底回答
-        ds_reply = _deepseek_fallback(student, content, reason="life_knowledge_not_found")
+        # 生活知识库检索不到时：一般生活问题交给 DeepSeek 兜底；关键事实问题改由老师确认
+        if not _is_fact_question(content):
+            ds_reply = _deepseek_fallback(db, student, content, reason="life_knowledge_not_found")
         if ds_reply:
             reply_parts.append(ds_reply["reply"])
         else:
-            reply_parts.append(f"暂未找到与“{content[:20]}”直接匹配的{('（' + country + '）') if country else ''}生活知识，建议咨询班主任或查看生活支持页。")
+            gap = _record_knowledge_gap(db, student, content, None, "life_knowledge_not_found")
+            reply_parts.append(GENTLE_CONFIRM_REPLY)
             if country:
                 reply_parts.append(f"当地紧急电话（{country}）：{numbers}。")
             reply_parts.append(life_service.DISCLAIMER)
     data = {"country": country, "items": items[:6], "emergency": emg}
     if ds_reply:
         data["deepseek"] = ds_reply
+    if gap:
+        data["knowledge_gap_id"] = gap["id"]
     return {
         "reply": "\n\n".join(reply_parts),
         "data": data,
@@ -1264,24 +1304,108 @@ def _localize_texts(values: list[str], lang: str) -> list[str]:
     return [language_service.localize_label(v, lang) for v in values]
 
 
+def _is_fact_question(content: str) -> bool:
+    """是否属于政策/费用/录取等关键事实类问题。"""
+    text = content or ""
+    return any(k in text for k in FACT_TOPIC_KEYWORDS) and any(h in text for h in FACT_QUESTION_HINTS)
+
+
+def _soften_reply(text: str) -> str:
+    out = text or ""
+    for old, new in SOFTEN_RULES:
+        out = out.replace(old, new)
+    return out
+
+
+def _record_knowledge_gap(
+    db: Session,
+    student: StudentInfo,
+    content: str,
+    session_id: int | None,
+    topic: str | None = None,
+) -> dict[str, Any]:
+    """记录知识缺口并温柔转交负责老师确认（同一学生同一问题不重复通知）。"""
+    question = (content or "").strip()[:2000]
+    existing = db.scalar(
+        select(StudentKnowledgeGap).where(
+            StudentKnowledgeGap.student_id == student.id,
+            StudentKnowledgeGap.question == question,
+            StudentKnowledgeGap.status == "pending",
+        )
+    )
+    if existing is not None:
+        return {"id": existing.id, "duplicate": True, "notified": False}
+    row = StudentKnowledgeGap(
+        student_id=student.id,
+        session_id=session_id,
+        question=question,
+        topic=topic,
+        status="pending",
+    )
+    db.add(row)
+    db.flush()
+    notified = False
+    try:
+        target, _role = psych_service.resolve_handover_target(db, student)
+        if target is not None:
+            s_user = db.get(SysUser, student.user_id) if student.user_id else None
+            s_name = s_user.real_name if s_user and s_user.real_name else "学生"
+            notification = notify_send(
+                db,
+                user_id=target.id,
+                notification_type="knowledge_gap",
+                title=f"【学生提问待确认】{s_name}",
+                content=(
+                    f"学生提问：{question[:300]}\n"
+                    "这个问题暂时还没能在知识库中确认，请老师核实后回复学生。"
+                ),
+                target_url="/qimei/?view=ops",
+                channels=["system"],
+                related_type="student_knowledge_gap",
+                related_id=row.id,
+            )
+            notified = notification.get("send_status") == "sent"
+    except Exception:  # noqa: BLE001
+        logger.exception("通知老师确认知识缺口失败")
+    return {"id": row.id, "duplicate": False, "notified": notified}
+
+
 def _deepseek_fallback(
+    db: Session,
     student: StudentInfo,
     content: str,
     *,
     reason: str,
 ) -> dict[str, Any] | None:
-    """业务数据库/知识库检索不到、与常见问题不相关时，用 DeepSeek-V4.1-Flash 兜底回答。"""
+    """业务数据库/知识库检索不到、与常见问题不相关时，用 DeepSeek-V4.1-Flash 兜底回答。
+
+    带每日调用上限与调用台账；语气遵循温和、鼓励、不评判、不伤害学生。
+    """
     if not settings.deepseek_enabled:
         return None
+    if settings.deepseek_daily_limit > 0:
+        start = datetime.combine(today(), datetime.min.time())
+        used = db.scalar(
+            select(func.count(StudentAiUsageLog.id)).where(
+                StudentAiUsageLog.student_id == student.id,
+                StudentAiUsageLog.create_time >= start,
+            )
+        ) or 0
+        if used >= settings.deepseek_daily_limit:
+            logger.info("学生 %s 今日 DeepSeek 调用已达上限 %s", student.id, settings.deepseek_daily_limit)
+            return None
     system_prompt = (
-        "你是齐镁学生智能助手。学生的提问未能通过齐镁业务数据库、知识库或固定业务规则回答。"
-        "请用简体中文、简洁准确地直接回答学生的问题，不要输出“答/依据/补充/来源”等模板标题，不要输出 JSON。"
-        "回答控制在 260 字以内；涉及政策、签证、院校、费用、申请等时效性信息时提醒以学校或官方最新发布为准；"
-        "不要编造齐镁内部政策、费用、录取或签证承诺；不提供医疗诊断；"
-        "如果学生表达自伤、自杀或紧急危险，请明确建议立即联系专业机构或当地急救/心理援助热线。"
+        "你是齐镁学生智能助手。请用温和、鼓励、不评判的语气，用简体中文回答学生的问题；"
+        "不要让学生觉得自己问得不好，也不要用生硬的否定表达，直接给出清晰、实用的回答。"
+        "不要输出“答/依据/补充/来源”等模板标题，不要输出 JSON，回答控制在 260 字以内。"
+        "不要编造齐镁内部政策、费用、录取或签证承诺；涉及政策、签证、院校、费用、申请等时效性信息时，"
+        "温柔提醒学生以学校或官方最新发布为准，也可以建议请负责老师帮忙确认；"
+        "不提供医疗诊断；如果学生表达自伤、自杀或紧急危险，请明确建议立即联系专业机构或当地急救/心理援助热线。"
     )
     if student.abroad_country:
         system_prompt += f"学生留学国家：{student.abroad_country}。"
+    started = time.perf_counter()
+    result: dict[str, Any] = {"ok": False, "error": "exception"}
     try:
         result = deepseek_chat(
             [
@@ -1292,7 +1416,28 @@ def _deepseek_fallback(
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("DeepSeek 兜底调用异常（%s）: %s", reason, exc)
-        return None
+        result = {"ok": False, "error": str(exc)}
+    finally:
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        usage = result.get("usage") if isinstance(result, dict) else {}
+        usage = usage if isinstance(usage, dict) else {}
+        ok = bool(result.get("ok") and result.get("reply")) if isinstance(result, dict) else False
+        try:
+            db.add(
+                StudentAiUsageLog(
+                    student_id=student.id,
+                    scene=reason,
+                    model=str(result.get("model") or settings.deepseek_model),
+                    success=1 if ok else 0,
+                    prompt_tokens=int(usage.get("prompt_tokens") or 0),
+                    completion_tokens=int(usage.get("completion_tokens") or 0),
+                    latency_ms=latency_ms,
+                    error=None if ok else str(result.get("error") or "")[:300] or None,
+                )
+            )
+            db.flush()
+        except Exception:  # noqa: BLE001
+            logger.exception("写入 DeepSeek 调用台账失败")
     if not result.get("ok") or not result.get("reply"):
         logger.info("DeepSeek 兜底未返回内容（%s）: %s", reason, result.get("error"))
         return None
@@ -1471,22 +1616,38 @@ def handle_chat(
                 }
             }
         else:
-            # 知识库未检索到相关内容时，交给 DeepSeek-V4.1-Flash 兜底回答
-            ds_reply = _deepseek_fallback(student, content, reason="knowledge_not_found")
+            # 关键事实问题不让通用大模型自由发挥；其余问题走 DeepSeek 兜底
+            ds_reply = None
+            if not _is_fact_question(content):
+                ds_reply = _deepseek_fallback(db, student, content, reason="knowledge_not_found")
             if ds_reply:
                 reply_text = ds_reply["reply"]
                 data = {"deepseek": ds_reply}
             else:
-                reply_text = "暂时没有查到相关的院校或国家信息，你可以告诉我具体国家或学校名称，我再帮你查。"
+                gap = _record_knowledge_gap(db, student, content, session.id, "knowledge_not_found")
+                reply_text = GENTLE_CONFIRM_REPLY
+                data = {"knowledge_gap_id": gap["id"]}
         actions = []
     else:
         # 情绪关怀 + 心理高危
         mood_signal = any(k in content for k in MOOD_SIGNAL_KEYWORDS)
         ds_reply = None
+        gap = None
+        fact_handled = False
         if analysis["risk_level"] == "low" and not mood_signal and not high.get("triggered"):
-            # 既不是情绪倾诉、也不属于系统已覆盖的业务/知识问题：交给 DeepSeek-V4.1-Flash 回答
-            ds_reply = _deepseek_fallback(student, content, reason="unmatched_question")
-        if ds_reply:
+            # 既不是情绪倾诉、也不属于系统已覆盖的业务/知识问题：
+            # 关键事实问题转老师温柔确认，其余问题交给 DeepSeek-V4.1-Flash 回答
+            if _is_fact_question(content):
+                gap = _record_knowledge_gap(db, student, content, session.id, "unmatched_question")
+                reply_text = GENTLE_CONFIRM_REPLY
+                data = {"knowledge_gap_id": gap["id"]}
+                intent_label_override = "老师确认"
+                fact_handled = True
+            else:
+                ds_reply = _deepseek_fallback(db, student, content, reason="unmatched_question")
+        if fact_handled:
+            pass
+        elif ds_reply:
             reply_text = ds_reply["reply"]
             data = {"deepseek": ds_reply}
         else:
@@ -1582,6 +1743,7 @@ def handle_chat(
         reply_text = reply_text.rstrip() + (
             "\n\nAI 不能替代专业心理咨询或医疗诊断；如情况紧急，请直接拨打当地急救电话或心理援助热线。"
         )
+    reply_text = _soften_reply(reply_text)
     reply_text = language_service.format_reply(reply_text, lang)
 
     # 界面文案本地化（动作标签、提示、建议），失败时保留中文
@@ -1623,7 +1785,10 @@ def handle_chat(
 
     # 心理支持类附加内容只在情绪关怀/转人工/高危场景返回，避免工具、学业、进度等回答被无关内容打扰
     show_support = (
-        (intent in ("emotion_chat", "human_handover") and not (isinstance(data, dict) and data.get("deepseek")))
+        (
+            intent in ("emotion_chat", "human_handover")
+            and not (isinstance(data, dict) and (data.get("deepseek") or data.get("knowledge_gap_id")))
+        )
         or bool(high.get("triggered"))
     )
     return {
@@ -1693,3 +1858,155 @@ def get_messages(db: Session, user: AuthUser, session_id: int) -> dict[str, Any]
             for m in rows
         ],
     }
+
+
+def submit_feedback(
+    db: Session,
+    user: AuthUser,
+    message_id: int,
+    rating: int,
+    comment: str | None = None,
+) -> dict[str, Any]:
+    """学生对助手回复的反馈（感觉有帮助 / 感觉没帮上）。"""
+    if not user.is_student:
+        raise ApiError("反馈仅限学生提交", code=4001, http_status=403)
+    student = require_own_student(db, user)
+    message = db.get(StudentChatMessage, message_id)
+    if message is None or message.student_id != student.id:
+        raise ApiError("消息不存在或无权访问", code=4001, http_status=404)
+    if message.role != "assistant":
+        raise ApiError("只能对助手回复提交反馈", code=4002, http_status=400)
+    if rating not in (1, -1):
+        raise ApiError("rating 仅支持 1 或 -1", code=4002, http_status=400)
+    row = db.scalar(
+        select(StudentChatFeedback).where(
+            StudentChatFeedback.message_id == message_id,
+            StudentChatFeedback.student_id == student.id,
+        )
+    )
+    text = (comment or "").strip()[:500] or None
+    if row is None:
+        row = StudentChatFeedback(
+            message_id=message_id, student_id=student.id, rating=rating, comment=text
+        )
+    else:
+        row.rating = rating
+        row.comment = text
+        row.update_time = now()
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return {
+        "id": row.id,
+        "message_id": row.message_id,
+        "rating": row.rating,
+        "comment": row.comment,
+    }
+
+
+def _student_name(db: Session, student_id: int) -> str:
+    student = db.get(StudentInfo, student_id)
+    if student is None:
+        return "学生"
+    sys_user = db.get(SysUser, student.user_id) if student.user_id else None
+    return (sys_user.real_name or sys_user.username) if sys_user else "学生"
+
+
+def list_knowledge_gaps(
+    db: Session,
+    status: str | None = None,
+    student_id: int | None = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    stmt = select(StudentKnowledgeGap).order_by(StudentKnowledgeGap.create_time.desc(), StudentKnowledgeGap.id.desc())
+    if status:
+        stmt = stmt.where(StudentKnowledgeGap.status == status)
+    if student_id:
+        stmt = stmt.where(StudentKnowledgeGap.student_id == student_id)
+    rows = db.scalars(stmt.limit(max(1, min(limit, 500)))).all()
+    return [
+        {
+            "id": g.id,
+            "student_id": g.student_id,
+            "student_name": _student_name(db, g.student_id),
+            "session_id": g.session_id,
+            "question": g.question,
+            "topic": g.topic,
+            "status": g.status,
+            "answer": g.answer,
+            "handled_by": g.handled_by,
+            "create_time": g.create_time.isoformat(sep=" ") if g.create_time else None,
+            "update_time": g.update_time.isoformat(sep=" ") if g.update_time else None,
+        }
+        for g in rows
+    ]
+
+
+def answer_knowledge_gap(
+    db: Session,
+    gap_id: int,
+    answer: str,
+    handler: AuthUser,
+) -> dict[str, Any]:
+    gap = db.get(StudentKnowledgeGap, gap_id)
+    if gap is None:
+        raise ApiError("知识缺口记录不存在", code=4001, http_status=404)
+    text = (answer or "").strip()
+    if not text:
+        raise ApiError("回复内容不能为空", code=4002, http_status=400)
+    gap.answer = text
+    gap.status = "answered"
+    gap.handled_by = handler.id
+    gap.update_time = now()
+    student = db.get(StudentInfo, gap.student_id)
+    notified = False
+    if student and student.user_id:
+        notification = notify_send(
+            db,
+            user_id=student.user_id,
+            notification_type="knowledge_gap_answer",
+            title="老师回复了你的问题",
+            content=f"你之前问的“{(gap.question or '')[:80]}”有回复啦，点击查看。",
+            target_url="/qimei/?view=chat",
+            channels=["system"],
+            related_type="student_knowledge_gap",
+            related_id=gap.id,
+        )
+        notified = notification.get("send_status") == "sent"
+    db.add(gap)
+    db.commit()
+    db.refresh(gap)
+    return {
+        "id": gap.id,
+        "status": gap.status,
+        "answer": gap.answer,
+        "notified": notified,
+    }
+
+
+def list_chat_feedback(
+    db: Session,
+    rating: int | None = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    stmt = select(StudentChatFeedback).order_by(StudentChatFeedback.create_time.desc(), StudentChatFeedback.id.desc())
+    if rating is not None:
+        stmt = stmt.where(StudentChatFeedback.rating == rating)
+    rows = db.scalars(stmt.limit(max(1, min(limit, 500)))).all()
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        message = db.get(StudentChatMessage, row.message_id)
+        result.append(
+            {
+                "id": row.id,
+                "message_id": row.message_id,
+                "student_id": row.student_id,
+                "student_name": _student_name(db, row.student_id),
+                "rating": row.rating,
+                "comment": row.comment,
+                "reply": (message.content[:500] if message else ""),
+                "intent": message.intent_code if message else None,
+                "create_time": row.create_time.isoformat(sep=" ") if row.create_time else None,
+            }
+        )
+    return result

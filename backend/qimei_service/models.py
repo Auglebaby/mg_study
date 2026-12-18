@@ -1259,6 +1259,54 @@ class StudentLifeForumReply(Base):
     update_time: Mapped[datetime] = _ut()
 
 
+class StudentAiUsageLog(Base):
+    """学生智能助手大模型兜底调用台账（成本/质量指标）。"""
+
+    __tablename__ = "student_ai_usage_log"
+
+    id: Mapped[int] = _id()
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    scene: Mapped[str] = mapped_column(String(40), nullable=False)
+    model: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    success: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    prompt_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    completion_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    latency_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error: Mapped[str | None] = mapped_column(String(300))
+    create_time: Mapped[datetime] = _ct()
+
+
+class StudentKnowledgeGap(Base):
+    """学生提问未命中知识库、需老师确认的问题（知识缺口）。"""
+
+    __tablename__ = "student_knowledge_gap"
+
+    id: Mapped[int] = _id()
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    session_id: Mapped[int | None] = mapped_column(BigInteger, index=True)
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    topic: Mapped[str | None] = mapped_column(String(40))
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    answer: Mapped[str | None] = mapped_column(Text)
+    handled_by: Mapped[int | None] = mapped_column(BigInteger)
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
+class StudentChatFeedback(Base):
+    """学生对智能助手回复的反馈（有用 / 需要改进）。"""
+
+    __tablename__ = "student_chat_feedback"
+
+    id: Mapped[int] = _id()
+    message_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    rating: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    comment: Mapped[str | None] = mapped_column(String(500))
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
 # 新表清单（用于启动迁移）
 NEW_TABLES = [
     StudentChatSession,
@@ -1312,4 +1360,8 @@ NEW_TABLES = [
     StudentLifeForumReply,
     # 学生助手知识检索：海外院校知识库
     OverseasSchoolKnowledge,
+    # 学生智能助手关怀优化：大模型调用台账、知识缺口、回复反馈
+    StudentAiUsageLog,
+    StudentKnowledgeGap,
+    StudentChatFeedback,
 ]

@@ -220,7 +220,7 @@ def build_push(
 
     if not lines:
         return None
-    text = "📚 知识库推送\n" + "\n".join(lines)
+    text = "📚 我帮你整理了一些相关信息，供你参考，慢慢看就好～\n" + "\n".join(lines)
     return {
         "countries": info["countries"],
         "schools": info["schools"],
