@@ -1,0 +1,4 @@
+-- Zenan 成员种子数据（M3-12 写操作安全）。
+-- 本功能只新增运行期产生的 write_operation_log / write_operation_event 记录，无固定种子数据。
+-- 演示 / 测试用的 crm_lead 线索由 M1-08 或测试脚本在运行时写入，不在此处预置，避免污染基础数据。
+-- 如需准备前端演示线索，请使用 INSERT IGNORE INTO crm_lead ... 显式主键的方式追加（参照 sql/readme.md 规则）。
