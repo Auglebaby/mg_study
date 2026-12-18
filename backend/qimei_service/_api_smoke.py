@@ -78,14 +78,6 @@ def main():
         "role=", d.get("data", {}).get("handover", {}).get("handover_role"))
     out("reply:", d.get("reply"))
 
-    r = req("GET", "/notify/messages?limit=10", teacher)
-    items = r["data"]["items"]
-    out("teacher notify -> code=", r.get("code"), "items=", len(items))
-    for m in items:
-        out("  [", m.get("notification_type"), "]", m.get("title"), "|", m.get("content"))
-    r = req("GET", "/notify/unread-count", teacher)
-    out("teacher unread ->", r["data"])
-
     # 学业多轮确认
     r = req("POST", "/chat/messages", stu, {"content": "我想咨询去德国的考试是否过了"})
     out("academic step1 ->", r["data"].get("intent"), "|", r["data"].get("reply"))

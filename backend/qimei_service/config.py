@@ -71,6 +71,9 @@ class Settings:
     zenan_base_url = _env("ZENAN_BASE_URL", "http://127.0.0.1:8002").rstrip("/")
     zenan_lead_push_path = _env("ZENAN_LEAD_PUSH_PATH", "/api/zenan/crm/lead")
     http_timeout = float(_env("QIMEI_HTTP_TIMEOUT", "8"))
+    # --- 多语言助手：翻译（Google 公开接口 → MyMemory 公开接口，无需 Key） ---
+    translation_enabled = _env_bool("QIMEI_TRANSLATION_ENABLED", True)
+    translation_timeout = float(_env("QIMEI_TRANSLATION_TIMEOUT", "6"))
 
     # --- 鉴权 ---
     jwt_secret = _env("JWT_SECRET", "qimei-dev-secret-change-me")

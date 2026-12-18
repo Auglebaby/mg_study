@@ -1241,19 +1241,6 @@ async function feeRenderQuality(root) {
 Object.assign(VIEWS, { workspace: viewWorkspace, docai: viewDocAi, lifecycle: viewLifecycle, fees: viewFees });
 Object.assign(TAB_ICONS, { workspace: '📋', docai: '✍️', lifecycle: '🛤️', fees: '💳' });
 
-const _origNotifyTargetView = window.notifyTargetView || null;
-window.notifyTargetView = function notifyTargetView(url) {
-  const s = String(url || '');
-  const alias = { workspace: 'workspace', docai: 'docai', lifecycle: 'lifecycle', fees: 'fees', application: 'workspace', document: 'docai', offer: 'lifecycle', contract: 'fees', charge: 'fees', fee: 'fees' };
-  const m = s.match(/[?&]view=([a-zA-Z_]+)/);
-  if (m && alias[m[1]]) return alias[m[1]];
-  if (m && VIEWS[m[1]]) return m[1];
-  const p = s.match(/\/qimei\/(?:student\/)?([a-zA-Z_]+)/);
-  if (p && (alias[p[1]] || VIEWS[p[1]])) return alias[p[1]] || p[1];
-  if (_origNotifyTargetView) return _origNotifyTargetView(url);
-  return null;
-};
-
 window.tabsForUser = function tabsForUser() {
   if (isGuardian()) return [['guardian', '进度与文书']];
   const ext = [['workspace', '申请中心'], ['docai', 'AI文书'], ['lifecycle', '全链路'], ['fees', '透明收费']];

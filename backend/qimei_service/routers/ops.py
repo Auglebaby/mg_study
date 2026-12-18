@@ -263,37 +263,6 @@ def revoke_guardian(auth_id: int, user: AuthUser = Depends(require_manager), db:
 
 
 # ============================================================
-# PC 端消息提醒（原 routers/notify.py 合并进来）
-# ============================================================
-notify_router = APIRouter(prefix="/notify", tags=["notify"])
-
-
-@notify_router.get("/messages")
-def list_messages(
-    unread_only: bool = False,
-    limit: int = 30,
-    user: AuthUser = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    return ok(ops_service.list_messages(db, user, unread_only=unread_only, limit=limit))
-
-
-@notify_router.get("/unread-count")
-def unread_count(user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
-    return ok({"unread": ops_service.unread_count(db, user)})
-
-
-@notify_router.post("/messages/{message_id}/read")
-def mark_read(message_id: int, user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
-    return ok(ops_service.mark_read(db, user, message_id))
-
-
-@notify_router.post("/read-all")
-def mark_all_read(user: AuthUser = Depends(get_current_user), db: Session = Depends(get_db)):
-    return ok(ops_service.mark_all_read(db, user))
-
-
-# ============================================================
 # 监护人只读访问（原 routers/guardian.py 合并进来）
 # ============================================================
 guardian_router = APIRouter(prefix="/guardian", tags=["guardian"])

@@ -28,10 +28,9 @@ const state = {
   staffList: null,
   guardianChildId: null,
   academicFilter: { student_id: '' },
-  life: { init: false, country: '', category: '', keyword: '' },
-  chat: { sessionId: null, sessions: [], sending: false },
+  life: { init: false, country: '', category: '', keyword: '', forum: { country: '', category: '', keyword: '', mine: false, items: [], total: 0 }, forumCountries: [] },
+  chat: { sessionId: null, sessions: [], sending: false, language: '', langData: null },
   upsellRecs: [],
-  notifyTimer: null,
   opsTab: 'emotion',
   opsFilter: { student_id: '', emotion_degree: '', keyword: '' },
 };
@@ -155,13 +154,21 @@ function pageUrlOf(url) {
 }
 
 function linkify(text) {
-  let s = esc(text || '').replace(/\n/g, '<br>');
+  // 助手对话支持简单 Markdown：**粗体**、[标题](URL)、裸 URL、换行；先转义防 XSS
+  let s = esc(text || '');
   const links = [];
-  s = s.replace(/https?:\/\/[^\s<>"']+/g, (m) => { links.push(m); return `@@L${links.length - 1}@@`; });
-  s = s.replace(/\/qimei\/[^\s<>"']+/g, (m) => { links.push(location.origin + m); return `@@L${links.length - 1}@@`; });
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|\/qimei\/[^\s)]+)\)/g, (_, title, url) => {
+    links.push({ title, url });
+    return `@@L${links.length - 1}@@`;
+  });
+  s = s.replace(/https?:\/\/[^\s<>"']+/g, (m) => { links.push({ title: m, url: m }); return `@@L${links.length - 1}@@`; });
+  s = s.replace(/\/qimei\/[^\s<>"']+/g, (m) => { links.push({ title: m, url: location.origin + m }); return `@@L${links.length - 1}@@`; });
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/\n/g, '<br>');
   return s.replace(/@@L(\d+)@@/g, (_, i) => {
-    const u = links[Number(i)];
-    return `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u)}</a>`;
+    const l = links[Number(i)];
+    const u = /^https?:\/\//i.test(l.url) ? l.url : location.origin + l.url;
+    return `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(l.title)}</a>`;
   });
 }
 
@@ -259,9 +266,6 @@ function doLogout() {
   state.students = null;
   state.upsellStudents = null;
   state.chat = { sessionId: null, sessions: [], sending: false };
-  stopNotifyPolling();
-  const dot = document.getElementById('notifyDot');
-  if (dot) dot.style.display = 'none';
   localStorage.removeItem('qimei_token');
   const app = document.getElementById('appView');
   const login = document.getElementById('loginView');
@@ -321,7 +325,6 @@ function enterApp() {
     roleEl.textContent = roleName + (isStudent() ? ' · 学生' : isGuardian() ? ' · 监护人（只读）' : ' · 工作人员');
   }
   renderNav();
-  startNotifyPolling();
   const tabs = tabsForUser();
   const fromUrl = initialViewFromUrl();
   const initial = [state.view, fromUrl].find((k) => k && tabs.some(([t]) => t === k));
@@ -339,87 +342,6 @@ const VIEWS = {
   ops: viewOps,
   guardian: viewGuardian,
 };
-
-/* ============================================================
- * PC 端消息提醒（铃铛）
- * ============================================================ */
-function stopNotifyPolling() {
-  if (state.notifyTimer) {
-    clearInterval(state.notifyTimer);
-    state.notifyTimer = null;
-  }
-}
-function startNotifyPolling() {
-  stopNotifyPolling();
-  refreshNotifyBadge();
-  state.notifyTimer = setInterval(refreshNotifyBadge, 30000);
-}
-async function refreshNotifyBadge() {
-  if (!state.token) return;
-  try {
-    const d = await api('GET', '/notify/unread-count');
-    const dot = document.getElementById('notifyDot');
-    if (!dot) return;
-    const n = d.unread || 0;
-    dot.style.display = n > 0 ? 'inline-flex' : 'none';
-    dot.textContent = n > 99 ? '99+' : String(n);
-    const btn = document.getElementById('notifyBtn');
-    if (btn) btn.title = n > 0 ? `你有 ${n} 条未读消息` : '消息提醒';
-  } catch (e) { /* 静默失败，不打断页面 */ }
-}
-function notifyTargetView(url) {
-  if (!url) return '';
-  let view = '';
-  const q = String(url).match(/[?&]view=([a-z_]+)/);
-  if (q) view = q[1];
-  if (!view) {
-    const s = String(url).match(/\/qimei\/student\/([a-z_]+)/);
-    if (s) view = s[1];
-  }
-  const aliases = { academic: 'academic', progress: 'progress', upsell: 'upsell', psych: 'psych', life: 'life', chat: 'chat', risk: 'risk', guardian: 'guardian', ops: 'ops' };
-  if (aliases[view]) view = aliases[view];
-  return VIEWS[view] ? view : '';
-}
-
-async function openNotifyPanel() {
-  try {
-    const d = await api('GET', '/notify/messages?limit=30');
-    const items = d.items || [];
-    const html = `
-      <div class="row" style="justify-content:space-between;margin-bottom:8px">
-        <span class="muted small">未读 ${d.unread || 0} 条，共显示 ${items.length} 条</span>
-        <button class="btn small" id="notifyReadAll">全部已读</button>
-      </div>
-      ${items.length ? items.map((m) => `
-        <div class="item-card ${m.is_read ? '' : 'notify-unread'}" style="cursor:pointer" data-notify-id="${m.id}" data-notify-url="${esc(m.target_url || '')}">
-          <div class="item-head">
-            <div><span class="item-title">${m.is_read ? '' : '🔴 '}${esc(m.title || '提醒')}</span></div>
-            <div class="muted small">${esc(m.relative || fmt(m.create_time))}</div>
-          </div>
-          <div class="item-sub">${esc(m.content || '')}</div>
-        </div>`).join('') : emptyHtml('暂无消息提醒')}`;
-    const body = openModal('消息提醒', html);
-    const readAll = body.querySelector('#notifyReadAll');
-    if (readAll) readAll.addEventListener('click', async () => {
-      try { await api('POST', '/notify/read-all'); refreshNotifyBadge(); closeModal(); toast('已全部标记已读', 'ok'); }
-      catch (e) { toast(e.message, 'error'); }
-    });
-    bind(body, '[data-notify-id]', 'click', async (el) => {
-      const id = el.dataset.notifyId;
-      try {
-        if (el.classList.contains('notify-unread')) {
-          await api('POST', `/notify/messages/${id}/read`);
-        }
-        const url = el.dataset.notifyUrl || '';
-        const view = notifyTargetView(url);
-        closeModal();
-        refreshNotifyBadge();
-        if (view) switchView(view);
-        else toast('该消息暂无对应页面', 'info');
-      } catch (e) { toast(e.message, 'error'); }
-    });
-  } catch (e) { toast(e.message, 'error'); }
-}
 
 async function switchView(key) {
   const tabs = tabsForUser();
@@ -479,7 +401,13 @@ async function viewChat() {
   mainEl().innerHTML = `
     <div class="chat-layout">
       <aside class="chat-side">
-        <div class="chat-side-head"><button class="btn primary" id="newChatBtn" style="width:100%">＋ 新对话</button></div>
+        <div class="chat-side-head">
+          <button class="btn primary" id="newChatBtn" style="width:100%">＋ 新对话</button>
+          <div class="chat-lang-row">
+            <label for="chatLang" id="chatLangLabel">语言</label>
+            <select id="chatLang" aria-label="助手语言"></select>
+          </div>
+        </div>
         <div class="chat-sessions" id="chatSessions"></div>
       </aside>
       <section class="chat-main">
@@ -514,11 +442,18 @@ async function viewChat() {
   if (input) input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); }
   });
+  const langSel = document.getElementById('chatLang');
+  if (langSel) langSel.addEventListener('change', async () => {
+    state.chat.language = langSel.value || '';
+    await loadChatLanguage();
+    if (!state.chat.sessionId) renderWelcome();
+  });
   bind(document, '#chatSuggest [data-suggest]', 'click', (el) => {
     const inp = document.getElementById('chatInput');
     if (inp) { inp.value = el.dataset.suggest; inp.focus(); }
   });
 
+  await loadChatLanguage();
   await loadSessions();
   if (state.chat.sessionId) {
     await loadChatMessages();
@@ -531,12 +466,62 @@ async function viewChat() {
   }
 }
 
+const CHAT_UI_LABELS = {
+  zh: { send: '发送', sending: '思考中…' },
+  en: { send: 'Send', sending: 'Thinking…' },
+  de: { send: 'Senden', sending: 'Denkt nach…' },
+  fr: { send: 'Envoyer', sending: 'Réflexion…' },
+  ja: { send: '送信', sending: '考え中…' },
+  ko: { send: '보내기', sending: '생각 중…' },
+  es: { send: 'Enviar', sending: 'Pensando…' },
+  it: { send: 'Invia', sending: 'Sto pensando…' },
+  pt: { send: 'Enviar', sending: 'A pensar…' },
+  ru: { send: 'Отправить', sending: 'Думаю…' },
+};
+function chatUiLabel(key) {
+  const code = (state.chat.langData && state.chat.langData.language) || 'zh';
+  const row = CHAT_UI_LABELS[code] || CHAT_UI_LABELS.en;
+  return row[key] || CHAT_UI_LABELS.zh[key];
+}
+
+async function loadChatLanguage() {
+  const sel = document.getElementById('chatLang');
+  try {
+    const q = state.chat.language ? ('?language=' + encodeURIComponent(state.chat.language)) : '';
+    const d = await api('GET', '/chat/language' + q);
+    state.chat.langData = d;
+    if (sel) {
+      const opts = (d.options || []).map((o) => `<option value="${esc(o.code)}">${esc(o.native || o.name)}</option>`).join('');
+      sel.innerHTML = `<option value="">${esc((d.ui && d.ui.auto_language) || '按留学国家（自动）')}</option>` + opts;
+      sel.value = state.chat.language || '';
+    }
+    const input = document.getElementById('chatInput');
+    if (input && d.ui && d.ui.placeholder) input.placeholder = d.ui.placeholder;
+    const suggest = document.getElementById('chatSuggest');
+    if (suggest && d.ui && (d.ui.suggestions || []).length) {
+      suggest.innerHTML = d.ui.suggestions.map((s) => `<button class="chip" data-suggest="${esc(s)}">${esc(s)}</button>`).join('');
+    }
+    const noticeEl = document.querySelector('.chat-input-bar .notice');
+    if (noticeEl && d.ui && d.ui.notice) noticeEl.textContent = d.ui.notice;
+    const labelEl = document.getElementById('chatLangLabel');
+    if (labelEl && d.ui && d.ui.language_label) labelEl.textContent = d.ui.language_label;
+    const sendBtn = document.getElementById('chatSend');
+    if (sendBtn && !state.chat.sending) sendBtn.textContent = chatUiLabel('send');
+  } catch (e) {
+    if (sel && !sel.options.length) sel.innerHTML = '<option value="">中文</option>';
+  }
+}
+
 function renderWelcome() {
   const box = document.getElementById('chatMsgs');
   if (!box) return;
+  const ui = (state.chat.langData && state.chat.langData.ui) || {};
+  const template = ui.welcome
+    || '你好{name}！我是齐镁学生智能助手，可以陪你聊聊情绪、查学业节点和成绩、看申请进度、解答海外生活问题，也可以介绍提升课程与老带新优惠。你想从哪里开始？';
+  const text = template.replace(/\{name\}/g, state.user.real_name || '');
   box.innerHTML = `
     <div class="msg assistant">
-      <div class="msg-bubble">你好${esc(state.user.real_name || '')}！我是<b>齐镁学生智能助手</b>，可以陪你聊聊情绪、查学业节点和成绩、看申请进度、解答海外生活问题，也可以介绍提升课程与老带新优惠。<br><br>你想从哪里开始？可以直接点击下方快捷问题，或随意说说你的近况。</div>
+      <div class="msg-bubble">${esc(text).replace(/\n/g, '<br>')}</div>
     </div>`;
 }
 
@@ -594,19 +579,24 @@ async function sendChat() {
   input.value = '';
   box.scrollTop = box.scrollHeight;
   const sendBtn = document.getElementById('chatSend');
-  if (sendBtn) { sendBtn.disabled = true; sendBtn.textContent = '思考中…'; }
+  if (sendBtn) { sendBtn.disabled = true; sendBtn.textContent = chatUiLabel('sending'); }
   try {
-    const res = await api('POST', '/chat/messages', { content: text, session_id: state.chat.sessionId || undefined });
+    const payload = { content: text, session_id: state.chat.sessionId || undefined };
+    if (state.chat.language) payload.language = state.chat.language;
+    const res = await api('POST', '/chat/messages', payload);
     state.chat.sessionId = res.session_id;
+    if (res.language && res.language !== (state.chat.langData && state.chat.langData.language)) {
+      await loadChatLanguage();
+    }
     appendAssistantResult(res);
     await loadSessions();
   } catch (e) {
     toast(e.message, 'error');
-    box.insertAdjacentHTML('beforeend', `<div class="msg assistant"><div class="msg-bubble">抱歉，服务暂时不可用：${esc(e.message)}</div></div>`);
+    box.insertAdjacentHTML('beforeend', `<div class="msg assistant"><div class="msg-bubble">${esc(e.message)}</div></div>`);
   }
   state.chat.sending = false;
   const btn = document.getElementById('chatSend');
-  if (btn) { btn.disabled = false; btn.textContent = '发送'; }
+  if (btn) { btn.disabled = false; btn.textContent = chatUiLabel('send'); }
   const box2 = document.getElementById('chatMsgs');
   if (box2) box2.scrollTop = box2.scrollHeight;
 }
@@ -620,9 +610,6 @@ function appendAssistantResult(res) {
   if (emo.emotion_tag) {
     tags.push(`<span class="badge badge-blue">情绪：${esc(emo.emotion_tag)}${emo.emotion_score != null ? ' · ' + esc(emo.emotion_score) + '分' : ''}</span>`);
   }
-  if (emo.risk_level) tags.push(riskBadge(emo.risk_level, emo.risk_label));
-  if (risk.triggered) tags.push(`<span class="badge badge-red">已触发心理高危预警${risk.teacher_notified ? '，已通知班主任' : ''}</span>`);
-  (risk.business_types || []).forEach((t) => tags.push(`<span class="badge badge-orange">业务风险：${esc(labelOf('business_risk_type', t))}</span>`));
   const actions = (res.actions || []).map((a) => `<button class="btn small" data-chat-action="${esc(a.url || '')}">${esc(a.label || '查看')}</button>`).join('');
   const pageLinks = (res.actions || []).filter((a) => a.url).map((a) => {
     const full = pageUrlOf(a.url);
@@ -688,10 +675,9 @@ async function viewPsychStudent() {
         </div>
       </div>
       ${d.has_pending_support ? '<div class="alert-box">老师已收到你的情况，会尽快与你联系，请保持手机畅通。你并不孤单。</div>' : ''}
-      <div class="grid grid-4">
+      <div class="grid grid-3">
         <div class="stat-card"><span class="stat-label">当前情绪</span><span class="stat-num" style="font-size:18px">${esc(p.latest_emotion_tag || '暂无记录')}</span></div>
         <div class="stat-card"><span class="stat-label">情绪评分</span><span class="stat-num">${p.emotion_score ?? '—'}</span></div>
-        <div class="stat-card"><span class="stat-label">关怀等级</span><span class="stat-num" style="font-size:16px">${riskBadge(p.risk_level, p.risk_label)}</span></div>
         <div class="stat-card"><span class="stat-label">最近互动</span><span class="stat-num" style="font-size:13px">${fmt(p.last_interaction_time)}</span></div>
       </div>
       ${p.weekly_summary ? `<div class="alert-box info" style="margin-top:12px">本周小结：${esc(p.weekly_summary)}</div>` : ''}
@@ -1676,6 +1662,14 @@ async function viewGuardian() {
 async function viewLife() {
   const countryData = await api('GET', '/life/countries');
   const countries = countryData.items || [];
+  let forumCountries = [];
+  if (isStudent()) {
+    try {
+      const fdata = await api('GET', '/life/forum/countries');
+      forumCountries = fdata.items || [];
+      state.life.forumCountries = forumCountries;
+    } catch (e) { forumCountries = []; }
+  }
   if (!state.life.init) {
     state.life.init = true;
     const stuCountry = state.user && state.user.student && state.user.student.abroad_country;
@@ -1683,6 +1677,7 @@ async function viewLife() {
   }
   const catLabels = metaLabels('life_category');
   const manage = isTeacher();
+  const f = state.life.forum;
 
   mainEl().innerHTML = `
     <div class="card">
@@ -1709,7 +1704,33 @@ async function viewLife() {
     </div>
     <div id="lifeEmergency"></div>
     <div class="section-title">生活知识库</div>
-    <div id="lifeList"></div>`;
+    <div id="lifeList"></div>
+    ${isStudent() ? `
+    <div class="section-title">同学社区 <span class="muted small">同处异乡，互相取暖</span></div>
+    <div class="card">
+      <div class="section-head">
+        <h2>生活社区</h2>
+        <button class="btn primary small" id="forumNewBtn">＋ 发帖</button>
+      </div>
+      <div class="row" style="margin-bottom:8px">
+        <label class="row small" style="gap:6px">所在国家
+          <select id="forumCountry" class="input-sm" style="width:auto">
+            <option value="">全部国家</option>
+            ${forumCountries.map((c) => `<option value="${esc(c)}" ${c === f.country ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+          </select>
+        </label>
+        <div class="row" style="gap:6px">
+          <input id="forumKeyword" class="input-sm" type="text" placeholder="搜索帖子标题、内容…" value="${esc(f.keyword)}" style="width:200px">
+          <button class="btn small" id="forumSearchBtn">搜索</button>
+        </div>
+        <label class="row small" style="gap:4px"><input type="checkbox" id="forumMine" ${f.mine ? 'checked' : ''}>只看我的</label>
+      </div>
+      <div class="chips" id="forumCats">
+        <button class="chip ${f.category === '' ? 'active' : ''}" data-fcat="">全部</button>
+        ${Object.entries(catLabels).map(([k, v]) => `<button class="chip ${f.category === k ? 'active' : ''}" data-fcat="${k}">${esc(v)}</button>`).join('')}
+      </div>
+    </div>
+    <div id="lifeForumList"></div>` : ''}`;
 
   const countrySel = document.getElementById('lifeCountry');
   if (countrySel) countrySel.addEventListener('change', () => {
@@ -1733,7 +1754,228 @@ async function viewLife() {
     const addBtn = document.getElementById('lifeAddBtn');
     if (addBtn) addBtn.addEventListener('click', () => openLifeKnowledgeModal(null, countries));
   }
+  if (isStudent()) {
+    const fCountry = document.getElementById('forumCountry');
+    if (fCountry) fCountry.addEventListener('change', () => {
+      state.life.forum.country = fCountry.value;
+      refreshForum();
+    });
+    const fKeyword = document.getElementById('forumKeyword');
+    const fSearchBtn = document.getElementById('forumSearchBtn');
+    const doForumSearch = () => {
+      state.life.forum.keyword = fKeyword ? fKeyword.value.trim() : '';
+      refreshForum();
+    };
+    if (fSearchBtn) fSearchBtn.addEventListener('click', doForumSearch);
+    if (fKeyword) fKeyword.addEventListener('keydown', (e) => { if (e.key === 'Enter') doForumSearch(); });
+    const fMine = document.getElementById('forumMine');
+    if (fMine) fMine.addEventListener('change', () => {
+      state.life.forum.mine = fMine.checked;
+      refreshForum();
+    });
+    bind(document, '#forumCats [data-fcat]', 'click', (el) => {
+      state.life.forum.category = el.dataset.fcat;
+      $$('#forumCats .chip').forEach((c) => c.classList.toggle('active', c.dataset.fcat === state.life.forum.category));
+      refreshForum();
+    });
+    const forumNewBtn = document.getElementById('forumNewBtn');
+    if (forumNewBtn) forumNewBtn.addEventListener('click', () => openForumPostModal(null, forumCountries));
+    await refreshForum();
+  }
   await refreshLifeResults();
+}
+
+/* ---------- 生活支持 · 同学社区 ---------- */
+function forumTime(v) {
+  if (!v) return '—';
+  const s = String(v).replace('T', ' ');
+  return s.length > 19 ? s.slice(0, 19) : s;
+}
+
+async function refreshForum() {
+  if (!isStudent()) return;
+  const f = state.life.forum;
+  const qs = new URLSearchParams();
+  if (f.country) qs.set('country', f.country);
+  if (f.category) qs.set('category', f.category);
+  if (f.keyword) qs.set('keyword', f.keyword);
+  if (f.mine) qs.set('mine', 'true');
+  qs.set('limit', '100');
+  let data;
+  try {
+    data = await api('GET', '/life/forum/posts?' + qs.toString());
+  } catch (e) {
+    const box = document.getElementById('lifeForumList');
+    if (box) box.innerHTML = `<div class="card">${emptyHtml(e.message || '加载失败')}</div>`;
+    return;
+  }
+  f.items = data.items || [];
+  f.total = data.total || 0;
+  renderForumList();
+}
+
+function renderForumList() {
+  const box = document.getElementById('lifeForumList');
+  if (!box) return;
+  const f = state.life.forum;
+  const items = f.items || [];
+  if (!items.length) {
+    box.innerHTML = `<div class="card">${emptyHtml('还没有帖子，来发第一帖吧～')}</div>`;
+    return;
+  }
+  box.innerHTML = items.map((p) => `
+    <div class="item-card forum-card" data-forum-post="${p.id}">
+      <div class="item-head">
+        <div>
+          <span class="item-title">${esc(p.title)}</span>
+          <span class="badge badge-gray">${esc(p.country)}</span>
+          <span class="badge badge-blue">${esc(p.category_label || p.category)}</span>
+          <span class="badge ${p.visibility === 'public' ? 'badge-green' : 'badge-orange'}">${p.visibility === 'public' ? '所有人可见' : '仅自己可见'}</span>
+        </div>
+        ${p.is_mine ? `<div class="row" style="gap:6px"><button class="btn small" data-forum-edit="${p.id}">编辑</button><button class="btn small danger" data-forum-del="${p.id}">删除</button></div>` : ''}
+      </div>
+      <div class="forum-meta muted small">👤 ${esc(p.author_username)}${p.author_name ? '（' + esc(p.author_name) + '）' : ''} · IP属地：${esc(p.ip_country || '未知')} · ${esc(forumTime(p.update_time || p.create_time))}</div>
+      <div class="forum-content" data-forum-body="${p.id}">${esc(p.content).replace(/\n/g, '<br>')}</div>
+      <div class="row forum-actions">
+        ${p.visibility === 'public' ? `<button class="btn small" data-forum-replies="${p.id}">💬 回复（${p.reply_count || 0}）</button>` : '<span class="muted small">仅自己可见，不接收回复</span>'}
+      </div>
+      <div class="forum-reply-box" id="forumReplies${p.id}" style="display:none"></div>
+    </div>`).join('');
+
+  bind(box, '[data-forum-edit]', 'click', (el) => {
+    const p = (f.items || []).find((x) => String(x.id) === String(el.dataset.forumEdit));
+    if (p) openForumPostModal(p, state.life.forumCountries || []);
+  });
+  bind(box, '[data-forum-del]', 'click', async (el) => {
+    if (!confirm('确认删除这条帖子吗？该操作不可恢复。')) return;
+    try {
+      await api('DELETE', `/life/forum/posts/${el.dataset.forumDel}`);
+      toast('帖子已删除', 'ok');
+      await refreshForum();
+    } catch (e) { toast(e.message, 'error'); }
+  });
+  bind(box, '[data-forum-replies]', 'click', (el) => openForumReplies(el.dataset.forumReplies));
+}
+
+async function openForumReplies(postId) {
+  const box = document.getElementById('forumReplies' + postId);
+  if (!box) return;
+  if (box.style.display !== 'none') { box.style.display = 'none'; return; }
+  box.style.display = '';
+  box.innerHTML = `<div class="muted small forum-loading">加载回复中…</div>`;
+  try {
+    const detail = await api('GET', `/life/forum/posts/${postId}`);
+    renderForumReplies(postId, detail);
+  } catch (e) {
+    box.innerHTML = `<div class="muted small">${esc(e.message || '加载失败')}</div>`;
+  }
+}
+
+function renderForumReplies(postId, detail) {
+  const box = document.getElementById('forumReplies' + postId);
+  if (!box) return;
+  const replies = detail.replies || [];
+  box.innerHTML = `
+    <div class="forum-replies-head muted small">共 ${replies.length} 条回复（所有人可见）</div>
+    <div class="forum-replies">
+      ${replies.length ? replies.filter((r) => r.status !== 'deleted').map((r) => `
+        <div class="forum-reply" data-forum-reply="${r.id}">
+          <div class="forum-meta muted small">👤 ${esc(r.author_username)}${r.author_name ? '（' + esc(r.author_name) + '）' : ''} · IP属地：${esc(r.ip_country || '未知')} · ${esc(forumTime(r.create_time))}
+            ${r.can_delete ? `<button class="btn small danger forum-reply-del" data-forum-reply-del="${r.id}">删除</button>` : ''}
+          </div>
+          <div class="forum-reply-content">${esc(r.content).replace(/\n/g, '<br>')}</div>
+        </div>`).join('') : '<div class="muted small">暂无回复，来抢沙发～</div>'}
+    </div>
+    <form class="forum-reply-form" data-forum-reply-form="${postId}">
+      <textarea name="content" rows="2" maxlength="1000" placeholder="写下你的回复…（所有人可见，回复会展示你的用户名与 IP 国家）" required></textarea>
+      <button type="submit" class="btn primary small">发送回复</button>
+    </form>`;
+
+  bind(box, '[data-forum-reply-del]', 'click', async (el) => {
+    if (!confirm('确认删除这条回复吗？')) return;
+    try {
+      await api('DELETE', `/life/forum/replies/${el.dataset.forumReplyDel}`);
+      toast('回复已删除', 'ok');
+      const d = await api('GET', `/life/forum/posts/${postId}`);
+      renderForumReplies(postId, d);
+      syncForumReplyCount(postId, d);
+    } catch (e) { toast(e.message, 'error'); }
+  });
+
+  const form = box.querySelector(`[data-forum-reply-form="${postId}"]`);
+  if (form) form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(form);
+    const content = String(fd.get('content') || '').trim();
+    if (!content) return;
+    try {
+      await api('POST', `/life/forum/posts/${postId}/replies`, { content });
+      toast('回复成功', 'ok');
+      const d = await api('GET', `/life/forum/posts/${postId}`);
+      renderForumReplies(postId, d);
+      syncForumReplyCount(postId, d);
+    } catch (err) { toast(err.message, 'error'); }
+  });
+}
+
+function syncForumReplyCount(postId, detail) {
+  const f = state.life.forum;
+  const item = (f.items || []).find((x) => String(x.id) === String(postId));
+  if (item) item.reply_count = (detail.replies || []).length;
+  const btn = document.querySelector(`[data-forum-replies="${postId}"]`);
+  if (btn) btn.textContent = `💬 回复（${(detail.replies || []).length}）`;
+}
+
+function openForumPostModal(item, countries) {
+  const editing = !!item;
+  const catLabels = metaLabels('life_category');
+  const candidates = [item && item.country, state.life.country, state.user && state.user.student && state.user.student.abroad_country]
+    .concat(countries || []);
+  const uniq = Array.from(new Set(candidates.filter(Boolean)));
+  const body = openModal(editing ? '编辑帖子' : '发布帖子', `
+    <form id="forumPostForm">
+      <div class="grid grid-2">
+        <label class="field"><span>所在国家 / 地区</span>
+          <select name="country" required>
+            ${uniq.map((c) => `<option value="${esc(c)}" ${item && item.country === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+          </select>
+        </label>
+        <label class="field"><span>话题分类</span>
+          <select name="category" required>
+            ${Object.entries(catLabels).map(([k, v]) => `<option value="${k}" ${item && item.category === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}
+          </select>
+        </label>
+      </div>
+      <label class="field"><span>标题</span><input name="title" type="text" maxlength="100" required value="${esc(item ? item.title : '')}" placeholder="一句话告诉大家你想聊什么"></label>
+      <label class="field"><span>内容</span><textarea name="content" rows="6" maxlength="5000" required placeholder="分享你的经验、疑问或求助…">${esc(item ? item.content : '')}</textarea></label>
+      <label class="field"><span>可见范围</span>
+        <select name="visibility" required>
+          <option value="public" ${!item || item.visibility === 'public' ? 'selected' : ''}>所有人可见（其他同学可回复）</option>
+          <option value="private" ${item && item.visibility === 'private' ? 'selected' : ''}>仅自己可见（不接收回复）</option>
+        </select>
+      </label>
+      <div class="muted small" style="margin-bottom:8px">发帖与回复会展示你的用户名与 IP 所在国家；请文明交流，不发布隐私与违法信息。</div>
+      <div class="row"><button type="submit" class="btn primary">${editing ? '保存修改' : '发布'}</button><button type="button" class="btn" data-close>取消</button></div>
+    </form>`);
+  const form = body.querySelector('#forumPostForm');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(form);
+    const payload = {
+      country: fd.get('country'),
+      category: fd.get('category'),
+      title: String(fd.get('title') || '').trim(),
+      content: String(fd.get('content') || '').trim(),
+      visibility: fd.get('visibility')
+    };
+    try {
+      if (editing) await api('PUT', `/life/forum/posts/${item.id}`, payload);
+      else await api('POST', '/life/forum/posts', payload);
+      toast(editing ? '帖子已更新' : '发布成功', 'ok');
+      closeModal();
+      await refreshForum();
+    } catch (err) { toast(err.message, 'error'); }
+  });
 }
 
 async function refreshLifeResults() {
@@ -2542,8 +2784,6 @@ async function boot() {
   });
   const logoutBtn = document.getElementById('logoutBtn');
   if (logoutBtn) logoutBtn.addEventListener('click', () => doLogout());
-  const notifyBtn = document.getElementById('notifyBtn');
-  if (notifyBtn) notifyBtn.addEventListener('click', () => openNotifyPanel());
 
   const saved = localStorage.getItem('qimei_token');
   if (saved) {

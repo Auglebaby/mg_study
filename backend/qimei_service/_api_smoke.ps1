@@ -68,14 +68,7 @@ $d = $r.data
 Write-Output "chat crisis -> code=$($r.code) intent=$($d.intent) risk=$($d.emotion.risk_level) handover=$($d.data.handover.handover_user_name) role=$($d.data.handover.handover_role)"
 Write-Output "reply: $($d.reply)"
 
-# 6) 教师通知列表
-$r = Req 'GET' '/notify/messages?limit=10' $teacher
-Write-Output "teacher notify -> code=$($r.code) items=$($r.data.items.Count)"
-foreach ($m in $r.data.items) { Write-Output "  [$($m.notification_type)] $($m.title) | $($m.content)" }
-$r = Req 'GET' '/notify/unread-count' $teacher
-Write-Output "teacher unread -> $($r.data.unread_count)"
-
-# 7) 学业多轮确认：德国考试
+# 6) 学业多轮确认：德国考试
 $r = Req 'POST' '/chat/send' $stu @{ message = '我想咨询去德国的考试是否过了' }
 Write-Output "academic step1 -> intent=$($r.data.intent) reply=$($r.data.reply)"
 $r = Req 'POST' '/chat/send' $stu @{ message = 'TestDaF' }

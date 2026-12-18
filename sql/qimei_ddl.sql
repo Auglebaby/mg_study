@@ -836,3 +836,43 @@ CREATE TABLE IF NOT EXISTS `wellbeing_content` (
 ) ENGINE=InnoDB AUTO_INCREMENT=12 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 以下 ALTER 仅对 base_sql 已存在且 qimei 可写的表补充新列；执行前请先查 information_schema.COLUMNS 
+
+-- 生活支持：学生社区帖子（贴吧式，公开帖可回复，私密帖仅作者可见）
+CREATE TABLE IF NOT EXISTS `student_life_forum_post` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `student_id` bigint NOT NULL,
+  `country` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `category` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `title` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `content` text COLLATE utf8mb4_unicode_ci NOT NULL,
+  `visibility` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'public',
+  `author_username` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `author_name` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `author_ip_country` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `status` int NOT NULL DEFAULT 1,
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `ix_student_life_forum_post_student_id` (`student_id`),
+  KEY `ix_student_life_forum_post_country` (`country`),
+  KEY `ix_student_life_forum_post_category` (`category`),
+  KEY `ix_student_life_forum_post_visibility` (`visibility`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 生活支持：学生社区回复（公开帖下所有人可见，回复人/楼主可删）
+CREATE TABLE IF NOT EXISTS `student_life_forum_reply` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `post_id` bigint NOT NULL,
+  `student_id` bigint NOT NULL,
+  `author_username` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `author_name` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `author_ip_country` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `content` text COLLATE utf8mb4_unicode_ci NOT NULL,
+  `status` int NOT NULL DEFAULT 1,
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `ix_student_life_forum_reply_post_id` (`post_id`),
+  KEY `ix_student_life_forum_reply_student_id` (`student_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+

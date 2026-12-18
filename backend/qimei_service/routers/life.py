@@ -1,7 +1,7 @@
 """生活支持（M4-06）路由。"""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -157,3 +157,129 @@ def choose_country(
 ):
     student = require_own_student(db, user)
     return ok(life_service.recommend_for_country(db, student, interest_id, body.country))
+
+
+# ---------------- 学生社区（贴吧式帖子 / 回复） ----------------
+class ForumPostRequest(BaseModel):
+    country: str | None = None
+    category: str | None = None
+    title: str | None = None
+    content: str | None = None
+    visibility: str | None = None
+
+
+class ForumReplyRequest(BaseModel):
+    content: str | None = None
+
+
+def _client_ip(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for") or ""
+    if fwd:
+        return fwd.split(",")[0].strip()
+    real = request.headers.get("x-real-ip") or ""
+    if real:
+        return real.strip()
+    return request.client.host if request.client else ""
+
+
+@router.get("/forum/countries")
+def forum_countries(
+    user: AuthUser = Depends(require_student_user),
+    db: Session = Depends(get_db),
+):
+    student = require_own_student(db, user)
+    return ok({"items": life_service.list_forum_countries(db, student)})
+
+
+@router.get("/forum/posts")
+def forum_posts(
+    country: str | None = None,
+    category: str | None = None,
+    keyword: str | None = None,
+    mine: bool = False,
+    limit: int = 20,
+    offset: int = 0,
+    user: AuthUser = Depends(require_student_user),
+    db: Session = Depends(get_db),
+):
+    student = require_own_student(db, user)
+    return ok(
+        life_service.list_forum_posts(
+            db,
+            student,
+            country=country,
+            category=category,
+            keyword=keyword,
+            mine=mine,
+            limit=limit,
+            offset=offset,
+        )
+    )
+
+
+@router.get("/forum/posts/{post_id}")
+def forum_post_detail(
+    post_id: int,
+    user: AuthUser = Depends(require_student_user),
+    db: Session = Depends(get_db),
+):
+    student = require_own_student(db, user)
+    return ok(life_service.get_forum_post(db, student, post_id))
+
+
+@router.post("/forum/posts")
+def forum_create_post(
+    body: ForumPostRequest,
+    request: Request,
+    user: AuthUser = Depends(require_student_user),
+    db: Session = Depends(get_db),
+):
+    student = require_own_student(db, user)
+    ip_country = life_service.resolve_ip_country(_client_ip(request), student.abroad_country)
+    return ok(life_service.create_forum_post(db, student, user, body.model_dump(), ip_country))
+
+
+@router.put("/forum/posts/{post_id}")
+def forum_update_post(
+    post_id: int,
+    body: ForumPostRequest,
+    user: AuthUser = Depends(require_student_user),
+    db: Session = Depends(get_db),
+):
+    student = require_own_student(db, user)
+    return ok(
+        life_service.update_forum_post(db, student, user, post_id, body.model_dump(exclude_unset=True))
+    )
+
+
+@router.delete("/forum/posts/{post_id}")
+def forum_delete_post(
+    post_id: int,
+    user: AuthUser = Depends(require_student_user),
+    db: Session = Depends(get_db),
+):
+    student = require_own_student(db, user)
+    return ok(life_service.delete_forum_post(db, student, post_id))
+
+
+@router.post("/forum/posts/{post_id}/replies")
+def forum_create_reply(
+    post_id: int,
+    body: ForumReplyRequest,
+    request: Request,
+    user: AuthUser = Depends(require_student_user),
+    db: Session = Depends(get_db),
+):
+    student = require_own_student(db, user)
+    ip_country = life_service.resolve_ip_country(_client_ip(request), student.abroad_country)
+    return ok(life_service.create_forum_reply(db, student, user, post_id, body.content, ip_country))
+
+
+@router.delete("/forum/replies/{reply_id}")
+def forum_delete_reply(
+    reply_id: int,
+    user: AuthUser = Depends(require_student_user),
+    db: Session = Depends(get_db),
+):
+    student = require_own_student(db, user)
+    return ok(life_service.delete_forum_reply(db, student, reply_id))

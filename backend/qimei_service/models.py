@@ -216,6 +216,23 @@ class OverseasLifeKnowledge(Base):
     update_time: Mapped[datetime] = _ut()
 
 
+class OverseasSchoolKnowledge(Base):
+    """海外院校知识库（学生助手按国家/学校关键字自动检索推送）。"""
+
+    __tablename__ = "overseas_school_knowledge"
+
+    id: Mapped[int] = _id()
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    country: Mapped[str] = mapped_column(String(64), nullable=False)
+    city: Mapped[str | None] = mapped_column(String(64))
+    summary: Mapped[str | None] = mapped_column(String(512))
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    keywords: Mapped[str | None] = mapped_column(String(512))
+    status: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
 # ============================================================
 # 只读的他人 Owner 表
 # ============================================================
@@ -1205,6 +1222,43 @@ class StudentOperationLog(Base):
     create_time: Mapped[datetime] = _ct()
 
 
+class StudentLifeForumPost(Base):
+    """生活支持学生社区帖子（贴吧式）：公开帖所有人可见可回复，私密帖仅作者可见。"""
+
+    __tablename__ = "student_life_forum_post"
+
+    id: Mapped[int] = _id()
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    country: Mapped[str] = mapped_column(String(64), nullable=False)
+    category: Mapped[str] = mapped_column(String(32), nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    visibility: Mapped[str] = mapped_column(String(16), nullable=False, default="public")  # public/private
+    author_username: Mapped[str] = mapped_column(String(64), nullable=False)
+    author_name: Mapped[str | None] = mapped_column(String(64))
+    author_ip_country: Mapped[str | None] = mapped_column(String(64))
+    status: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
+class StudentLifeForumReply(Base):
+    """生活支持学生社区回复：公开帖下所有人可见；回复人/楼主可删除（软删除）。"""
+
+    __tablename__ = "student_life_forum_reply"
+
+    id: Mapped[int] = _id()
+    post_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    author_username: Mapped[str] = mapped_column(String(64), nullable=False)
+    author_name: Mapped[str | None] = mapped_column(String(64))
+    author_ip_country: Mapped[str | None] = mapped_column(String(64))
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
 # 新表清单（用于启动迁移）
 NEW_TABLES = [
     StudentChatSession,
@@ -1253,4 +1307,9 @@ NEW_TABLES = [
     StudentSatisfaction,
     StudentAccessLog,
     StudentOperationLog,
+    # 生活支持学生社区（贴吧式）
+    StudentLifeForumPost,
+    StudentLifeForumReply,
+    # 学生助手知识检索：海外院校知识库
+    OverseasSchoolKnowledge,
 ]

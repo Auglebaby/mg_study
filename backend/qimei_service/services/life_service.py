@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from clients import audit_write_or_raise, notify_send
@@ -15,6 +15,8 @@ from models import (
     OverseasPromoVideo,
     OverseasStudyPolicy,
     StudentInfo,
+    StudentLifeForumPost,
+    StudentLifeForumReply,
     StudentLifeInterest,
     SysUser,
 )
@@ -631,3 +633,366 @@ def recommend_for_country(db: Session, student: StudentInfo, interest_id: int | 
         "discount_policy": (policy.discount_policy if policy and policy.discount_policy else DEFAULT_DISCOUNT_POLICY),
         "handover": handover,
     }
+
+
+# ============================================================
+# 新需求：生活支持学生社区（贴吧式帖子 + 回复）
+# ============================================================
+FORUM_VISIBILITIES = ("public", "private")
+FORUM_VISIBILITY_LABELS = {"public": "所有人可见", "private": "仅自己可见"}
+FORUM_TITLE_MAX = 100
+FORUM_CONTENT_MAX = 5000
+FORUM_REPLY_MAX = 1000
+_IP_COUNTRY_CACHE: dict[str, str] = {}
+
+
+def resolve_ip_country(ip: str | None, fallback: str | None = None) -> str:
+    """尽力解析 IP 所在国家；本机/内网/解析失败时回退到学生档案国家或“未知”。"""
+    import ipaddress
+    import json as _json
+    from urllib import request as _urlrequest
+
+    raw = (ip or "").strip()
+    fb = (fallback or "").strip()
+    if raw.startswith("::ffff:"):
+        raw = raw[7:]
+    try:
+        addr = ipaddress.ip_address(raw)
+        if (
+            addr.is_private
+            or addr.is_loopback
+            or addr.is_link_local
+            or addr.is_reserved
+            or addr.is_multicast
+            or addr.is_unspecified
+        ):
+            return fb or "未知"
+    except ValueError:
+        return fb or "未知"
+    if raw in _IP_COUNTRY_CACHE:
+        return _IP_COUNTRY_CACHE[raw]
+    country = ""
+    try:
+        req = _urlrequest.Request(
+            f"https://ipapi.co/{raw}/json/",
+            headers={"User-Agent": "qimei-life-forum/1.0", "Accept-Language": "zh-CN"},
+        )
+        with _urlrequest.urlopen(req, timeout=1.5) as resp:
+            data = _json.loads(resp.read().decode("utf-8", errors="replace"))
+        country = str(data.get("country_name") or data.get("country") or "").strip()
+    except Exception:  # noqa: BLE001
+        country = ""
+    result = country or fb or "未知"
+    _IP_COUNTRY_CACHE[raw] = result
+    return result
+
+
+def _forum_visibility(visibility: str | None) -> str:
+    v = str(visibility or "public").strip()
+    if v not in FORUM_VISIBILITIES:
+        raise ApiError("visibility 不合法，应为 public/private", code=4001, http_status=400)
+    return v
+
+
+def _forum_validate(data: dict[str, Any], *, partial: bool = False) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if not partial or data.get("country") is not None:
+        country = str(data.get("country") or "").strip()
+        if not country:
+            raise ApiError("country 不能为空", code=4001, http_status=400)
+        if len(country) > 64:
+            raise ApiError("country 过长", code=4001, http_status=400)
+        out["country"] = country
+    if not partial or data.get("category") is not None:
+        if data.get("category") not in CATEGORIES:
+            raise ApiError("category 不合法，应为 " + "/".join(CATEGORIES), code=4001, http_status=400)
+        out["category"] = str(data["category"])
+    if not partial or data.get("title") is not None:
+        title = str(data.get("title") or "").strip()
+        if not title:
+            raise ApiError("title 不能为空", code=4001, http_status=400)
+        if len(title) > FORUM_TITLE_MAX:
+            raise ApiError(f"标题不能超过 {FORUM_TITLE_MAX} 字", code=4001, http_status=400)
+        out["title"] = title
+    if not partial or data.get("content") is not None:
+        content = str(data.get("content") or "").strip()
+        if not content:
+            raise ApiError("content 不能为空", code=4001, http_status=400)
+        if len(content) > FORUM_CONTENT_MAX:
+            raise ApiError(f"内容不能超过 {FORUM_CONTENT_MAX} 字", code=4001, http_status=400)
+        out["content"] = content
+    if not partial or data.get("visibility") is not None:
+        out["visibility"] = _forum_visibility(data.get("visibility"))
+    return out
+
+
+def _forum_dt(v) -> str | None:
+    return v.isoformat(sep=" ") if v else None
+
+
+def forum_post_to_dict(
+    db: Session, post: StudentLifeForumPost, viewer_student_id: int, *, detail: bool = False
+) -> dict[str, Any]:
+    reply_count = (
+        db.scalar(
+            select(func.count())
+            .select_from(StudentLifeForumReply)
+            .where(StudentLifeForumReply.post_id == post.id, StudentLifeForumReply.status == 1)
+        )
+        or 0
+    )
+    is_mine = post.student_id == viewer_student_id
+    data: dict[str, Any] = {
+        "id": post.id,
+        "student_id": post.student_id,
+        "country": post.country,
+        "category": post.category,
+        "category_label": CATEGORY_LABELS.get(post.category, post.category),
+        "title": post.title,
+        "content": post.content,
+        "visibility": post.visibility,
+        "visibility_label": FORUM_VISIBILITY_LABELS.get(post.visibility, post.visibility),
+        "author_username": post.author_username,
+        "author_name": post.author_name,
+        "ip_country": post.author_ip_country or "未知",
+        "is_mine": is_mine,
+        "can_edit": is_mine,
+        "can_delete": is_mine,
+        "reply_count": reply_count,
+        "create_time": _forum_dt(post.create_time),
+        "update_time": _forum_dt(post.update_time),
+    }
+    if detail:
+        rows = db.scalars(
+            select(StudentLifeForumReply)
+            .where(StudentLifeForumReply.post_id == post.id, StudentLifeForumReply.status == 1)
+            .order_by(StudentLifeForumReply.id.asc())
+        ).all()
+        data["replies"] = [forum_reply_to_dict(r, viewer_student_id, post.student_id) for r in rows]
+    return data
+
+
+def forum_reply_to_dict(
+    r: StudentLifeForumReply, viewer_student_id: int, post_owner_student_id: int
+) -> dict[str, Any]:
+    return {
+        "id": r.id,
+        "post_id": r.post_id,
+        "author_username": r.author_username,
+        "author_name": r.author_name,
+        "ip_country": r.author_ip_country or "未知",
+        "content": r.content,
+        "is_mine": r.student_id == viewer_student_id,
+        "can_delete": r.student_id == viewer_student_id or post_owner_student_id == viewer_student_id,
+        "create_time": _forum_dt(r.create_time),
+    }
+
+
+def list_forum_posts(
+    db: Session,
+    student: StudentInfo,
+    *,
+    country: str | None = None,
+    category: str | None = None,
+    keyword: str | None = None,
+    mine: bool = False,
+    limit: int = 20,
+    offset: int = 0,
+) -> dict[str, Any]:
+    if category and category not in CATEGORIES:
+        raise ApiError("category 不合法，应为 " + "/".join(CATEGORIES), code=4001, http_status=400)
+    try:
+        limit = max(1, min(int(limit or 20), 100))
+        offset = max(0, int(offset or 0))
+    except (TypeError, ValueError):
+        raise ApiError("limit/offset 不合法", code=4001, http_status=400)
+    base = select(StudentLifeForumPost).where(
+        StudentLifeForumPost.status == 1,
+        or_(StudentLifeForumPost.visibility == "public", StudentLifeForumPost.student_id == student.id),
+    )
+    if mine:
+        base = base.where(StudentLifeForumPost.student_id == student.id)
+    if country:
+        base = base.where(StudentLifeForumPost.country == country)
+    if category:
+        base = base.where(StudentLifeForumPost.category == category)
+    if keyword:
+        like = f"%{keyword}%"
+        base = base.where(
+            or_(StudentLifeForumPost.title.like(like), StudentLifeForumPost.content.like(like))
+        )
+    total = db.scalar(select(func.count()).select_from(base.subquery())) or 0
+    rows = db.scalars(
+        base.order_by(StudentLifeForumPost.id.desc()).limit(limit).offset(offset)
+    ).all()
+    return {
+        "items": [forum_post_to_dict(db, p, student.id) for p in rows],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+def list_forum_countries(db: Session, student: StudentInfo) -> list[str]:
+    countries = set(list_countries(db)) | set(EMERGENCY_NUMBERS.keys())
+    if student.abroad_country:
+        countries.add(student.abroad_country)
+    rows = db.scalars(
+        select(StudentLifeForumPost.country)
+        .where(StudentLifeForumPost.status == 1)
+        .distinct()
+    ).all()
+    countries |= {c for c in rows if c}
+    return sorted(countries)
+
+
+def _forum_post_or_404(db: Session, post_id: int) -> StudentLifeForumPost:
+    post = db.get(StudentLifeForumPost, post_id)
+    if post is None or (post.status or 0) != 1:
+        raise ApiError("帖子不存在或已删除", code=4001, http_status=404)
+    return post
+
+
+def get_forum_post(db: Session, student: StudentInfo, post_id: int) -> dict[str, Any]:
+    post = _forum_post_or_404(db, post_id)
+    if post.visibility == "private" and post.student_id != student.id:
+        raise ApiError("帖子不存在或无权访问", code=4001, http_status=404)
+    return forum_post_to_dict(db, post, student.id, detail=True)
+
+
+def create_forum_post(
+    db: Session,
+    student: StudentInfo,
+    user: AuthUser,
+    data: dict[str, Any],
+    ip_country: str,
+) -> dict[str, Any]:
+    payload = _forum_validate(data)
+    audit_write_or_raise(
+        student.user_id,
+        "student_life_forum_post",
+        "StudentLifeForumPost",
+        {"student_id": student.id, "country": payload["country"], "category": payload["category"], "title": payload["title"]},
+    )
+    post = StudentLifeForumPost(
+        student_id=student.id,
+        country=payload["country"],
+        category=payload["category"],
+        title=payload["title"],
+        content=payload["content"],
+        visibility=payload["visibility"],
+        author_username=user.username,
+        author_name=user.real_name or None,
+        author_ip_country=ip_country,
+        status=1,
+    )
+    db.add(post)
+    db.commit()
+    db.refresh(post)
+    return forum_post_to_dict(db, post, student.id)
+
+
+def update_forum_post(
+    db: Session,
+    student: StudentInfo,
+    user: AuthUser,
+    post_id: int,
+    data: dict[str, Any],
+) -> dict[str, Any]:
+    post = _forum_post_or_404(db, post_id)
+    if post.student_id != student.id:
+        raise ApiError("只能修改自己的帖子", code=4001, http_status=403)
+    payload = _forum_validate(data, partial=True)
+    audit_write_or_raise(
+        student.user_id,
+        "student_life_forum_post",
+        "StudentLifeForumPost",
+        {"post_id": post.id, "changes": list(payload.keys())},
+    )
+    for field in ("country", "category", "title", "content", "visibility"):
+        if field in payload:
+            setattr(post, field, payload[field])
+    db.add(post)
+    db.commit()
+    db.refresh(post)
+    return forum_post_to_dict(db, post, student.id)
+
+
+def delete_forum_post(db: Session, student: StudentInfo, post_id: int) -> dict[str, Any]:
+    post = _forum_post_or_404(db, post_id)
+    if post.student_id != student.id:
+        raise ApiError("只能删除自己的帖子", code=4001, http_status=403)
+    audit_write_or_raise(
+        student.user_id,
+        "student_life_forum_post",
+        "StudentLifeForumPost",
+        {"post_id": post.id, "action": "delete"},
+    )
+    post.status = 0
+    db.add(post)
+    replies = db.scalars(
+        select(StudentLifeForumReply).where(
+            StudentLifeForumReply.post_id == post.id, StudentLifeForumReply.status == 1
+        )
+    ).all()
+    for r in replies:
+        r.status = 0
+        db.add(r)
+    db.commit()
+    return {"id": post.id, "status": False}
+
+
+def create_forum_reply(
+    db: Session,
+    student: StudentInfo,
+    user: AuthUser,
+    post_id: int,
+    content: str | None,
+    ip_country: str,
+) -> dict[str, Any]:
+    post = _forum_post_or_404(db, post_id)
+    if post.visibility != "public":
+        raise ApiError("只有所有人可见的帖子可以回复", code=4001, http_status=400)
+    text = str(content or "").strip()
+    if not text:
+        raise ApiError("回复内容不能为空", code=4001, http_status=400)
+    if len(text) > FORUM_REPLY_MAX:
+        raise ApiError(f"回复不能超过 {FORUM_REPLY_MAX} 字", code=4001, http_status=400)
+    audit_write_or_raise(
+        student.user_id,
+        "student_life_forum_reply",
+        "StudentLifeForumReply",
+        {"post_id": post.id, "student_id": student.id, "content": text[:100]},
+    )
+    row = StudentLifeForumReply(
+        post_id=post.id,
+        student_id=student.id,
+        author_username=user.username,
+        author_name=user.real_name or None,
+        author_ip_country=ip_country,
+        content=text,
+        status=1,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return forum_reply_to_dict(row, student.id, post.student_id)
+
+
+def delete_forum_reply(db: Session, student: StudentInfo, reply_id: int) -> dict[str, Any]:
+    row = db.get(StudentLifeForumReply, reply_id)
+    if row is None or (row.status or 0) != 1:
+        raise ApiError("回复不存在或已删除", code=4001, http_status=404)
+    post = db.get(StudentLifeForumPost, row.post_id)
+    if row.student_id != student.id and (post is None or post.student_id != student.id):
+        raise ApiError("只能删除自己的回复（或作为楼主删除本帖回复）", code=4001, http_status=403)
+    audit_write_or_raise(
+        student.user_id,
+        "student_life_forum_reply",
+        "StudentLifeForumReply",
+        {"reply_id": row.id, "action": "delete"},
+    )
+    row.status = 0
+    db.add(row)
+    db.commit()
+    return {"id": row.id, "post_id": row.post_id, "status": False}

@@ -31,6 +31,7 @@ router = APIRouter(prefix="/psych", tags=["psych"])
 class PsychChatRequest(BaseModel):
     content: str
     session_id: int | None = None
+    language: str | None = None
 
 
 @router.post("/chat")
@@ -39,7 +40,15 @@ def psych_chat(
     user: AuthUser = Depends(require_student_user),
     db: Session = Depends(get_db),
 ):
-    return ok(chat_service.handle_chat(db, user, content=body.content, session_id=body.session_id))
+    return ok(
+        chat_service.handle_chat(
+            db,
+            user,
+            content=body.content,
+            session_id=body.session_id,
+            language=body.language,
+        )
+    )
 
 
 class FollowRequest(BaseModel):

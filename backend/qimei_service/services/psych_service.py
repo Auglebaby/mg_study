@@ -484,7 +484,7 @@ def process_high_risk(
                     if handover.get("target_id"):
                         existing.teacher_id = handover["target_id"]
                     db.add(existing)
-        # 给学生本人也留一条站内信（PC 端消息提醒可见）
+        # 给学生本人也留一条站内信
         try:
             notify_send(
                 db,
@@ -662,8 +662,6 @@ def student_psych_overview(db: Session, student_id: int) -> dict[str, Any]:
             "latest_emotion_tag": profile.latest_emotion_tag if profile else None,
             "emotion_score": profile.emotion_score if profile else None,
             "emotion_degree": profile.emotion_degree if profile else None,
-            "risk_level": risk,
-            "risk_label": RISK_LABELS.get(risk, risk),
             "last_interaction_time": profile.last_interaction_time.isoformat(sep=" ")
             if profile and profile.last_interaction_time
             else None,
@@ -812,7 +810,7 @@ def build_mood_followup(db: Session, student: StudentInfo, analysis: dict[str, A
 
 
 def notify_emotion_care(db: Session, student: StudentInfo, followup: str) -> dict[str, Any]:
-    """把情绪追问推送到学生 PC 端消息提醒。"""
+    """把情绪追问推送到学生站内消息。"""
     return notify_send(
         db,
         user_id=student.user_id,

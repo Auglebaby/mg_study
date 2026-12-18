@@ -25,6 +25,9 @@ from models import (
 )
 from services import (
     academic_service,
+    agent_tools_service,
+    knowledge_service,
+    language_service,
     life_service,
     progress_service,
     psych_service,
@@ -94,7 +97,22 @@ INTENT_LABELS = {
     "custom_reminder": "自定义提醒",
     "life_interest": "升学/生活政策兴趣",
     "human_handover": "转接人工",
+    "agent_time": "时间查询",
+    "agent_weather": "天气查询",
+    "agent_calc": "计算器",
+    "agent_convert": "单位换算",
+    "knowledge_query": "知识库检索",
 }
+
+# 仅在学生明确要链接 / 需要自己操作 / 助手无法代办时才附带页面链接
+LINK_REQUEST_KEYWORDS = [
+    "链接", "网址", "入口", "发我", "发给我", "给我发", "打开", "自己去", "在哪儿", "在哪里",
+    "去哪", "怎么操作", "怎么弄", "操作步骤", "给个地址",
+]
+LINK_LIMIT_HINTS = [
+    "无法代办", "不能代办", "不代办", "请前往", "请自行", "请到", "仅做引导",
+    "需要你自己", "需由你本人", "我做不到", "本助手不代办", "不在本助手", "无法直接",
+]
 
 COUNTRY_ALIASES = {
     "澳洲": "澳大利亚",
@@ -123,7 +141,9 @@ def classify_intent(content: str) -> str:
     # 考试/考务申请：申请/报名/报考 + 考试
     if any(k in raw for k in ["申请", "报名", "报考"]) and any(k in raw for k in ["考试", "考务", "考位", "考点"]):
         return "exam_apply"
-    # 学生自定义提醒：提醒我 / 设置提醒 / 定个提醒
+    # 学生自定义提醒 / 闹钟：提醒我 / 设置提醒 / 定个闹钟 / 叫我起床
+    if any(k in raw for k in ["闹钟", "叫我起床", "叫醒我", "叫我起来"]):
+        return "custom_reminder"
     if "提醒" in raw and any(k in raw for k in ["提醒我", "设置提醒", "设个提醒", "定个提醒", "安排提醒", "加个提醒", "提醒一下"]):
         return "custom_reminder"
     if life_service.detect_policy_trigger(raw):
@@ -690,7 +710,7 @@ def _handle_custom_reminder_flow(db: Session, student: StudentInfo, flow: Studen
     return {
         "reply": (
             f"已为你设置提醒：{result.get('title')}，时间 {result.get('remind_at')}（{repeat_txt}），"
-            "到点我会通过齐镁助手和 PC 消息提醒你。"
+            "到点我会通过齐镁助手和站内消息提醒你。"
         ),
         "data": {"reminder": result},
         "actions": [{"type": "link", "label": "查看学业考务页", "url": "/qimei/?view=academic"}],
@@ -1211,30 +1231,67 @@ def _high_risk_reply(analysis: dict[str, Any], high: dict[str, Any]) -> str:
 # ============================================================
 # 主入口
 # ============================================================
+def _should_attach_link(intent: str, content: str, reply_text: str) -> bool:
+    """只有学生索取链接/需要自己去操作，或助手明确无法代办时才给页面链接。"""
+    if any(k in (content or "") for k in LINK_REQUEST_KEYWORDS):
+        return True
+    if intent in ("referral", "leave_request", "feedback_submit"):
+        return True
+    return any(k in (reply_text or "") for k in LINK_LIMIT_HINTS)
+
+
+def _localize_texts(values: list[str], lang: str) -> list[str]:
+    """批量本地化界面文案（一次翻译多行），行数不一致时逐条回退。"""
+    if lang == "zh" or not values:
+        return values
+    translated = language_service.translate_text("\n".join(values), lang, "zh")
+    lines = translated.split("\n")
+    if len(lines) == len(values):
+        return lines
+    return [language_service.localize_label(v, lang) for v in values]
+
+
 def handle_chat(
-    db: Session, user: AuthUser, *, content: str, session_id: int | None = None
+    db: Session,
+    user: AuthUser,
+    *,
+    content: str,
+    session_id: int | None = None,
+    language: str | None = None,
 ) -> dict[str, Any]:
     if not user.is_student:
         raise ApiError("聊天入口仅面向学生账号", code=4001, http_status=403)
-    content = (content or "").strip()
-    if not content:
+    original_content = (content or "").strip()
+    if not original_content:
         raise ApiError("消息内容不能为空", code=4001, http_status=400)
-    if len(content) > 2000:
+    if len(original_content) > 2000:
         raise ApiError("消息内容过长（最多 2000 字）", code=4001, http_status=400)
     student = require_own_student(db, user)
+    lang = language_service.resolve_language(student, language)
+    # 非中文输入先归一为中文，复用既有意图识别/情绪识别/工具与知识库逻辑
+    content = language_service.normalize_input(original_content, lang)
     intent = classify_intent(content)
+    tool = agent_tools_service.detect_tool(content)
+    # 纯院校/国家知识查询（无情绪信号、非工具调用）直接走知识库检索，避免先输出情绪问候
+    if tool is None and intent == "emotion_chat" and not any(k in content for k in MOOD_SIGNAL_KEYWORDS):
+        try:
+            _info = knowledge_service.lookup(db, content, student)
+        except Exception:  # noqa: BLE001
+            _info = None
+        if _info and (_info.get("schools") or _info.get("countries")):
+            intent = "knowledge_query"
 
     if session_id is not None:
         session = db.get(StudentChatSession, session_id)
         if session is None or session.student_id != student.id:
             raise ApiError("会话不存在或无权访问", code=4001, http_status=404)
     else:
-        session = StudentChatSession(student_id=student.id, title=content[:30], last_intent=intent)
+        session = StudentChatSession(student_id=student.id, title=original_content[:30], last_intent=intent)
         db.add(session)
         db.flush()
 
     user_msg = StudentChatMessage(
-        session_id=session.id, student_id=student.id, role="user", content=content, intent_code=intent
+        session_id=session.id, student_id=student.id, role="user", content=original_content, intent_code=intent
     )
     db.add(user_msg)
     db.flush()
@@ -1285,6 +1342,13 @@ def handle_chat(
             "resources": PSYCH_RESOURCES,
             "handover": high.get("handover"),
         }
+        actions = []
+    elif tool:
+        res = agent_tools_service.handle(db, student, content, tool)
+        reply_text = res["reply"]
+        data = res.get("data", {})
+        intent = "agent_" + tool
+        intent_label_override = INTENT_LABELS.get(intent, "小工具")
         actions = []
     elif flow is not None and not any(k in content for k in CANCEL_FLOW_KEYWORDS):
         res = _handle_active_flow(db, user, student, flow, content)
@@ -1343,6 +1407,21 @@ def handle_chat(
     elif intent == "upselling":
         res = _upsell_reply(db, user, student, content)
         reply_text, data, actions = res["reply"], res["data"], res["actions"]
+    elif intent == "knowledge_query":
+        push = knowledge_service.build_push(db, student, content, intent)
+        if push:
+            reply_text = push["text"]
+            data = {
+                "knowledge_push": {
+                    "countries": push.get("countries", []),
+                    "schools": push.get("schools", []),
+                    "policy_id": push.get("policy_id"),
+                    "life_ids": push.get("life_ids", []),
+                }
+            }
+        else:
+            reply_text = "暂时没有查到相关的院校或国家信息，你可以告诉我具体国家或学校名称，我再帮你查。"
+        actions = []
     else:
         # 情绪关怀 + 心理高危
         if analysis["risk_level"] in ("high", "medium"):
@@ -1379,7 +1458,7 @@ def handle_chat(
             "suggestions": analysis["suggestions"],
             "resources": PSYCH_RESOURCES,
         }
-        # 负面情绪：先查最近成绩，再追问是否因成绩不理想；同时推送 PC 消息提醒
+        # 负面情绪：先查最近成绩，再追问是否因成绩不理想；同时推送站内消息
         if not high.get("triggered"):
             followup = psych_service.build_mood_followup(db, student, analysis)
             if followup:
@@ -1390,7 +1469,22 @@ def handle_chat(
                     logger.exception("notify emotion care failed")
                 data["emotion_followup"] = followup
 
-    # 所有模块类回答都附带对应页面地址（前端渲染为可点击链接）
+    # 国家/学校关键字自动检索知识库并推送（仅在无进行中流程、非高危、非工具调用时）
+    if not high.get("triggered") and flow is None and not intent.startswith("agent_") and intent != "knowledge_query":
+        try:
+            push = knowledge_service.build_push(db, student, content, intent)
+        except Exception:  # noqa: BLE001 - 知识推送失败不影响主回复
+            logger.exception("knowledge push failed")
+            push = None
+        if push:
+            reply_text = reply_text.rstrip() + "\n\n" + push["text"]
+            data["knowledge_push"] = {
+                "countries": push.get("countries", []),
+                "schools": push.get("schools", []),
+                "policy_id": push.get("policy_id"),
+                "life_ids": push.get("life_ids", []),
+            }
+
     page_view = {
         "academic_query": "academic",
         "exam_apply": "academic",
@@ -1407,12 +1501,88 @@ def handle_chat(
         url = action.get("url") or ""
         if url.startswith("/qimei/student/"):
             action["url"] = "/qimei/?view=" + url.rsplit("/", 1)[-1]
-    if page_view:
-        page_url = f"/qimei/?view={page_view}"
-        if not any(a.get("url") == page_url for a in actions):
-            actions.append({"type": "link", "label": "打开对应页面", "url": page_url})
-        if page_url not in reply_text:
-            reply_text = reply_text.rstrip() + f"\n\n🔗 对应页面：{page_url}"
+    if _should_attach_link(intent, content, reply_text):
+        if page_view:
+            page_url = f"/qimei/?view={page_view}"
+            if not any(a.get("url") == page_url for a in actions):
+                actions.append({"type": "link", "label": "打开对应页面", "url": page_url})
+            if page_url not in reply_text:
+                reply_text = reply_text.rstrip() + f"\n\n🔗 对应页面：{page_url}"
+    else:
+        actions = [a for a in actions if not (a.get("type") == "link" and a.get("url"))]
+    seen_urls: set[str] = set()
+    unique_actions: list[dict[str, Any]] = []
+    for action in actions:
+        url = action.get("url")
+        if action.get("type") == "link" and url:
+            if url in seen_urls:
+                continue
+            seen_urls.add(url)
+        unique_actions.append(action)
+    actions = unique_actions
+
+    # 统一回复模板：**答** / **依据** / **补充** / **来源**
+    basis: list[str] = []
+    extra: list[str] = []
+    sources: list[dict[str, str]] = []
+    if intent == "agent_time":
+        basis.append("当前时间取自服务器系统时钟")
+    elif intent == "agent_weather":
+        basis.append("实时天气与未来几天预报来自 Open-Meteo 天气接口")
+        sources.append({"title": "Open-Meteo 天气预报", "url": "https://open-meteo.com/"})
+    elif intent == "agent_calc":
+        basis.append("由内置计算器按四则运算与百分比规则实时计算")
+    elif intent == "agent_convert":
+        basis.append("按内置长度、重量、温度单位换算表换算")
+    elif intent == "knowledge_query":
+        basis.append("按你提到的国家/院校在齐镁海外知识库中检索匹配")
+        sources.append({"title": "齐镁海外知识库（内部资料）"})
+    elif intent in ("academic_query", "exam_apply", "custom_reminder", "life_interest"):
+        basis.append("依据你的个人考务与日程记录")
+        sources.append({"title": "齐镁学生服务系统·学业数据（内部资料）"})
+    elif intent == "progress_query":
+        basis.append("依据你的申请与文书进度记录")
+        sources.append({"title": "齐镁学生服务系统·进度数据（内部资料）"})
+    elif intent == "overseas_life":
+        basis.append("依据你所在国家的生活政策与知识库条目")
+        sources.append({"title": "齐镁海外生活知识库（内部资料）"})
+    elif intent == "upselling":
+        basis.append("依据齐镁课程/项目目录")
+        sources.append({"title": "齐镁增值服务课程项目库（内部资料）"})
+    if data.get("knowledge_push") and intent != "knowledge_query":
+        basis.append("同时参考了与国家/院校相关的知识库条目")
+        sources.append({"title": "齐镁海外知识库（内部资料）"})
+    if high.get("triggered"):
+        basis.append("已按心理安全流程通知负责老师/顾问跟进")
+        extra.append("AI 不能替代专业心理咨询或医疗诊断；如情况紧急，请直接拨打当地急救电话或心理援助热线。")
+    reply_text = language_service.format_reply(
+        reply_text, lang, basis=basis, extra=extra, sources=sources
+    )
+
+    # 界面文案本地化（动作标签、提示、建议），失败时保留中文
+    notice_text = AI_NOTICE
+    suggestion_localized = [str(s) for s in analysis["suggestions"]]
+    if lang != "zh":
+        label_texts: list[str] = [str(a["label"]) for a in actions if a.get("label")]
+        batch = label_texts + [AI_NOTICE] + suggestion_localized
+        localized = _localize_texts(batch, lang)
+        if len(localized) == len(batch):
+            for action in actions:
+                if action.get("label"):
+                    action["label"] = localized.pop(0)
+            notice_text = localized.pop(0)
+            suggestion_localized = localized
+        else:
+            for action in actions:
+                if action.get("label"):
+                    action["label"] = language_service.localize_label(str(action["label"]), lang)
+            notice_text = language_service.localize_label(AI_NOTICE, lang)
+            suggestion_localized = [
+                language_service.localize_label(str(s), lang) for s in suggestion_localized
+            ]
+    intent_label = intent_label_override or INTENT_LABELS.get(intent, intent)
+    if lang != "zh":
+        intent_label = language_service.localize_label(intent_label, lang)
 
     assistant_msg = StudentChatMessage(
         session_id=session.id, student_id=student.id, role="assistant", content=reply_text, intent_code=intent
@@ -1424,33 +1594,28 @@ def handle_chat(
     db.commit()
     db.refresh(assistant_msg)
 
-    profile = db.scalar(select(StudentPsychProfile).where(StudentPsychProfile.student_id == student.id))
-    risk_level = profile.risk_level if profile else analysis["risk_level"]
-
     return {
         "session_id": session.id,
         "message_id": assistant_msg.id,
         "intent": intent,
-        "intent_label": intent_label_override or INTENT_LABELS.get(intent, intent),
+        "intent_label": intent_label,
+        "language": lang,
         "reply": reply_text,
         "emotion": {
             "emotion_tag": analysis["emotion_tag"],
             "emotion_degree": analysis.get("emotion_degree"),
             "emotion_score": analysis["emotion_score"],
-            "risk_level": analysis["risk_level"],
-            "risk_label": RISK_LABELS.get(analysis["risk_level"], analysis["risk_level"]),
             "keywords": analysis["keywords"],
         },
         "risk": {
             "triggered": bool(high.get("triggered")),
             "business_types": high.get("business_risks", []),
             "teacher_notified": bool(high.get("notified")),
-            "current_risk_level": risk_level,
             "handover": high.get("handover"),
         },
-        "suggestions": analysis["suggestions"],
+        "suggestions": suggestion_localized,
         "resources": PSYCH_RESOURCES,
-        "notice": AI_NOTICE,
+        "notice": notice_text,
         "actions": actions,
         "data": data,
     }

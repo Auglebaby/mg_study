@@ -6,9 +6,9 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from db import get_db
-from deps import AuthUser, require_student_user
+from deps import AuthUser, require_own_student, require_student_user
 from exceptions import ok
-from services import chat_service
+from services import chat_service, language_service
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -16,6 +16,7 @@ router = APIRouter(prefix="/chat", tags=["chat"])
 class ChatRequest(BaseModel):
     content: str
     session_id: int | None = None
+    language: str | None = None
 
 
 @router.post("/messages")
@@ -24,7 +25,26 @@ def send_message(
     user: AuthUser = Depends(require_student_user),
     db: Session = Depends(get_db),
 ):
-    return ok(chat_service.handle_chat(db, user, content=body.content, session_id=body.session_id))
+    return ok(
+        chat_service.handle_chat(
+            db,
+            user,
+            content=body.content,
+            session_id=body.session_id,
+            language=body.language,
+        )
+    )
+
+
+@router.get("/language")
+def language(
+    language: str | None = None,
+    user: AuthUser = Depends(require_student_user),
+    db: Session = Depends(get_db),
+):
+    """当前学生助手语言配置（按留学国家自动解析，可传 language 覆盖）。"""
+    student = require_own_student(db, user)
+    return ok(language_service.language_payload(student, language))
 
 
 @router.get("/sessions")

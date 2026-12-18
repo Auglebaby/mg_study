@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from clients import audit_write_or_raise, notify_send
@@ -13,6 +13,7 @@ from exceptions import ApiError
 from models import (
     EmotionKnowledge,
     OverseasPromoVideo,
+    OverseasSchoolKnowledge,
     OverseasStudyPolicy,
     StudentGuardianAuthorization,
     StudentHumanHandover,
@@ -218,6 +219,146 @@ DEFAULT_VIDEOS: list[dict[str, Any]] = [
 ]
 
 
+DEFAULT_SCHOOLS: list[dict[str, Any]] = [
+    {
+        "name": "新加坡国立大学",
+        "country": "新加坡",
+        "city": "新加坡",
+        "keywords": "NUS,National University of Singapore,新国大,国大",
+        "summary": "新加坡顶尖公立研究型大学，工程、商科、计算机等学科位居世界前列。",
+        "content": "新加坡国立大学（NUS）是新加坡历史最悠久的公立大学之一，提供本科、硕士和博士项目。申请本科通常参考高考/国际课程成绩与语言成绩，硕士看重院校背景、均分与语言成绩；热门项目竞争激烈，建议尽早准备并关注各学院官网截止日期。",
+    },
+    {
+        "name": "南洋理工大学",
+        "country": "新加坡",
+        "city": "新加坡",
+        "keywords": "NTU,Nanyang Technological University,南大",
+        "summary": "新加坡公立研究型大学，工科、传媒、商科与材料科学优势明显。",
+        "content": "南洋理工大学（NTU）是新加坡知名的公立研究型大学，校园设施完善。本科与硕士项目均有较多英文授课方向，申请需关注语言要求和专业先修课程；部分专业有面试或作品集要求。",
+    },
+    {
+        "name": "新加坡管理大学",
+        "country": "新加坡",
+        "city": "新加坡",
+        "keywords": "SMU,Singapore Management University,新大",
+        "summary": "新加坡商科与社科见长的公立大学，小班研讨式教学特色突出。",
+        "content": "新加坡管理大学（SMU）采用美式研讨教学，商科、会计、经济、信息系统等方向较强。申请时重视语言成绩与个人陈述，部分项目需要面试或 GMAT/GRE。",
+    },
+    {
+        "name": "慕尼黑工业大学",
+        "country": "德国",
+        "city": "慕尼黑",
+        "keywords": "TUM,Technical University of Munich,慕尼黑工大",
+        "summary": "德国理工科顶尖高校，机械、电气、计算机、材料等专业实力雄厚。",
+        "content": "慕尼黑工业大学（TUM）是德国TU9联盟成员，本科与硕士课程以德语和英语授课为主。申请需注意 APS 审核、语言要求与专业匹配度；部分英语授课硕士要求 GRE。",
+    },
+    {
+        "name": "慕尼黑大学",
+        "country": "德国",
+        "city": "慕尼黑",
+        "keywords": "LMU,Ludwig Maximilian University of Munich,LMU Munich,慕尼黑大学",
+        "summary": "德国历史悠久的综合性大学，人文社科、医学与自然科学见长。",
+        "content": "慕尼黑大学（LMU）开设覆盖文理工医的广泛学科，部分专业对德语要求较高。国际学生申请通常需 APS 审核、语言成绩及学历材料公证。",
+    },
+    {
+        "name": "亚琛工业大学",
+        "country": "德国",
+        "city": "亚琛",
+        "keywords": "RWTH,RWTH Aachen,亚琛工大",
+        "summary": "德国TU9理工强校，机械、电子、能源与计算机类专业名气大。",
+        "content": "亚琛工业大学（RWTH Aachen）以工程与自然科学见长，硕士项目竞争较激烈。申请需关注课程匹配、语言成绩以及 APS 审核安排。",
+    },
+    {
+        "name": "曼彻斯特大学",
+        "country": "英国",
+        "city": "曼彻斯特",
+        "keywords": "曼大,University of Manchester,UoM",
+        "summary": "英国罗素集团成员，商科、工程、材料与社会科学办学规模大。",
+        "content": "曼彻斯特大学是英国著名的综合性研究型大学，拥有丰富的本硕项目。申请通常关注院校名单、均分与雅思/托福成绩，热门专业建议提前一年准备。",
+    },
+    {
+        "name": "伦敦大学学院",
+        "country": "英国",
+        "city": "伦敦",
+        "keywords": "UCL,University College London,伦敦大学学院",
+        "summary": "英国G5名校之一，建筑、教育、医学、计算机等学科位居世界前列。",
+        "content": "伦敦大学学院（UCL）位于伦敦市中心，学科覆盖全面。申请需注意院校背景要求、均分与语言成绩，部分专业要求作品集或额外考试。",
+    },
+    {
+        "name": "爱丁堡大学",
+        "country": "英国",
+        "city": "爱丁堡",
+        "keywords": "爱大,University of Edinburgh",
+        "summary": "英国老牌研究型大学，人文社科、信息学、兽医学与医学优势突出。",
+        "content": "爱丁堡大学（University of Edinburgh）是罗素集团成员，提供多种本硕课程。申请一般需要学历证明、语言成绩与个人陈述，部分专业竞争非常激烈。",
+    },
+    {
+        "name": "哥伦比亚大学",
+        "country": "美国",
+        "city": "纽约",
+        "keywords": "Columbia,Columbia University,哥大",
+        "summary": "美国常春藤盟校，新闻、商科、法学、工程与国际关系实力强。",
+        "content": "哥伦比亚大学（Columbia University）位于纽约，研究生项目较多。申请需准备成绩单、语言成绩、GRE/GMAT（视项目而定）、推荐信与文书；不同学院要求差异较大。",
+    },
+    {
+        "name": "纽约大学",
+        "country": "美国",
+        "city": "纽约",
+        "keywords": "NYU,New York University,纽大",
+        "summary": "美国大型私立研究型大学，商科、艺术、计算机与传媒专业知名。",
+        "content": "纽约大学（NYU）校区分布在纽约及海外，专业选择广泛。申请需根据学院准备相应文书、作品集或标化成绩，部分项目有面试环节。",
+    },
+    {
+        "name": "加州大学伯克利分校",
+        "country": "美国",
+        "city": "伯克利",
+        "keywords": "UC Berkeley,Berkeley,伯克利,加州伯克利",
+        "summary": "美国顶尖公立研究型大学，计算机、工程、理科与经济学科实力极强。",
+        "content": "加州大学伯克利分校（UC Berkeley）以科研和学术声誉闻名。国际学生申请本科与研究生项目要求较高，需关注标化、语言、先修课程与截止日期。",
+    },
+    {
+        "name": "墨尔本大学",
+        "country": "澳大利亚",
+        "city": "墨尔本",
+        "keywords": "墨大,University of Melbourne,UniMelb",
+        "summary": "澳大利亚顶尖研究型大学，商科、医学、法学与工程专业口碑好。",
+        "content": "墨尔本大学（University of Melbourne）采用墨尔本模式，本科与研究生培养衔接灵活。申请需关注院校背景、均分与语言成绩，部分硕士专业有专业背景要求。",
+    },
+    {
+        "name": "悉尼大学",
+        "country": "澳大利亚",
+        "city": "悉尼",
+        "keywords": "悉大,University of Sydney,USYD",
+        "summary": "澳大利亚历史悠久的公立大学，商科、法学、医学与工程方向知名。",
+        "content": "悉尼大学（University of Sydney）是澳大利亚Group of Eight成员，提供广泛的本科与授课型硕士项目。申请需准备成绩单、语言成绩及专业所需材料。",
+    },
+    {
+        "name": "新南威尔士大学",
+        "country": "澳大利亚",
+        "city": "悉尼",
+        "keywords": "UNSW,新大,University of New South Wales",
+        "summary": "澳大利亚高校，工程、商科、太阳能与计算机等专业实力突出。",
+        "content": "新南威尔士大学（UNSW Sydney）以工程和商科见长，课程设置注重实践。申请需关注院校名单、均分与语言要求，部分专业有先修课要求。",
+    },
+    {
+        "name": "多伦多大学",
+        "country": "加拿大",
+        "city": "多伦多",
+        "keywords": "多大,UofT,University of Toronto",
+        "summary": "加拿大顶尖研究型大学，医学、计算机、商科与工程学科实力强。",
+        "content": "多伦多大学（University of Toronto）拥有三个校区，科研实力雄厚。国际学生申请需准备成绩单、语言成绩及文书，热门专业截止较早。",
+    },
+    {
+        "name": "英属哥伦比亚大学",
+        "country": "加拿大",
+        "city": "温哥华",
+        "keywords": "UBC,University of British Columbia,哥伦比亚大学",
+        "summary": "加拿大西海岸知名研究型大学，商科、工程、林业与健康科学优势明显。",
+        "content": "英属哥伦比亚大学（UBC）位于温哥华，校园环境优越。申请需注意高中/本科成绩、语言要求与个人陈述，部分专业有作品集或面试。",
+    },
+]
+
+
 def seed_defaults(db: Session) -> dict[str, Any]:
     created: dict[str, int] = {}
     created["emotion_kb"] = psych_service.seed_emotion_knowledge(db)
@@ -265,6 +406,21 @@ def seed_defaults(db: Session) -> dict[str, Any]:
                 )
             )
         created["promo_videos"] = len(DEFAULT_VIDEOS)
+
+    if (db.scalar(select(func.count()).select_from(OverseasSchoolKnowledge)) or 0) == 0:
+        for item in DEFAULT_SCHOOLS:
+            db.add(
+                OverseasSchoolKnowledge(
+                    name=item["name"],
+                    country=item["country"],
+                    city=item.get("city"),
+                    summary=item.get("summary"),
+                    content=item["content"],
+                    keywords=item.get("keywords"),
+                    status=1,
+                )
+            )
+        created["schools"] = len(DEFAULT_SCHOOLS)
 
     if created and any(v for k, v in created.items() if k != "emotion_kb"):
         db.commit()
@@ -568,87 +724,3 @@ def ops_overview(db: Session) -> dict[str, Any]:
         "guardian_auths": _count(StudentGuardianAuthorization),
         "outbox": _count(StudentNotifyOutbox),
     }
-
-
-# ============================================================
-# PC 端消息提醒（原 notify_service.py 合并进来）
-# ============================================================
-def _msg_to_dict(row: StudentNotifyOutbox) -> dict[str, Any]:
-    return {
-        "id": row.id,
-        "notification_type": row.notification_type,
-        "title": row.title,
-        "content": row.content,
-        "target_url": row.target_url,
-        "channels": row.channels or [],
-        "related_type": row.related_type,
-        "related_id": row.related_id,
-        "status": row.status,
-        "is_read": bool(row.is_read),
-        "read_at": row.read_at.isoformat(sep=" ") if row.read_at else None,
-        "create_time": row.create_time.isoformat(sep=" ") if row.create_time else None,
-        "relative": _relative_time(row.create_time),
-    }
-
-
-def _relative_time(dt) -> str:
-    if dt is None:
-        return ""
-    delta = now() - dt
-    seconds = int(delta.total_seconds())
-    if seconds < 60:
-        return "刚刚"
-    if seconds < 3600:
-        return f"{seconds // 60} 分钟前"
-    if seconds < 86400:
-        return f"{seconds // 3600} 小时前"
-    return f"{seconds // 86400} 天前"
-
-
-def list_messages(db: Session, user: AuthUser, *, unread_only: bool = False, limit: int = 30) -> dict[str, Any]:
-    limit = max(1, min(int(limit or 30), 100))
-    stmt = select(StudentNotifyOutbox).where(StudentNotifyOutbox.user_id == user.id)
-    if unread_only:
-        stmt = stmt.where(StudentNotifyOutbox.is_read == 0)
-    rows = db.scalars(stmt.order_by(StudentNotifyOutbox.id.desc()).limit(limit)).all()
-    unread = db.scalar(
-        select(func.count()).select_from(StudentNotifyOutbox).where(
-            StudentNotifyOutbox.user_id == user.id,
-            StudentNotifyOutbox.is_read == 0,
-        )
-    ) or 0
-    return {"items": [_msg_to_dict(r) for r in rows], "unread": int(unread)}
-
-
-def unread_count(db: Session, user: AuthUser) -> int:
-    return int(
-        db.scalar(
-            select(func.count()).select_from(StudentNotifyOutbox).where(
-                StudentNotifyOutbox.user_id == user.id,
-                StudentNotifyOutbox.is_read == 0,
-            )
-        )
-        or 0
-    )
-
-
-def mark_read(db: Session, user: AuthUser, message_id: int) -> dict[str, Any]:
-    row = db.get(StudentNotifyOutbox, message_id)
-    if row is None or row.user_id != user.id:
-        raise ApiError("消息不存在", code=4001, http_status=404)
-    if not row.is_read:
-        row.is_read = 1
-        row.read_at = now()
-        db.add(row)
-        db.commit()
-    return _msg_to_dict(row)
-
-
-def mark_all_read(db: Session, user: AuthUser) -> dict[str, Any]:
-    db.execute(
-        update(StudentNotifyOutbox)
-        .where(StudentNotifyOutbox.user_id == user.id, StudentNotifyOutbox.is_read == 0)
-        .values(is_read=1, read_at=now())
-    )
-    db.commit()
-    return {"unread": 0}
