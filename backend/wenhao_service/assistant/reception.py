@@ -14,7 +14,7 @@ from shared.auth_client import verify_context
 
 from ..main import admin, can_manage, ok, trusted, user
 from ..models import Base, Setting, Todo, now
-from ..quality_codex.models import Case, Chat, Evidence
+from ..quality_codex.models import Case, Chat, Evidence, Message
 from ..quality_codex.schemas import Reply, Send
 from ..quality_codex.service import clean, record, settings
 from ..schemas.contracts import Change, Channel, Input, NewTodo, Notice
@@ -138,6 +138,35 @@ def remind(store, t):
     store.drain(t)
 
 
+def follow_up(store, sid, mid, question):
+    """Only carry a single prior destination from the same visitor session."""
+    if (
+        len(question) > 48
+        or re.search("德国|新加坡", question)
+        or not re.search(
+            r"^(那|还有|这个|这里|当地|上面)|(?:学费|签证|费用|申请|住宿|入学|条件|材料).{0,5}呢",
+            question,
+        )
+    ):
+        return question
+    with store.session() as db:
+        previous = db.scalars(
+            select(Message.content)
+            .where(Message.session_id == sid, Message.role == "user", Message.id < mid)
+            .order_by(Message.id.desc())
+            .limit(5)
+        )
+        for text in previous:
+            destinations = set(re.findall("德国|新加坡", text))
+            if destinations:
+                return (
+                    next(iter(destinations)) + question.lstrip("那")
+                    if len(destinations) == 1
+                    else question
+                )
+    return question
+
+
 def answer(store, sid, mid, question, allowed):
     event = f"agent_{mid:08d}"
     parts = [
@@ -148,8 +177,17 @@ def answer(store, sid, mid, question, allowed):
     transfer = re.compile(
         r"(?:并且|并|请帮我|请|帮我|我要|我想)?(?:转人工|找人工|人工客服|人工服务|联系顾问|投诉)(?:客服)?"
     )
-    explicit = bool(transfer.search(question))
+    explicit = any(
+        transfer.search(p)
+        and not re.search(
+            r"(?:不想|不要|无需|不用|取消|暂不|不|如何|怎么|是否|可以).{0,5}(?:人工|顾问|投诉)|(?:人工|顾问).{0,5}(?:吗|么)",
+            p,
+        )
+        for p in parts
+    )
     extra = [text for p in parts if (text := transfer.sub("", p).strip("，,。 "))]
+    if not explicit:
+        extra = parts
     if (
         not explicit
         and os.getenv("WENHAO_AGENT_URL")
@@ -175,7 +213,7 @@ def answer(store, sid, mid, question, allowed):
                     )
             return
     hit = (
-        lookup(store, extra[0] if extra else question)
+        lookup(store, follow_up(store, sid, mid, extra[0] if extra else question))
         if not explicit or extra
         else None
     )

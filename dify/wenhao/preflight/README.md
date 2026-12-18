@@ -1,6 +1,16 @@
 # 文浩 · Dify 接入准备
 
-本目录仅提供离线检查与请求样例。既有 FAQ、业务政策知识库及草稿保持原样，不会创建应用、导入 DSL、发送消息或发布流程。
+本目录提供离线检查与请求样例。检查脚本不会创建应用、导入 DSL、发送消息或发布流程。
+
+## 四个应用的联调顺序
+
+1. 先确认远端 Dify 能访问部署了文浩服务的团队网关。三份 HTTP 配置中的 host.docker.internal:8000 仅为同宿主机开发地址。网关在别处时需分别改为容器实际可达的受控网关地址。不要填写个人电脑回环地址，不能对公网开放演示服务。
+2. [联调通知](../M0-08_notification_center.yml) 时在应用环境变量配置 WENHAO_NOTIFY_KEY。payload_json 为序列化的单次请求，先用隔离测试库和站内渠道。发送后核对 deliveries。
+3. [待办推送](../M3-10_todo_reminder.yml) 使用 WENHAO_REMINDER_KEY。先用 preview 和 all。实际执行由 FastAPI 发起，按数据库规则复核后复用同一通知服务，不在 Dify 添加第二套定时器。
+4. [辅助质检](../quality_codex/M2-12_quality_review.yml) 使用已授权的聊天模型，输入经过脱敏的 transcript，返回 advice。输出仅供人工复核。
+5. [多渠道接待](../M2-13_channel_reception.yml) 预览选择 pc、h5、wechat 或 mini，ticket 留空会走安全提示。正式接入时 Dify 和后端共用独立 WENHAO_CHATFLOW_KEY，FastAPI 单独保存至少 32 字符的随机 WENHAO_TURN_SECRET。应用发布后仅在后端配置 DIFY_WENHAO_CHAT_API_KEY。
+
+客服与历史记录统一使用业务会话。网关完成身份校验后，FastAPI 先存访客消息，再按单条消息生成有效期 90 秒的签名凭据并调用 Chatflow。每次调用会新建一个 Dify 对话，跨轮历史由业务库管理。流程通过 /api/wenhao/chatflow/turns 回调，仅处理已存在且来源匹配的原消息。重复返回按事件号去重，已接待时停止自动回复。未配置、超时或回调未成功则由原本地服务继续处理。不要把 WENHAO_AGENT_URL 指回本 Chatflow 或回调自身。真实联调前应确认对话内容已获准进入对应模型及日志环境。
 
 ## 在仓库根目录检查
 

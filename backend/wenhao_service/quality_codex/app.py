@@ -145,6 +145,9 @@ def create_app(store, schedule=True):
     app = main.create_app(store, schedule)
     app.include_router(router(store))
     if getattr(store, "suite", False):
+        from ..assistant import chatflow
+
+        app.include_router(chatflow.router(store))
         app.include_router(knowledge.router(store))
         app.include_router(reception.router(store))
     app.title = "文浩 · 会话质检与消息待办"

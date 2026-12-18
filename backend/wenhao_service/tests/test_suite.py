@@ -181,6 +181,106 @@ def test_audiences_and_live(suite, monkeypatch):
         assert ws.receive_json()["data"]["refresh"]
 
 
+def test_follow_up_is_scoped_and_no_accidental_handoff(suite):
+    c, db = suite
+
+    def start():
+        return c.post(
+            P + "chat-sessions", headers=GUEST, json={"channel": "pc"}
+        ).json()["data"]["id"]
+
+    sid = start()
+    for i, question in enumerate(
+        ["我想了解德国公立大学", "如何转人工？", "暂时不要转人工"]
+    ):
+        c.post(
+            P + "chat-sessions/" + sid + "/messages",
+            headers=GUEST,
+            json={"content": question, "event_id": f"visitor_0{i}"},
+        ).raise_for_status()
+    assert not c.get(P + "reception", headers=ADMIN).json()["data"]
+    assert reception.follow_up(db, sid, 100, "那学费呢") == "德国学费呢"
+    assert reception.follow_up(db, start(), 100, "那学费呢") == "那学费呢"
+    assert reception.follow_up(db, sid, 100, "新加坡学费呢") == "新加坡学费呢"
+
+
+def test_chatflow_bound_turn(suite, monkeypatch):
+    import time
+
+    import httpx
+    import yaml
+
+    from wenhao_service.assistant import chatflow
+
+    c, store = suite
+    app = yaml.safe_load(
+        (
+            Path(__file__).resolve().parents[3]
+            / "dify/wenhao/M2-13_channel_reception.yml"
+        ).read_text("utf8")
+    )
+    assert app["app"]["mode"] == "advanced-chat"
+    graph = app["workflow"]["graph"]
+    nodes = {n["id"]: n["data"] for n in graph["nodes"]}
+    assert all(e["source"] in nodes and e["target"] in nodes for e in graph["edges"])
+    assert nodes["21306"]["type"] == "answer"
+    ns = {}
+    exec(nodes["21304"]["code"], ns)  # noqa: S102
+    assert "刷新" in ns["main"]("invalid")["reply"]
+    sid = c.post(P + "chat-sessions", headers=GUEST, json={"channel": "mini"}).json()[
+        "data"
+    ]["id"]
+    chat = P + "chat-sessions/" + sid
+    secret = secrets.token_hex(32)
+    monkeypatch.setenv("WENHAO_CHATFLOW_KEY", secret)
+    monkeypatch.setenv("WENHAO_TURN_SECRET", secrets.token_hex(32))
+    monkeypatch.setenv("DIFY_BASE_URL", "https://example.invalid/v1")
+    monkeypatch.setenv("DIFY_WENHAO_CHAT_API_KEY", secrets.token_hex())
+    monkeypatch.setenv("MOCK_BASE_SERVICES", "false")
+    store.demo = False
+    calls = []
+
+    def invoke(url, **kwargs):
+        assert url.endswith("/v1/chat-messages")
+        inputs = kwargs["json"]["inputs"]
+        calls.append(inputs)
+        assert inputs["channel"] == "mini"
+
+        def callback(data):
+            return c.post(
+                P + "chatflow/turns", headers={"X-Service-Key": secret}, json=data
+            )
+
+        assert callback(inputs | {"channel": "pc"}).status_code == 409
+        assert (
+            callback(
+                inputs | {"ticket": chatflow.signature(1, int(time.time()) - 1)}
+            ).status_code
+            == 403
+        )
+        assert (
+            callback(
+                inputs
+                | {"ticket": inputs["ticket"].split(".")[0] + ".9999999999." + "0" * 64}
+            ).status_code
+            == 403
+        )
+        result = callback(inputs)
+        assert result.status_code == 200 and callback(inputs).json() == result.json()
+        assert "已登记人工" in ns["main"](result.text)["reply"]
+        return httpx.Response(200, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(chatflow.httpx, "post", invoke)
+    for event in ("turn0001", "turn0001", "turn0002"):
+        c.post(
+            chat + "/messages",
+            headers=GUEST,
+            json={"content": "请转人工", "event_id": event},
+        ).raise_for_status()
+    assert len(calls) == 1
+    assert len(c.get(chat, headers=GUEST).json()["data"]["messages"]) == 3
+
+
 def test_incremental_sql():
     folder = Path(__file__).resolve().parents[1] / "sql"
     ddl = (folder / "wenhao_ddl.sql").read_text("utf8")

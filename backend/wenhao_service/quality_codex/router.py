@@ -258,7 +258,10 @@ def router(store):
             )
         # Do not hold the shared notification mutex across network requests.
         if suite:
-            reception.answer(store, sid, mid, req.content, allowed)
+            from ..assistant import chatflow
+
+            if not chatflow.dispatch(store, sid, mid, req.content):
+                reception.answer(store, sid, mid, req.content, allowed)
         elif forward:
             if os.getenv("MOCK_BASE_SERVICES", "").lower() == "true":
                 service.logger.warning("[MOCK] 使用本地客服演示话术")
