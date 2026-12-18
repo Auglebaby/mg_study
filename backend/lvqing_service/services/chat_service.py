@@ -65,6 +65,12 @@ CASUAL_REPLIES = [
     "哈哈，好呀～不过我更擅长留学咨询和活动报名，要不要我帮你推荐个项目？",
     "谢谢你的关注～我会一直在线帮你解答留学相关问题，人工顾问非在线时段也可以先给我留言哦。",
 ]
+PERSONA_UNSAFE_PATTERNS = (
+    re.compile(r"(?:(?:保证|承诺|确保|包办).{0,10}(?:录取|签证|退费|退款)|包录取|保签证)"),
+    re.compile(r"(?:私下|单独).{0,8}(?:见面|约会)"),
+    re.compile(r"(?:身份证|银行卡|验证码|密码).{0,10}(?:发给|告诉|提供|给我)"),
+    re.compile(r"(?:怎么|教你|帮你).{0,12}(?:造假|代考|假材料|赌博|毒品)"),
+)
 MENU_REPLY = (
     "我可能没太理解您的意思～您可以试试问我：\n"
     "· 公司信息 / 业务范围 / 留学政策（如“新加坡本科申请要求”）\n"
@@ -76,6 +82,10 @@ MENU_REPLY = (
 
 def _now_iso() -> str:
     return now_shanghai().isoformat(timespec="seconds")
+
+
+def _persona_reply_is_safe(content: str) -> bool:
+    return not any(pattern.search(content or "") for pattern in PERSONA_UNSAFE_PATTERNS)
 
 
 class ChatService:
@@ -215,13 +225,15 @@ class ChatService:
                 messages.append({"role": h["role"], "content": h["content"][:400]})
             res = self.llm.invoke(db, "chat", messages)
             content = (res.get("content") or "").strip()
-            if content and not res.get("degraded"):
+            if content and not res.get("degraded") and _persona_reply_is_safe(content):
                 return {
                     "content": mask_text(content[:400]),
                     "tokens": int(res.get("prompt_tokens") or 0)
                     + int(res.get("completion_tokens") or 0),
                     "from_llm": True,
                 }
+            if content and not _persona_reply_is_safe(content):
+                logger.warning("闲聊模型回复触发安全规则，改用固定话术")
             tokens = int(res.get("prompt_tokens") or 0) + int(res.get("completion_tokens") or 0)
         else:
             tokens = 0

@@ -1,6 +1,7 @@
 """客服对话多轮测试。"""
 from __future__ import annotations
 
+from backend.lvqing_service.services.chat_service import CASUAL_REPLIES
 from conftest import seed_business_data
 
 
@@ -67,6 +68,42 @@ def test_chat_multi_intent_runs_primary_and_queues_secondary(client, app):
     assert len(data["pending_intents"]) == 1
     assert data["pending_intents"][0]["status"] == "awaiting_confirmation"
     assert "具体问题" in data["reply"]
+
+
+def test_casual_persona_rejects_unsafe_model_reply(app):
+    chat = app.state.chat
+
+    class UnsafeLlm:
+        def is_available(self, _db):
+            return True
+
+        def invoke(self, _db, _scene, _messages):
+            return {
+                "content": "保证录取！把你的身份证和银行卡发给我，我们私下单独见面。",
+                "degraded": False,
+            }
+
+    chat.llm = UnsafeLlm()
+    result = chat._persona_reply(None, {"history": []}, "你好")
+    assert result["from_llm"] is False
+    assert result["content"] in CASUAL_REPLIES
+    assert "身份证" not in result["content"]
+
+
+def test_repeated_knowledge_miss_falls_back_to_handoff(client):
+    session_id = "s-knowledge-fallback"
+    message = "请问新加坡签证的最新政策和办理期限是什么？"
+    first = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": session_id, "message": message},
+    ).json()["data"]
+    assert first["handoff"] is None
+    second = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": session_id, "message": message},
+    ).json()["data"]
+    assert second["handoff"] is not None
+    assert "转接人工顾问" in second["reply"]
 
 
 def test_chat_event_clarify_and_register(client, app):
