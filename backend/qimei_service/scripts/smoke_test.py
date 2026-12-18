@@ -92,8 +92,9 @@ def main() -> int:
     check("psych chat high risk", status == 200 and payload.get("code") == 0 and d.get("risk", {}).get("triggered") is True,
           f"{status} {str(payload)[:500]}")
     check("psych chat teacher notified", d.get("risk", {}).get("teacher_notified") is True, str(d.get("risk")))
-    check("psych chat resources provided", "12356" in json.dumps(d.get("resources", []), ensure_ascii=False),
-          str(d.get("resources"))[:200])
+    resources = d.get("resources") or [{}]
+    check("psych asks location without guessing", bool(resources[0].get("choices"))
+          and not resources[0].get("phone") and "所在地" in resources[0].get("desc", ""), str(resources)[:200])
     check("psych chat ai notice", "专业" in (d.get("notice") or ""), str(d.get("notice")))
 
     status, payload = api("GET", "/psych/me/overview", stu)
@@ -177,7 +178,10 @@ def main() -> int:
     status, payload = api("GET", "/life/knowledge?keyword=医疗", stu)
     check("life knowledge search", status == 200 and payload.get("code") == 0, str(payload)[:300])
     status, payload = api("GET", "/life/emergency?country=新加坡", stu)
-    check("life emergency", status == 200 and payload.get("code") == 0, str(payload)[:300])
+    support = payload.get("data", {}).get("resource", {})
+    check("life emergency", status == 200 and payload.get("code") == 0
+          and support.get("region") == "新加坡" and bool(support.get("phone"))
+          and bool(support.get("source")), str(payload)[:300])
     status, payload = api("POST", "/life/knowledge", lin, {
         "country": "新加坡", "category": "daily_life", "title": "【测试】银行卡办理", "content": "携带护照与入学证明",
     })
@@ -213,21 +217,23 @@ def main() -> int:
         check("upsell manual push", status == 200 and payload.get("code") == 0, str(payload)[:300])
 
     status, payload = api("GET", "/upsell/referral-program", stu6)
-    check("referral program", status == 200 and payload.get("code") == 0 and "5" in json.dumps(payload, ensure_ascii=False),
+    check("referral program", status == 200 and payload.get("code") == 0 and payload["data"]["reward_type"] == "unconfirmed",
           str(payload)[:300])
-    status, payload = api("POST", "/upsell/referrals", stu6, {
-        "referee_name": "王同学", "referee_contact": "13800001234", "note": "smoke test 推荐",
-    })
+    status, payload = api("POST", "/upsell/referrals", stu6, {})
     rd = payload.get("data", {})
     check("referral create", status == 200 and payload.get("code") == 0 and rd.get("referral_code"),
           str(payload)[:400])
     rid = rd.get("id")
+    status, payload = api("POST", "/upsell/referrals/respond", stu, {"code":rd["referral_code"],"consent":True})
+    check("referral opt in", status==200 and payload["data"]["status"]=="registered", str(payload)[:200])
     status, payload = api("GET", "/upsell/referrals", stu6)
     check("referral student list", status == 200 and payload.get("code") == 0, str(payload)[:300])
     if rid:
         status, payload = api("PUT", f"/upsell/referrals/{rid}/status", sales, {"status": "enrolled"})
+        check("referral outside scope", status==403,str(payload)[:200])
+        status, payload = api("PUT", f"/upsell/referrals/{rid}/status", tokens["manager_zhang"], {"status": "enrolled"})
         check("referral mark enrolled", status == 200 and payload.get("code") == 0 and
-              payload.get("data", {}).get("reward_status") == "issued", str(payload)[:400])
+              payload.get("data", {}).get("reward_status") == "none", str(payload)[:400])
     # student cannot update referral status
     if rid:
         status, payload = api("PUT", f"/upsell/referrals/{rid}/status", stu6, {"status": "cancelled"})

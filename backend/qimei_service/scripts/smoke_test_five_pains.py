@@ -1,4 +1,4 @@
-﻿import json, urllib.request, urllib.error
+import json, urllib.request, urllib.error
 
 BASE = 'http://127.0.0.1:8006/api/qimei'
 
@@ -75,20 +75,20 @@ if task_id:
 # 5. materials
 r = call('POST', '/workspace/materials', {'student_id': sid, 'title': '成绩单', 'material_type': 'transcript', 'file_url': 'https://example.com/transcript.pdf', 'content': '本科成绩单'}, token=t_student)
 results.append(ok(r, 'POST material (student)'))
-mat_id = (D(r)).get('id')
+mat_id = D(r)['material']['id']
 if mat_id:
     results.append(ok(call('POST', '/workspace/materials/%s/verify' % mat_id, {'verify_status': 'verified', 'verify_note': '与原件一致', 'submit_status': 'submitted'}, token=t_teacher), 'POST material verify'))
 results.append(ok(call('GET', '/workspace/materials?student_id=%d' % sid, token=t_teacher), 'GET materials'))
 
 # 6. email
-r = call('POST', '/workspace/email-auths', {'student_id': sid, 'email_address': 'stu1@example.com', 'authorization_scope': '申请往来邮件'}, token=t_student)
+r = call('POST', '/workspace/email-auths', {'student_id': sid, 'application_id': app_id, 'email_address': 'stu1@example.com', 'authorization_scope': '申请往来邮件'}, token=t_student)
 results.append(ok(r, 'POST email-auth (student)'))
-auth_id = (D(r)).get('id') or (D(r).get('auth') or {}).get('id')
+auth_id = D(r)['email_auth']['id']
 if auth_id:
-    results.append(ok(call('PUT', '/workspace/email-auths/%s' % auth_id, {'authorization_status': 'authorized'}, token=t_student), 'PUT email-auth authorized'))
-r = call('POST', '/workspace/email-digests', {'student_id': sid, 'subject': '补交材料通知', 'sender': 'admissions@example.edu', 'category': 'material', 'summary': '需在3日内补交课程描述', 'action_required': 1}, token=t_teacher)
+    results.append(ok(call('PUT', '/workspace/email-auths/%s' % auth_id, {'authorization_status': 'authorized', 'revision': D(r)['email_auth']['revision']}, token=t_student), 'PUT email-auth authorized'))
+r = call('POST', '/workspace/email-digests', {'student_id': sid, 'application_id': app_id, 'due_at': '2027-01-02 16:00:00', 'related_email_id': auth_id, 'subject': '补交材料通知', 'sender': 'admissions@example.edu', 'category': 'material', 'summary': '需在3日内补交课程描述', 'action_required': 1}, token=t_teacher)
 results.append(ok(r, 'POST email-digest'))
-digest_id = (D(r)).get('id')
+digest_id = D(r)['digest']['id']
 if digest_id:
     results.append(ok(call('POST', '/workspace/email-digests/%s/ack' % digest_id, token=t_student), 'POST digest ack (student)'))
 results.append(ok(call('GET', '/workspace/email-auths?student_id=%d' % sid, token=t_teacher), 'GET email-auths'))
@@ -142,15 +142,15 @@ results.append(ok(call('GET', '/lifecycle/overview?student_id=%d' % sid, token=t
 results.append(ok(call('PUT', '/lifecycle/overview', {'student_id': sid, 'current_stage': 'application_prep', 'notes': '进入申请准备阶段'}, token=t_teacher), 'PUT lifecycle overview'))
 r = call('POST', '/lifecycle/deliverables', {'student_id': sid, 'stage': 'application_prep', 'title': '选校方案', 'description': '3-5所梯度选校清单', 'acceptance_criteria': '含保底/匹配/冲刺'}, token=t_teacher)
 results.append(ok(r, 'POST deliverable'))
-del_id = (D(r)).get('id')
+del_id = D(r)['deliverable']['id']
 if del_id:
     results.append(ok(call('POST', '/lifecycle/deliverables/%s/deliver' % del_id, {}, token=t_teacher), 'POST deliverable deliver'))
     results.append(ok(call('POST', '/lifecycle/deliverables/%s/accept' % del_id, token=t_student), 'POST deliverable accept (student)'))
 r = call('POST', '/lifecycle/offers', {'student_id': sid, 'school': '慕尼黑工业大学', 'program': '计算机科学', 'country': '德国', 'result_type': 'offer', 'scholarship': '免学费', 'acceptance_deadline': '2027-05-01'}, token=t_teacher)
 results.append(ok(r, 'POST offer'))
-offer_id = (D(r)).get('id')
+offer_id = D(r)['offer']['id']
 if offer_id:
-    results.append(ok(call('POST', '/lifecycle/offers/%s/decide' % offer_id, {'decision': 'accept'}, token=t_student), 'POST offer decide (student)'))
+    results.append(ok(call('POST', '/lifecycle/offers/%s/decide' % offer_id, {'decision': 'accept', 'revision': D(r)['offer']['revision']}, token=t_student), 'POST offer decide (student)'))
 r = call('POST', '/lifecycle/predeparture', {'student_id': sid, 'category': 'visa', 'title': '递签预约', 'description': '预约使馆递签', 'due_at': '2027-07-01', 'provider': '第三方签证中心', 'estimated_cost': 800, 'is_third_party': 1, 'responsibility_note': '机构协助材料，签证中心收费'}, token=t_teacher)
 results.append(ok(r, 'POST predeparture'))
 pre_id = (D(r)).get('id')
@@ -167,14 +167,14 @@ if res_id:
 r = call('POST', '/fees/services', {'service_code': 'PS-001', 'name': '文书服务', 'category': 'document', 'description': 'PS 2轮修改', 'deliverables': ['PS'], 'quantity_limit': 1, 'revision_limit': 2, 'unit_price': 3000, 'third_party_fee_note': '不含签证费', 'refund_policy': '按阶段退费', 'acceptance_criteria': '学生确认'}, token=t_teacher)
 results.append(ok(r, 'POST service catalog (or exists)', expect=(0, 4001)))
 results.append(ok(call('GET', '/fees/services', token=t_student), 'GET services'))
-r = call('POST', '/fees/contracts', {'student_id': sid, 'service_name': '全程申请服务', 'total_amount': 30000, 'discount_amount': 2000, 'final_amount': 28000, 'start_date': '2026-12-01', 'end_date': '2027-09-01', 'contains': ['选校', '文书', '申请'], 'excludes': ['签证费'], 'extra_charge_rules': '加申一校1000元', 'third_party_fee_note': '签证/认证费自理', 'refund_terms': '按合同阶段退费'}, token=t_teacher)
+r = call('POST', '/fees/contracts', {'student_id': sid, 'status': 'pending_student', 'service_name': '全程申请服务', 'total_amount': 30000, 'discount_amount': 2000, 'final_amount': 28000, 'start_date': '2026-12-01', 'end_date': '2027-09-01', 'contains': ['选校', '文书', '申请'], 'excludes': ['签证费'], 'extra_charge_rules': '加申一校1000元', 'third_party_fee_note': '签证/认证费自理', 'refund_terms': '按合同阶段退费'}, token=t_teacher)
 results.append(ok(r, 'POST contract'))
-contract_id = (D(r)).get('id')
+contract_id = D(r)['contract']['id']
 if contract_id:
-    results.append(ok(call('POST', '/fees/contracts/%s/confirm' % contract_id, token=t_student), 'POST contract confirm (student)'))
+    results.append(ok(call('POST', '/fees/contracts/%s/confirm' % contract_id, {"action":"agree", "revision":D(r)["contract"]["revision"]}, token=t_student), 'POST contract confirm (student)'))
 r = call('POST', '/fees/charges', {'student_id': sid, 'item_name': '加申学校费', 'charge_type': 'extra', 'amount': 1000, 'trigger_condition': '超出合同3所后每所1000元', 'note': '加申1所'}, token=t_teacher)
 results.append(ok(r, 'POST charge'))
-charge_id = (D(r)).get('id')
+charge_id = D(r)['charge']['id']
 if charge_id:
     results.append(ok(call('POST', '/fees/charges/%s/ack' % charge_id, token=t_student), 'POST charge ack (student)'))
 r = call('POST', '/fees/satisfaction', {'student_id': sid, 'score': 5, 'survey_type': 'service', 'comment': '服务及时'}, token=t_student)

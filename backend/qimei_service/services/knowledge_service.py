@@ -19,7 +19,7 @@ from models import (
     OverseasStudyPolicy,
     StudentInfo,
 )
-from services import life_service
+from services import life_service, evidence
 
 # 国家/地区别名（键为常见说法，值为规范国家名）
 COUNTRY_ALIASES: dict[str, str] = {
@@ -99,13 +99,6 @@ def detect_countries(db: Session, content: str, student: StudentInfo | None = No
         pos = text.find(name)
         if pos >= 0:
             _add(pos, name)
-    # “当地/所在国家/这边”指学生留学国家
-    if student and student.abroad_country:
-        for hint in ("当地", "所在国", "所在国家", "这边", "我这边", "留学国家"):
-            pos = text.find(hint)
-            if pos >= 0:
-                _add(pos, student.abroad_country)
-                break
     hits.sort(key=lambda h: h[0])
     return [name for _, name in hits]
 
@@ -151,25 +144,14 @@ def lookup(db: Session, content: str, student: StudentInfo | None = None) -> dic
         (cat for cat, words in TOPIC_KEYWORDS.items() if any(w in text for w in words)),
         None,
     )
-    for country in countries:
-        if policy is None:
-            policies = life_service.list_policies(db, country=country)
-            if policies:
-                policy = policies[0]
-        if not life_items:
-            rows = life_service.list_knowledge(
-                db, country=country, category=blocked_category
-            )
-            if not rows:
-                rows = life_service.list_knowledge(db, country=country)
-            # 优先标题含话题词的条目
-            rows.sort(
-                key=lambda k: 0
-                if any(w in (k.get("title") or "") for w in TOPIC_KEYWORDS.get(blocked_category or "", ()))
-                else 1
-            )
-            life_items = rows[:2]
+    verified = evidence.from_text(db,text,countries,schools)
+    if len(countries)==1 and blocked_category and blocked_category!="emergency" and not verified:
+        rows=life_service.list_knowledge(db,country=countries[0],category=blocked_category)
+        words=[w for w in TOPIC_KEYWORDS[blocked_category] if w in text]
+        ranked=[(sum(w in (r["title"]+" "+r["content"]) for w in words),r) for r in rows]
+        life_items=[r for n,r in sorted(ranked,key=lambda pair:-pair[0]) if n][:2]
     return {
+        "evidence":verified,
         "countries": countries,
         "schools": [row.name for row in schools],
         "school_items": school_items,
@@ -192,6 +174,10 @@ def build_push(
     if intent and (intent.startswith("agent_") or intent in ("human_handover", "leave_request", "feedback_submit", "referral")):
         return None
     info = lookup(db, content, student)
+    if info.get("evidence"):
+        result=info["evidence"]
+        return {"countries":info["countries"],"schools":info["schools"],"text":result["answer"],
+                "evidence":result,"sources":result["sources"]}
     if not info["countries"] and not info["school_items"]:
         return None
 
@@ -199,7 +185,7 @@ def build_push(
     for school in info["school_items"][:2]:
         place = school["country"] + (f"·{school['city']}" if school.get("city") else "")
         detail = _snippet(school.get("summary") or school.get("content"))
-        lines.append(f"【院校】{school['name']}（{place}）：{detail}")
+        lines.append(f"【院校资料，来源待复核】{school['name']}（{place}）：{detail}")
 
     policy = info.get("policy")
     # 生活/政策类回复已给出对应内容时，不重复推政策与生活条目

@@ -21,6 +21,17 @@ logger = logging.getLogger("qimei.migrations")
 
 # 已有表需要补充的列（齐镁 Owner 表 + 本服务自建旧表），启动时自动 ALTER
 EXTRA_COLUMNS: dict[str, dict[str, str]] = {
+    "student_chat_message": {"memory_excluded": "INT"},
+    "student_chat_session": {"preferred_language": "VARCHAR(16)", "memory_after_id": "BIGINT"},
+    "student_application_task": {"origin_key": "VARCHAR(80)"},
+    "student_material": {"task_id": "BIGINT"},
+    "student_email_digest": {"task_id": "BIGINT"},
+    "student_custom_reminder": {"timezone": "VARCHAR(40) NOT NULL DEFAULT 'Asia/Shanghai'"},
+    "student_offer": {'revision': 'INT NOT NULL DEFAULT 1'},
+    "student_stage_deliverable": {'revision': 'INT NOT NULL DEFAULT 1'},
+    "student_application_email": {'revision': 'INT NOT NULL DEFAULT 1'},
+    "student_charge_item": {'revision': 'INT NOT NULL DEFAULT 1', 'currency': "VARCHAR(3) NOT NULL DEFAULT 'CNY'", 'decision': 'VARCHAR(16)', 'terms_version': 'INT NOT NULL DEFAULT 1'},
+    "student_service_contract": {'revision': 'INT NOT NULL DEFAULT 1', 'currency': "VARCHAR(3) NOT NULL DEFAULT 'CNY'", 'decision': 'VARCHAR(16)'},
     "student_psych_alert": {
         "is_false_positive": "INT NOT NULL DEFAULT 0",
         "emotion_degree": "VARCHAR(16)",
@@ -75,6 +86,22 @@ EXTRA_COLUMNS: dict[str, dict[str, str]] = {
     },
     "student_guardian_authorization": {
         "visible_scopes": "JSON",
+    },
+    "student_chat_session_summary": {
+        "summary_json": "JSON",
+        "curated_through_message_id": "BIGINT NOT NULL DEFAULT 0",
+    },
+    "student_memory": {
+        "candidate_reason": "VARCHAR(200)",
+        "confirmed_at": "DATETIME",
+    },
+    "student_ai_usage_log": {
+        "context_chars": "INT NOT NULL DEFAULT 0",
+        "context_tokens": "INT NOT NULL DEFAULT 0",
+        "memory_count": "INT NOT NULL DEFAULT 0",
+        "summary_chars": "INT NOT NULL DEFAULT 0",
+        "prompt_cache_hit_tokens": "INT NOT NULL DEFAULT 0",
+        "prompt_cache_miss_tokens": "INT NOT NULL DEFAULT 0",
     },
 }
 

@@ -51,7 +51,8 @@ def knowledge_detail(
     k = db.get(OverseasLifeKnowledge, knowledge_id)
     if k is None or (k.status or 0) != 1:
         raise ApiError("知识条目不存在", code=4001, http_status=404)
-    return ok(life_service.knowledge_to_dict(k))
+    from services.evidence import guide_reviews
+    return ok(life_service.knowledge_to_dict(k, guide_reviews(db, [k]).get(k.id)))
 
 
 @router.get("/emergency")
@@ -239,7 +240,7 @@ def forum_create_post(
     db: Session = Depends(get_db),
 ):
     student = require_own_student(db, user)
-    ip_country = life_service.resolve_ip_country(_client_ip(request), student.abroad_country)
+    ip_country = None
     return ok(life_service.create_forum_post(db, student, user, body.model_dump(), ip_country))
 
 
@@ -275,7 +276,7 @@ def forum_create_reply(
     db: Session = Depends(get_db),
 ):
     student = require_own_student(db, user)
-    ip_country = life_service.resolve_ip_country(_client_ip(request), student.abroad_country)
+    ip_country = None
     return ok(life_service.create_forum_reply(db, student, user, post_id, body.content, ip_country))
 
 
@@ -330,3 +331,7 @@ def private_send(
 ):
     student = require_own_student(db, user)
     return ok(life_service.send_private_message(db, student, user, student_id, body.content))
+
+@router.post("/community-actions")
+def community_actions(body: dict, user: AuthUser = Depends(require_student_user), db: Session = Depends(get_db)):
+    return ok(life_service.community_action(db,require_own_student(db,user),body))

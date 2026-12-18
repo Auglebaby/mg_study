@@ -27,6 +27,7 @@ from deps import (
     resolve_student,
 )
 from exceptions import ApiError
+from services.decision_service import claim, check_application
 from models import (
     ApplicationProgress,
     StudentAccessLog,
@@ -50,6 +51,7 @@ from models import (
     SysRole,
     SysUser,
 )
+from services import notification_service as delivery
 from utils import mask_contact, now, to_iso, today
 
 TASK_TYPES = {
@@ -557,6 +559,10 @@ def application_to_dict(db: Session, row: ApplicationProgress, user: AuthUser, d
         if "progress" not in scopes:
             for field in ("progress_detail", "next_action", "stage"):
                 data.pop(field, None)
+    if "progress" in scopes:
+        from services.progress_service import compute_sla
+        data.update(source="application_progress", last_change=to_iso(row.update_time or row.create_time),
+                    hard_deadline=to_iso(row.deadline), estimated_at=None, update_sla=compute_sla(row))
     data.update(_application_summary_counts(db, row, tasks, scopes))
     if detail:
         events = db.scalars(
@@ -867,32 +873,27 @@ def update_task(db: Session, user: AuthUser, task_id: int, data: dict) -> dict:
     return {"task": task_to_dict(db, row, user)}
 
 
-def scan_task_reminders(db: Session) -> dict:
+def scan_task_reminders(db: Session, *, current: datetime | None = None) -> dict:
     """定时扫描任务：即将到期/已逾期未完成任务提醒负责人，每日最多一次。"""
-    t = today()
+    current = current or now()
+    t = current.date()
     rows = db.scalars(
         select(StudentApplicationTask).where(
             StudentApplicationTask.status.in_(["todo", "in_progress"]),
             StudentApplicationTask.due_at.is_not(None),
-            StudentApplicationTask.due_at <= now() + timedelta(days=1),
+            StudentApplicationTask.due_at <= current + timedelta(days=1),
             or_(StudentApplicationTask.reminder_sent_date.is_(None), StudentApplicationTask.reminder_sent_date != t),
-        ).limit(500)
+        ).order_by(StudentApplicationTask.id)
     ).all()
-    sent = 0
+    stats = delivery.counters()
     for row in rows:
         if not _can_notify_owner(db, row):
+            stats["skipped"] += 1
             continue
-        overdue = row.due_at < now()
-        _notify(
-            db, row.owner_id, "task_reminder",
-            "任务已逾期" if overdue else "任务即将到期",
-            f"{row.title}（截止 {to_iso(row.due_at)}）",
-            related_type="task", related_id=row.id,
-        )
-        row.reminder_sent_date = t
-        sent += 1
+        status = delivery.submit(db, "task_reminder", row.id, row.student_id, row.owner_id, current)
+        stats[status] += 1
     db.commit()
-    return {"scanned": len(rows), "sent": sent}
+    return {"scanned": len(rows), **stats}
 
 
 # ============================================================
@@ -903,6 +904,9 @@ def material_to_dict(db: Session, row: StudentMaterial) -> dict:
         "id": row.id,
         "student_id": row.student_id,
         "application_id": row.application_id,
+        "task_id": row.task_id, "submission_method": "提交材料链接或说明",
+        "declaration_target": {"target_type":"material","target_id":row.id,"version_no":row.version_no}
+        if row.is_current and row.verify_status != "issue" else None,
         "material_type": row.material_type,
         "material_type_label": MATERIAL_TYPES.get(row.material_type, row.material_type),
         "title": row.title,
@@ -948,21 +952,45 @@ def create_material(db: Session, user: AuthUser, data: dict) -> dict:
         application_id = app.id
     previous = None
     if data.get("previous_id"):
-        previous = db.get(StudentMaterial, int(data["previous_id"]))
+        previous = db.get(StudentMaterial, int(data["previous_id"]), with_for_update=True, populate_existing=True)
         if previous is None or previous.student_id != student.id:
             raise ApiError("原版本材料不存在", code=4001, http_status=404)
+    if not any(str(data.get(k) or "").strip() for k in ("file_url","content")):
+        raise ApiError("请提交材料链接或说明", http_status=400)
+    if data.get("file_url") and not str(data["file_url"]).lower().startswith(("https://","http://")):
+        raise ApiError("材料链接需为 HTTP 或 HTTPS 地址", http_status=400)
+    task_id = data.get("task_id") or (previous.task_id if previous else None)
+    if previous and previous.task_id and previous.task_id != task_id:
+        raise ApiError("同一材料的重交版本不得更换任务", http_status=409)
+    task = db.get(StudentApplicationTask, task_id, with_for_update=True, populate_existing=True) if task_id else None
+    if task_id:
+        if (not task or task.student_id != student.id or
+                user.is_student and (task.owner_id != user.id or not _public_task(task))):
+            raise ApiError("任务不可用", http_status=403)
+        if application_id is None:
+            application_id = task.application_id
+        if task.application_id != application_id:
+            raise ApiError("任务所属申请不匹配",http_status=400)
+    if previous:
+        if "application_id" not in data and not task:
+            application_id = previous.application_id
+        if (not previous.is_current or previous.application_id != application_id or
+                previous.material_type != data.get("material_type",previous.material_type)):
+            raise ApiError("原材料已被替换或项目、类型不一致",http_status=409)
     row = StudentMaterial(
+        task_id=task_id,
         student_id=student.id,
         application_id=application_id,
-        material_type=str(data.get("material_type") or "other"),
+        material_type=str(data.get("material_type") or (previous.material_type if previous else "other")),
         title=str(data.get("title") or "").strip(),
         version_no=(previous.version_no + 1) if previous else 1,
         file_url=data.get("file_url"),
         content=data.get("content"),
-        source=str(data.get("source") or ("student" if user.id == student.user_id else "consultant")),
+        source="student" if user.id == student.user_id else "consultant",
         verify_status="pending",
         submit_status="not_submitted",
-        submit_deadline=_parse_date(data.get("submit_deadline")),
+        submit_deadline=(task.due_at.date() if task and task.due_at else _parse_date(data.get("submit_deadline"))
+                         or (previous.submit_deadline if previous else None)),
         is_current=1,
         previous_id=previous.id if previous else None,
         uploaded_by=user.id,
@@ -983,14 +1011,26 @@ def create_material(db: Session, user: AuthUser, data: dict) -> dict:
 
 def verify_material(db: Session, user: AuthUser, material_id: int, data: dict) -> dict:
     _require_staff_user(user)
-    row = db.get(StudentMaterial, material_id)
+    row = db.get(StudentMaterial, material_id, with_for_update=True, populate_existing=True)
     if row is None:
         raise ApiError("材料不存在", code=4001, http_status=404)
     student = _get_student(db, row.student_id)
     require_student_access(db, user, student)
+    if not row.is_current:
+        raise ApiError("请核验最新版本",http_status=409)
     status = str(data.get("verify_status") or row.verify_status)
     if status not in ("pending", "verified", "issue"):
         raise ApiError("核验状态不合法", code=4001, http_status=400)
+    if status == "issue" and row.task_id:
+        task = db.get(StudentApplicationTask, row.task_id, with_for_update=True, populate_existing=True)
+        if (task and task.student_id == student.id and task.application_id == row.application_id
+                and task.owner_id == student.user_id and task.task_type == "material"
+                and task.status == "done" and _public_task(task)):
+            task.status = "todo"
+            task.completed_at = task.reminder_sent_date = None
+            _operation(db, user, student.id, "student_application_task", task.id, "material_returned",
+                       "材料退回，等待补交", row.application_id)
+        row.submit_status = "not_submitted"
     row.verify_status = status
     row.verify_note = data.get("verify_note", row.verify_note)
     if "submit_status" in data:
@@ -1020,6 +1060,7 @@ def _email_auth_to_dict(row: StudentApplicationEmail) -> dict:
         "application_id": row.application_id,
         "email_address_masked": mask_contact(row.email_address),
         "owner_type": row.owner_type,
+        "revision": row.revision,
         "authorization_status": row.authorization_status,
         "authorization_scope": row.authorization_scope,
         "authorized_by": row.authorized_by,
@@ -1045,6 +1086,9 @@ def create_email_auth(db: Session, user: AuthUser, data: dict) -> dict:
     email_address = str(data.get("email_address") or "").strip()
     if "@" not in email_address:
         raise ApiError("请填写有效的申请邮箱地址", code=4001, http_status=400)
+    check_application(db, student.id, data.get("application_id"))
+    if data.get("authorization_status", "pending") != "pending":
+        raise ApiError("请先登记邮箱，再由本人核对授权范围", http_status=403)
     row = StudentApplicationEmail(
         student_id=student.id,
         application_id=data.get("application_id"),
@@ -1052,8 +1096,8 @@ def create_email_auth(db: Session, user: AuthUser, data: dict) -> dict:
         owner_type="student",
         authorization_status=str(data.get("authorization_status") or "pending"),
         authorization_scope=data.get("authorization_scope") or "协助查看申请往来、同步重要截止/面试/补件信息",
-        authorized_by=user.id if user.id == student.user_id else None,
-        authorized_at=now() if user.id == student.user_id else None,
+        authorized_by=None,
+        authorized_at=None,
         note=data.get("note"),
         created_by=user.id,
     )
@@ -1074,18 +1118,26 @@ def update_email_auth(db: Session, user: AuthUser, auth_id: int, data: dict) -> 
         raise ApiError("申请邮箱授权不存在", code=4001, http_status=404)
     student = _get_student(db, row.student_id)
     require_student_access(db, user, student)
-    if data.get("authorization_status"):
-        status = str(data["authorization_status"])
-        if status not in ("pending", "authorized", "revoked"):
-            raise ApiError("授权状态不合法", code=4001, http_status=400)
+    status = data.get("authorization_status")
+    if status and (not user.is_student or student.user_id != user.id):
+        raise ApiError("仅学生本人可决定授权", http_status=403)
+    if status and status not in ("authorized", "revoked"):
+        raise ApiError("不支持该授权状态", http_status=400)
+    scope = str(data.get("authorization_scope", row.authorization_scope) or "").strip()
+    changed = scope != row.authorization_scope
+    if status == "authorized" and (changed or not scope):
+        raise ApiError("范围变动后请重新查看并授权", http_status=409)
+    claim(db, row, data, required=status == "authorized")
+    if changed:
+        row.authorization_scope = scope
+        row.authorization_status = "pending"
+        row.authorized_by = row.authorized_at = None
+    if status == "authorized":
+        row.authorized_by, row.authorized_at, row.revoked_at = user.id, now(), None
+    if status == "revoked":
+        row.revoked_at = now()
+    if status:
         row.authorization_status = status
-        if status == "authorized":
-            row.authorized_by = user.id
-            row.authorized_at = now()
-        elif status == "revoked":
-            row.revoked_at = now()
-    if "authorization_scope" in data:
-        row.authorization_scope = data.get("authorization_scope")
     if "note" in data:
         row.note = data.get("note")
     _operation(db, user, student.id, "student_application_email", row.id, "update", row.authorization_status)
@@ -1099,6 +1151,7 @@ def digest_to_dict(row: StudentEmailDigest) -> dict:
         "id": row.id,
         "student_id": row.student_id,
         "application_id": row.application_id,
+        "task_id": row.task_id, "receipt": "read" if row.acknowledged else "unread",
         "email_account_masked": row.email_account_masked,
         "subject": row.subject,
         "sender_masked": row.sender_masked,
@@ -1129,10 +1182,19 @@ def list_email_digests(db: Session, user: AuthUser, student_id: int | None = Non
 def create_email_digest(db: Session, user: AuthUser, data: dict) -> dict:
     _require_staff_user(user)
     student = _resolve_student(db, user, data.get("student_id"))
+    auth = db.scalar(select(StudentApplicationEmail).where(
+        StudentApplicationEmail.id == data.get("related_email_id"),
+        StudentApplicationEmail.student_id == student.id).with_for_update().execution_options(populate_existing=True))
+    if (not auth or auth.authorization_status != "authorized" or not auth.authorized_at
+            or auth.authorized_by != student.user_id or auth.revoked_at or not auth.authorization_scope
+            or auth.application_id != data.get("application_id")
+            or data.get("email_account", auth.email_address) != auth.email_address):
+        raise ApiError("需关联有效的本人邮箱授权及同一申请", http_status=403)
+    check_application(db, student.id, auth.application_id)
     row = StudentEmailDigest(
         student_id=student.id,
         application_id=data.get("application_id"),
-        email_account_masked=mask_contact(data.get("email_account")),
+        email_account_masked=mask_contact(auth.email_address),
         subject=str(data.get("subject") or "").strip(),
         sender_masked=mask_contact(data.get("sender")),
         category=str(data.get("category") or "other"),
@@ -1140,29 +1202,42 @@ def create_email_digest(db: Session, user: AuthUser, data: dict) -> dict:
         body_excerpt=data.get("body_excerpt"),
         received_at=_parse_dt(data.get("received_at")) or now(),
         action_required=int(bool(data.get("action_required"))),
-        source=str(data.get("source") or "manual"),
+        source="manual",
         related_email_id=data.get("related_email_id"),
     )
     if not row.subject:
         raise ApiError("缺少邮件主题", code=4001, http_status=400)
     db.add(row)
     db.flush()
+    if row.action_required and row.category == "material":
+        due = _parse_dt(data.get("due_at"))
+        if not row.application_id or not due:
+            raise ApiError("补件要求需指定申请及截止时间 due_at", http_status=400)
+        task = StudentApplicationTask(student_id=student.id, application_id=row.application_id, owner_id=student.user_id,
+            task_type="material", title=row.subject, due_at=due, origin_key=f"email:{row.id}", created_by=user.id)
+        db.add(task)
+        db.flush()
+        row.task_id = task.id
     _operation(db, user, student.id, "student_email_digest", row.id, "create", row.subject, row.application_id)
     sid = _student_user_id(db, student.id)
-    _notify(db, sid, "email_digest", f"申请邮箱重要往来：{row.subject}", row.summary or "有一封与申请相关的重要邮件摘要，请查看。", related_id=row.id)
+    _notify(db, sid, "email_digest", "有新的申请邮件摘要",
+            "请登录查看相关要求和截止时间。" if row.task_id else "请登录查看邮件摘要。",
+            related_type="task" if row.task_id else None, related_id=row.task_id or row.id)
     db.commit()
     db.refresh(row)
     return {"digest": digest_to_dict(row)}
 
 
 def ack_email_digest(db: Session, user: AuthUser, digest_id: int) -> dict:
-    row = db.get(StudentEmailDigest, digest_id)
+    row = db.get(StudentEmailDigest, digest_id, with_for_update=True, populate_existing=True)
     if row is None:
         raise ApiError("邮件摘要不存在", code=4001, http_status=404)
     student = _get_student(db, row.student_id)
     require_student_access(db, user, student)
-    if student.user_id != user.id and not user.is_manager:
+    if not user.is_student or student.user_id != user.id:
         raise ApiError("仅学生本人可确认已读", code=4001, http_status=403)
+    if row.acknowledged and row.acknowledged_by == user.id:
+        return {"digest": digest_to_dict(row)}
     row.acknowledged = 1
     row.acknowledged_at = now()
     row.acknowledged_by = user.id
@@ -1327,7 +1402,7 @@ def confirm_communication_summary(db: Session, user: AuthUser, record_id: int, d
 def extract_todos_to_tasks(db: Session, user: AuthUser, record_id: int) -> dict:
     """把已人工确认纪要中的待办转成任务草稿（AI 派生写入需审计）。"""
     _require_staff_user(user)
-    row = db.get(StudentCommunicationRecord, record_id)
+    row = db.get(StudentCommunicationRecord,record_id,with_for_update=True,populate_existing=True)
     if row is None:
         raise ApiError("沟通记录不存在", code=4001, http_status=404)
     if not row.ai_summary_confirmed:
@@ -1343,11 +1418,15 @@ def extract_todos_to_tasks(db: Session, user: AuthUser, record_id: int) -> dict:
         action_type="ai_todo_extract",
     )
     created = []
-    for title in todos[:10]:
+    from hashlib import sha256
+    for title in dict.fromkeys(t.strip() for t in todos[:10]):
+        origin = f"minutes:{row.id}:" + sha256(title.encode()).hexdigest()[:40]
+        if db.scalar(select(StudentApplicationTask.id).filter_by(student_id=student.id,origin_key=origin).with_for_update()):
+            continue
         task = StudentApplicationTask(
             student_id=student.id,
             application_id=row.application_id,
-            task_type="follow_up",
+            task_type="follow_up", origin_key=origin,
             title=title[:250],
             description=f"{_MINUTES_PREFIX}{row.id}《{row.title}》",
             owner_id=user.id,
@@ -1434,6 +1513,7 @@ def get_archive(db: Session, user: AuthUser, student_id: int | None = None) -> d
     contact = getattr(student_user, "contact_info", None) if student_user else None
     fees = fee_service.fees_overview(db, student.id)
     data = {
+        "generated_at": to_iso(now()),
         "student": {
             "id": student.id,
             "name": _student_display_name(db, student),
@@ -1565,7 +1645,7 @@ def list_guardian_authorizations(db: Session, user: AuthUser) -> dict:
             "relation": row.relation, "authorized_at": to_iso(row.authorized_at),
             "expires_at": to_iso(row.expires_at), **permissions,
         })
-    return {"items": items}
+    return {"items": items, "supported_scopes": sorted(GUARDIAN_SCOPES)}
 
 
 def update_guardian_scope(db: Session, user: AuthUser, auth_id: int, data: dict) -> dict:
@@ -1610,3 +1690,26 @@ def update_guardian_scope(db: Session, user: AuthUser, auth_id: int, data: dict)
     _operation(db, user, student.id, "student_guardian_authorization", row.id, "update_scope", str(permissions))
     db.commit()
     return {**permissions, "reopened_documents": reopened}
+
+def complete_own(db,user,key,data,departure=False):
+    from models import StudentPreDepartureItem
+    student=require_own_student(db,user)
+    model=StudentPreDepartureItem if departure else StudentApplicationTask
+    row=db.get(model,key,with_for_update=True,populate_existing=True)
+    if (not row or row.student_id != student.id or
+            (departure and not (row.source or "").startswith("offer:")) or
+            (not departure and (not _public_task(row) or row.owner_id != user.id))):
+        raise ApiError("仅本人可处理分配给自己的事项",http_status=403)
+    if row.status != "done":
+        if row.status not in ("pending","todo","in_progress"):
+            raise ApiError("当前事项不可完成",http_status=409)
+        if not departure:
+            if row.task_type == "material" and not db.scalar(select(StudentMaterial.id).filter_by(
+                    task_id=key,student_id=student.id,application_id=row.application_id,is_current=1)
+                    .where(StudentMaterial.verify_status != "issue")):
+                raise ApiError("请先提交对应材料",http_status=409)
+            row.result=str(data.get("result") or "")[:500]
+        row.status,row.completed_at="done",now()
+        _operation(db,user,student.id,model.__tablename__,key,"student_complete")
+        db.commit()
+    return {"id":key,"status":row.status,"completed_at":to_iso(row.completed_at)}

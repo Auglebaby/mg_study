@@ -19,6 +19,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     Enum,
+    Float,
     Index,
     Integer,
     JSON,
@@ -301,6 +302,9 @@ class IntentConfig(Base):
 # ============================================================
 class StudentChatSession(Base):
     __tablename__ = "student_chat_session"
+    # 清空摘要后仍须保留整理边界，不能从聊天原文复原已遗忘内容。
+    memory_after_id: Mapped[int | None] = mapped_column(BigInteger)
+    preferred_language: Mapped[str | None] = mapped_column(String(16))
 
     id: Mapped[int] = _id()
     student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
@@ -313,6 +317,7 @@ class StudentChatSession(Base):
 
 class StudentChatMessage(Base):
     __tablename__ = "student_chat_message"
+    memory_excluded: Mapped[int | None] = mapped_column(Integer)
 
     id: Mapped[int] = _id()
     session_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
@@ -431,6 +436,32 @@ class StudentDeadlineReminderLog(Base):
     create_time: Mapped[datetime] = _ct()
 
 
+class StudentNotifyEvent(Base):
+    """一个业务事件一行。每次实际提交的回包另存入出站记录。"""
+    __tablename__ = "student_notify_event"
+    __table_args__ = (Index("ix_notify_event_due", "status", "next_at"),)
+
+    id: Mapped[int] = _id()
+    event_key: Mapped[str] = mapped_column(String(160), unique=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    source_id: Mapped[int] = mapped_column(BigInteger)
+    student_id: Mapped[int] = mapped_column(BigInteger)
+    user_id: Mapped[int] = mapped_column(BigInteger)
+    event_day: Mapped[date] = mapped_column(Date)
+    days_before: Mapped[int | None] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_at: Mapped[datetime | None] = mapped_column(DateTime)
+    outbox_id: Mapped[int | None] = mapped_column(BigInteger)
+    log_id: Mapped[int | None] = mapped_column(BigInteger, unique=True)
+    is_mock: Mapped[int] = mapped_column(Integer)
+    receipts: Mapped[list] = mapped_column(JSON, default=list)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+    __mapper_args__ = {"version_id_col": revision}
+
+
 class StudentNotifyOutbox(Base):
     """本服务调用文浩通知中心的出站记录（Mock 阶段也留痕便于演示）。"""
 
@@ -533,6 +564,7 @@ class StudentCustomReminder(Base):
     """学生自定义提醒（如“明天早上提醒我交材料”）及考试倒计时提醒。"""
 
     __tablename__ = "student_custom_reminder"
+    timezone: Mapped[str] = mapped_column(String(40), default="Asia/Shanghai")
 
     id: Mapped[int] = _id()
     student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
@@ -807,6 +839,7 @@ class StudentApplicationTask(Base):
     """申请任务/待办：负责人、截止时间、状态、操作记录（AI 纪要可生成待办草稿）。"""
 
     __tablename__ = "student_application_task"
+    origin_key: Mapped[str | None] = mapped_column(String(80))
 
     id: Mapped[int] = _id()
     student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
@@ -831,6 +864,7 @@ class StudentMaterial(Base):
     """申请材料库：成绩单/语言成绩/推荐信等，版本管理 + 来源 + 核验与提交状态。"""
 
     __tablename__ = "student_material"
+    task_id: Mapped[int | None] = mapped_column(BigInteger)
 
     id: Mapped[int] = _id()
     student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
@@ -856,6 +890,7 @@ class StudentApplicationEmail(Base):
     """申请邮箱协作授权：学生保留邮箱主体控制权，顾问经授权协助并同步重要往来。"""
 
     __tablename__ = "student_application_email"
+    revision: Mapped[int] = mapped_column(Integer, default=1)
 
     id: Mapped[int] = _id()
     student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
@@ -877,6 +912,7 @@ class StudentEmailDigest(Base):
     """申请邮箱重要往来摘要（截止/面试/补件/Offer 等），学生可确认已读。"""
 
     __tablename__ = "student_email_digest"
+    task_id: Mapped[int | None] = mapped_column(BigInteger)
 
     id: Mapped[int] = _id()
     student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
@@ -1007,6 +1043,7 @@ class StudentStageDeliverable(Base):
     """各阶段交付物与验收标准（学生验收）。"""
 
     __tablename__ = "student_stage_deliverable"
+    revision: Mapped[int] = mapped_column(Integer, default=1)
 
     id: Mapped[int] = _id()
     student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
@@ -1029,6 +1066,7 @@ class StudentOffer(Base):
     """Offer 管理：录取结果、押金/接受截止、奖学金、学生决定。"""
 
     __tablename__ = "student_offer"
+    revision: Mapped[int] = mapped_column(Integer, default=1)
 
     id: Mapped[int] = _id()
     student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
@@ -1122,6 +1160,9 @@ class StudentServiceContract(Base):
     """服务合同与收费透明：包含/不包含、额外收费触发、第三方费用、退款与验收标准。"""
 
     __tablename__ = "student_service_contract"
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    currency: Mapped[str] = mapped_column(String(3), default="CNY")
+    decision: Mapped[str | None] = mapped_column(String(16))
 
     id: Mapped[int] = _id()
     student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
@@ -1155,6 +1196,10 @@ class StudentChargeItem(Base):
     """费用明细：服务/第三方/额外收费；额外收费须事前告知并经学生确认。"""
 
     __tablename__ = "student_charge_item"
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    currency: Mapped[str] = mapped_column(String(3), default="CNY")
+    decision: Mapped[str | None] = mapped_column(String(16))
+    terms_version: Mapped[int] = mapped_column(Integer, default=1)
 
     id: Mapped[int] = _id()
     contract_id: Mapped[int | None] = mapped_column(BigInteger)
@@ -1287,6 +1332,13 @@ class StudentAiUsageLog(Base):
     completion_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     latency_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     error: Mapped[str | None] = mapped_column(String(300))
+    # P2 上下文与缓存命中指标（上下文长度、召回条数、摘要长度、缓存命中/未命中 token）
+    context_chars: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    context_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    memory_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    summary_chars: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    prompt_cache_hit_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    prompt_cache_miss_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     create_time: Mapped[datetime] = _ct()
 
 
@@ -1321,8 +1373,118 @@ class StudentChatFeedback(Base):
     update_time: Mapped[datetime] = _ut()
 
 
+class StudentChatSessionSummary(Base):
+    """学生助手会话滚动摘要：会话级、规则提取，供后续对话装配上下文。"""
+
+    __tablename__ = "student_chat_session_summary"
+
+    id: Mapped[int] = _id()
+    session_id: Mapped[int] = mapped_column(BigInteger, nullable=False, unique=True, index=True)
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # 结构化摘要（目标/待办/偏好/事实/近期），规则或后续模型升级均落此字段
+    summary_json: Mapped[dict | None] = mapped_column(JSON)
+    through_message_id: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    # 记忆候选提取已经处理到的消息 id（异步扫描游标）
+    curated_through_message_id: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    message_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="rule")
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
+class StudentMemory(Base):
+    """学生助手通用长期记忆：仅存学生明确表达/可确认的偏好、目标、事实与经历。
+
+    心理/高危内容不进入本表；检索与查看必须按 student_id 隔离。
+    """
+
+    __tablename__ = "student_memory"
+
+    id: Mapped[int] = _id()
+    student_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, default="fact")
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    source: Mapped[str] = mapped_column(String(24), nullable=False, default="user_explicit")
+    source_message_id: Mapped[int | None] = mapped_column(BigInteger, index=True)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
+    importance: Mapped[float] = mapped_column(Float, nullable=False, default=0.5)
+    sensitivity: Mapped[str] = mapped_column(String(16), nullable=False, default="normal")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active", index=True)
+    valid_from: Mapped[datetime | None] = mapped_column(DateTime)
+    valid_to: Mapped[datetime | None] = mapped_column(DateTime)
+    supersedes_id: Mapped[int | None] = mapped_column(BigInteger)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # 候选记忆：proposed 待学生确认；确认时间与候选原因便于追溯
+    candidate_reason: Mapped[str | None] = mapped_column(String(200))
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    last_recalled_at: Mapped[datetime | None] = mapped_column(DateTime)
+    recall_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
 # 新表清单（用于启动迁移）
+class StudentDecision(Base):
+    """按对象版本留存本人确认时的条款。"""
+    __tablename__ = "student_decision"
+    id: Mapped[int] = _id()
+    student_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    actor_id: Mapped[int] = mapped_column(BigInteger)
+    object_type: Mapped[str] = mapped_column(String(32))
+    object_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    action: Mapped[str] = mapped_column(String(16))
+    snapshot: Mapped[dict] = mapped_column(JSON)
+    create_time: Mapped[datetime] = _ct()
+
+
+class StudentCarePreference(Base):
+    __tablename__ = "student_care_preference"
+    student_id: Mapped[int] = mapped_column(BigInteger,primary_key=True)
+    mode: Mapped[str] = mapped_column(String(16),default="normal")
+    quiet_start: Mapped[int] = mapped_column(Integer,default=22)
+    quiet_end: Mapped[int] = mapped_column(Integer,default=8)
+    timezone: Mapped[str] = mapped_column(String(40),default="Asia/Shanghai")
+    use_scores: Mapped[int] = mapped_column(Integer,default=0)
+    skip_date: Mapped[date | None] = mapped_column(Date)
+    update_time: Mapped[datetime] = _ut()
+
+
+class StudentCommunityAction(Base):
+    __tablename__ = "student_community_action"
+    id: Mapped[int] = _id()
+    student_id: Mapped[int] = mapped_column(BigInteger,index=True)
+    action: Mapped[str] = mapped_column(String(16))
+    target_type: Mapped[str] = mapped_column(String(16))
+    target_id: Mapped[int] = mapped_column(BigInteger)
+    peer_id: Mapped[int | None] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(16),default="pending")
+    reason: Mapped[str | None] = mapped_column(String(300))
+    create_time: Mapped[datetime] = _ct()
+
+
+class StudentKnowledgeEvidence(Base):
+    """已复核的证据段。未核实内容和旧版生活经验不自动入库。"""
+    __tablename__="student_knowledge_evidence"
+    id: Mapped[int] = _id()
+    country: Mapped[str] = mapped_column(String(64), index=True)
+    school: Mapped[str | None] = mapped_column(String(128),index=True)
+    project: Mapped[str | None] = mapped_column(String(128),index=True)
+    intake: Mapped[str | None] = mapped_column(String(32),index=True)
+    topic: Mapped[str] = mapped_column(String(32),index=True)
+    audience: Mapped[str] = mapped_column(String(255))
+    excerpt: Mapped[str] = mapped_column(Text)
+    version: Mapped[int] = mapped_column(Integer,index=True)
+    source_url: Mapped[str] = mapped_column(String(512))
+    reviewed_on: Mapped[date] = mapped_column(Date)
+    valid_until: Mapped[date] = mapped_column(Date)
+
+
 NEW_TABLES = [
+    StudentKnowledgeEvidence,
+    StudentCarePreference, StudentCommunityAction,
+    StudentDecision,
     StudentChatSession,
     StudentChatMessage,
     StudentHighRiskAlert,
@@ -1332,6 +1494,7 @@ NEW_TABLES = [
     StudentDeadlineSetting,
     StudentDeadlineReminderLog,
     StudentNotifyOutbox,
+    StudentNotifyEvent,
     EmotionKnowledge,
     WellbeingContent,
     StudentChatFlow,
@@ -1379,4 +1542,7 @@ NEW_TABLES = [
     StudentAiUsageLog,
     StudentKnowledgeGap,
     StudentChatFeedback,
+    # 学生助手上下文与记忆
+    StudentChatSessionSummary,
+    StudentMemory,
 ]

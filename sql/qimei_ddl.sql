@@ -876,3 +876,216 @@ CREATE TABLE IF NOT EXISTS `student_life_forum_reply` (
   KEY `ix_student_life_forum_reply_student_id` (`student_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- 学生助手上下文与长期记忆：会话滚动摘要
+CREATE TABLE IF NOT EXISTS `student_chat_session_summary` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `session_id` bigint NOT NULL,
+  `student_id` bigint NOT NULL,
+  `summary` text COLLATE utf8mb4_unicode_ci NOT NULL,
+  `summary_json` json DEFAULT NULL,
+  `through_message_id` bigint NOT NULL DEFAULT 0,
+  `curated_through_message_id` bigint NOT NULL DEFAULT 0,
+  `message_count` int NOT NULL DEFAULT 0,
+  `source` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'rule',
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `ix_student_chat_session_summary_session_id` (`session_id`),
+  KEY `ix_student_chat_session_summary_student_id` (`student_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 学生助手通用长期记忆（心理/高危内容不入此表）
+CREATE TABLE IF NOT EXISTS `student_memory` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `student_id` bigint NOT NULL,
+  `kind` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'fact',
+  `content` text COLLATE utf8mb4_unicode_ci NOT NULL,
+  `source` varchar(24) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'user_explicit',
+  `source_message_id` bigint DEFAULT NULL,
+  `confidence` float NOT NULL DEFAULT 1,
+  `importance` float NOT NULL DEFAULT 0.5,
+  `sensitivity` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'normal',
+  `status` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'active',
+  `valid_from` datetime DEFAULT NULL,
+  `valid_to` datetime DEFAULT NULL,
+  `supersedes_id` bigint DEFAULT NULL,
+  `expires_at` datetime DEFAULT NULL,
+  `candidate_reason` varchar(200) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `confirmed_at` datetime DEFAULT NULL,
+  `last_recalled_at` datetime DEFAULT NULL,
+  `recall_count` int NOT NULL DEFAULT 0,
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `ix_student_memory_student_id` (`student_id`),
+  KEY `ix_student_memory_source_message_id` (`source_message_id`),
+  KEY `ix_student_memory_status` (`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 学生助手大模型兜底调用台账（含上下文/缓存指标）
+CREATE TABLE IF NOT EXISTS `student_ai_usage_log` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `student_id` bigint NOT NULL,
+  `scene` varchar(40) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `model` varchar(80) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '',
+  `success` int NOT NULL DEFAULT 0,
+  `prompt_tokens` int NOT NULL DEFAULT 0,
+  `completion_tokens` int NOT NULL DEFAULT 0,
+  `latency_ms` int NOT NULL DEFAULT 0,
+  `error` varchar(300) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `context_chars` int NOT NULL DEFAULT 0,
+  `context_tokens` int NOT NULL DEFAULT 0,
+  `memory_count` int NOT NULL DEFAULT 0,
+  `summary_chars` int NOT NULL DEFAULT 0,
+  `prompt_cache_hit_tokens` int NOT NULL DEFAULT 0,
+  `prompt_cache_miss_tokens` int NOT NULL DEFAULT 0,
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `ix_student_ai_usage_log_student_id` (`student_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 以下为 models.NEW_TABLES 中此前尚未写入 DDL 的既有扩展表（按当前模型补齐）
+CREATE TABLE IF NOT EXISTS `student_knowledge_evidence` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `country` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `school` varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `project` varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `intake` varchar(32) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `topic` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `audience` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `excerpt` text COLLATE utf8mb4_unicode_ci NOT NULL,
+  `version` int NOT NULL,
+  `source_url` varchar(512) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `reviewed_on` date NOT NULL,
+  `valid_until` date NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `ix_student_knowledge_evidence_country` (`country`),
+  KEY `ix_student_knowledge_evidence_school` (`school`),
+  KEY `ix_student_knowledge_evidence_project` (`project`),
+  KEY `ix_student_knowledge_evidence_intake` (`intake`),
+  KEY `ix_student_knowledge_evidence_topic` (`topic`),
+  KEY `ix_student_knowledge_evidence_version` (`version`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `student_care_preference` (
+  `student_id` bigint NOT NULL AUTO_INCREMENT,
+  `mode` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `quiet_start` int NOT NULL,
+  `quiet_end` int NOT NULL,
+  `timezone` varchar(40) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `use_scores` int NOT NULL,
+  `skip_date` date DEFAULT NULL,
+  `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`student_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `student_community_action` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `student_id` bigint NOT NULL,
+  `action` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `target_type` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `target_id` bigint NOT NULL,
+  `peer_id` bigint DEFAULT NULL,
+  `status` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `reason` varchar(300) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `ix_student_community_action_student_id` (`student_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `student_decision` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `student_id` bigint NOT NULL,
+  `actor_id` bigint NOT NULL,
+  `object_type` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `object_id` bigint NOT NULL,
+  `revision` int NOT NULL,
+  `action` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `snapshot` json NOT NULL,
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `ix_student_decision_student_id` (`student_id`),
+  KEY `ix_student_decision_object_id` (`object_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `student_notify_event` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `event_key` varchar(160) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `kind` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `source_id` bigint NOT NULL,
+  `student_id` bigint NOT NULL,
+  `user_id` bigint NOT NULL,
+  `event_day` date NOT NULL,
+  `days_before` int DEFAULT NULL,
+  `status` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `attempts` int NOT NULL,
+  `next_at` datetime DEFAULT NULL,
+  `outbox_id` bigint DEFAULT NULL,
+  `log_id` bigint DEFAULT NULL,
+  `is_mock` int NOT NULL,
+  `receipts` json NOT NULL,
+  `revision` int NOT NULL,
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `ix_student_notify_event_event_key` (`event_key`),
+  UNIQUE KEY `ix_student_notify_event_log_id` (`log_id`),
+  KEY `ix_notify_event_due` (`status`, `next_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `student_forum_private_message` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `sender_student_id` bigint NOT NULL,
+  `receiver_student_id` bigint NOT NULL,
+  `sender_username` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `content` text COLLATE utf8mb4_unicode_ci NOT NULL,
+  `sensitive_terms` varchar(500) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `ix_student_forum_private_message_sender_student_id` (`sender_student_id`),
+  KEY `ix_student_forum_private_message_receiver_student_id` (`receiver_student_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `overseas_school_knowledge` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `name` varchar(128) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `country` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `city` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `summary` varchar(512) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `content` text COLLATE utf8mb4_unicode_ci NOT NULL,
+  `keywords` varchar(512) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `status` int NOT NULL,
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `student_knowledge_gap` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `student_id` bigint NOT NULL,
+  `session_id` bigint DEFAULT NULL,
+  `question` text COLLATE utf8mb4_unicode_ci NOT NULL,
+  `topic` varchar(40) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `status` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `answer` text COLLATE utf8mb4_unicode_ci,
+  `handled_by` bigint DEFAULT NULL,
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `ix_student_knowledge_gap_student_id` (`student_id`),
+  KEY `ix_student_knowledge_gap_session_id` (`session_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `student_chat_feedback` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `message_id` bigint NOT NULL,
+  `student_id` bigint NOT NULL,
+  `rating` int NOT NULL,
+  `comment` varchar(500) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `ix_student_chat_feedback_message_id` (`message_id`),
+  KEY `ix_student_chat_feedback_student_id` (`student_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+

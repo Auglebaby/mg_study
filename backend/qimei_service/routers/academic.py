@@ -15,7 +15,7 @@ from deps import (
     require_teacher,
     resolve_student,
 )
-from exceptions import ok
+from exceptions import ApiError, ok
 from services import academic_service
 
 router = APIRouter(prefix="/academic", tags=["academic"])
@@ -170,6 +170,7 @@ class CustomReminderCreate(BaseModel):
     title: str
     remind_at: str
     repeat_rule: str = "once"
+    timezone: str = "Asia/Shanghai"
 
 
 @router.get("/custom-reminders")
@@ -191,14 +192,24 @@ def create_custom_reminder(
     user: AuthUser = Depends(require_student_user),
     db: Session = Depends(get_db),
 ):
+    from services import schedule
     student = require_own_student(db, user)
+    if body.timezone not in schedule.ZONES.values() or ":" not in body.remind_at:
+        raise ApiError("请提供支持的时区和当地具体时刻", http_status=400)
+    local = academic_service._parse_dt(body.remind_at, field="remind_at")
+    try:
+        when = schedule.storage(local, body.timezone)
+    except (schedule.ZoneInfoNotFoundError, OverflowError):
+        when = None
+    if when is None:
+        raise ApiError("时区数据缺失，或当地夏令时切换导致时刻无效或重复，请更换时间", http_status=400)
     return ok(
         academic_service.create_custom_reminder(
             db,
             student,
             title=body.title,
-            remind_at=body.remind_at,
-            repeat_rule=body.repeat_rule,
+            remind_at=when,
+            repeat_rule=body.repeat_rule, timezone=body.timezone,
         )
     )
 
@@ -269,6 +280,17 @@ def create_exam_application(
             exam_type=body.exam_type,
         )
     )
+
+
+@router.post("/exam-applications/{application_id}/cancel")
+def cancel_exam(application_id: int, user: AuthUser = Depends(require_student_user), db: Session = Depends(get_db)):
+    return ok(academic_service.change_exam(db, user, application_id, None))
+
+
+@router.post("/exam-applications/{application_id}/reschedule")
+def reschedule_exam(application_id: int, exam_date: str, user: AuthUser = Depends(require_student_user),
+                    db: Session = Depends(get_db)):
+    return ok(academic_service.change_exam(db, user, application_id, exam_date))
 
 
 @router.put("/exam-applications/{application_id}/status")

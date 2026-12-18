@@ -27,6 +27,7 @@ from models import (
     SysUser,
     WellbeingContent,
 )
+from services import assistant_policy as policy
 from utils import now, today
 
 logger = logging.getLogger("qimei.psych")
@@ -55,34 +56,8 @@ POSITIVE_KEYWORDS = [
 SEVERE_KEYWORDS = ["绝望", "崩溃", "撑不住", "没希望", "活着好累"]
 
 RISK_LABELS = {"low": "低风险", "medium": "中风险", "high": "高风险"}
-PSYCH_RESOURCES = [
-    {
-        "name": "全国24小时心理援助热线",
-        "phone": "12356",
-        "desc": "国家卫生健康委统一心理援助热线，24小时免费接听。",
-    },
-    {
-        "name": "北京心理危机研究与干预中心热线",
-        "phone": "010-82951332",
-        "desc": "24小时心理危机干预热线。",
-    },
-    {
-        "name": "希望24热线",
-        "phone": "400-161-9995",
-        "desc": "心理危机干预/生命教育公益热线。",
-    },
-    {
-        "name": "紧急情况",
-        "phone": "110 / 120",
-        "desc": "如你或身边的人有立即的生命危险，请直接拨打110、120或前往最近的医院急诊。",
-    },
-]
-
-AI_NOTICE = (
-    "我是AI学生智能助手，不能替代专业心理咨询或医疗诊断；"
-    "涉及生命安全风险时，我会启动人工介入（保密例外）：系统会通知你的班主任/责任老师尽快联系你，"
-    "必要时协助联系紧急救援。"
-)
+PSYCH_RESOURCES = [policy.emergency("")]
+AI_NOTICE = "AI 无法替代专业咨询或紧急救援。紧急情况下请直接联系当地紧急服务。"
 
 BUSINESS_RISK_RULES: dict[str, dict[str, Any]] = {
     "refund": {
@@ -117,7 +92,7 @@ def _max_risk(a: str | None, b: str | None) -> str:
 # ============================================================
 def analyze_emotion(content: str, db: Any = None) -> dict[str, Any]:
     """基于情绪知识库做关键词+程度分级判断（规则可解释，后台可维护词表）。"""
-    return _emotion_kb_analyze(content, db)
+    return _emotion_kb_analyze(policy.risk_text(content), db)
 
 
 def build_suggestions(tag: str, risk: str) -> list[str]:
@@ -127,8 +102,7 @@ def build_suggestions(tag: str, risk: str) -> list[str]:
     ]
     if risk == "high":
         return [
-            "你现在的状态需要立刻被关注：请第一时间联系你的班主任/责任老师，或拨打心理援助热线（12356、010-82951332）。",
-            "系统已通知责任老师进行人工介入，请保持电话/微信畅通；如你有伤害自己的冲动，请立即拨打 110/120 或前往最近医院急诊。",
+            "如有紧急危险，请立即联系当地紧急服务，不要等待系统回复。",
             "如果你身边有能陪伴的人，请现在告诉对方你需要陪伴，不要独自承受。",
         ]
     if risk == "medium":
@@ -150,8 +124,8 @@ def detect_business_risks(content: str) -> list[dict[str, Any]]:
     hits: list[dict[str, Any]] = []
     for risk_type, rule in BUSINESS_RISK_RULES.items():
         matched = [k for k in rule["keywords"] if k in text]
-        if matched:
-            reason = f"{rule['prefix']}：学生在对话中明确表示“{text[:200]}”"
+        if matched and policy.business_request(text, matched):
+            reason = f"学生提出{rule['label']}相关诉求，请核实。"
             hits.append(
                 {
                     "risk_type": risk_type,
@@ -159,7 +133,7 @@ def detect_business_risks(content: str) -> list[dict[str, Any]]:
                     "prefix": rule["prefix"],
                     "keywords": matched,
                     "reason": reason,
-                    "evidence": text[:500],
+                    "evidence": "",
                 }
             )
     return hits
@@ -402,7 +376,7 @@ def process_high_risk(
         if is_crisis:
             primary_prefix = "高危风险识别（自杀/自伤危机信号）"
             primary_reason = (
-                f"{primary_prefix}：学生在对话中表示“{content[:200]}”"
+                f"{primary_prefix}：请立即核实学生安全情况。"
                 f"（情绪程度：{analysis.get('emotion_degree') or '重度'}，关键词：{','.join(analysis.get('keywords') or [])}）"
             )
         else:
@@ -411,10 +385,6 @@ def process_high_risk(
                 f"{primary_prefix}：学生情绪评分 {analysis['emotion_score']} 分"
                 f"（{analysis['emotion_tag']}·{analysis.get('emotion_degree') or '重度'}），触发高危预警"
             )
-    elif business_risks:
-        # 退费/退学/家庭变故等业务高危同时纳入心理预警（与种子数据约定一致）
-        primary_prefix = business_risks[0]["prefix"]
-        primary_reason = business_risks[0]["reason"]
 
     new_business_alerts: list[StudentHighRiskAlert] = []
     if business_risks:
@@ -458,13 +428,13 @@ def process_high_risk(
             for risk in business_risks:
                 reasons.append(risk["reason"])
         reasons = list(dict.fromkeys(reasons))
-        source_type = "psych_crisis" if is_crisis else "business_risk"
+        source_type = "psych_crisis" if psych_alert else "business_risk"
         handover = open_handover(
             db,
             student,
             source_type=source_type,
             reason="；".join(reasons)[:2000],
-            detail=f"学生原话：{content[:500]}",
+            detail=None,
             operator_id=operator_id,
         )
         result["handover"] = handover
@@ -497,7 +467,7 @@ def process_high_risk(
                 content=(
                     f"已联系{'负责老师' if handover.get('target_role') == 'teacher' else '负责顾问/老师'}"
                     f"（{handover.get('target_name') or '工作人员'}），会尽快与你沟通。"
-                    "如你处于紧急危险中，请立即拨打 110/120 或心理援助热线 12356。"
+                    "如有紧急危险，请立即联系当地紧急服务。"
                 ),
                 target_url="/qimei/?view=chat",
                 channels=["system"],
@@ -662,23 +632,16 @@ def student_psych_overview(db: Session, student_id: int) -> dict[str, Any]:
     risk = profile.risk_level if profile else "low"
     return {
         "profile": {
-            "latest_emotion_tag": profile.latest_emotion_tag if profile else None,
-            "emotion_score": profile.emotion_score if profile else None,
-            "emotion_degree": profile.emotion_degree if profile else None,
             "last_interaction_time": profile.last_interaction_time.isoformat(sep=" ")
             if profile and profile.last_interaction_time
             else None,
-            "weekly_summary": profile.weekly_summary if profile else None,
         },
         "recent_records": [
             {
                 "id": r.id,
-                "emotion_tag": r.emotion_tag,
-                "emotion_score": r.emotion_score,
-                "emotion_degree": r.emotion_degree,
+                "self_report": r.interaction_content,
                 "record_date": r.record_date.isoformat() if r.record_date else None,
                 "create_time": r.create_time.isoformat(sep=" ") if r.create_time else None,
-                "keywords": r.trigger_keywords,
             }
             for r in records
         ],
@@ -759,7 +722,7 @@ def recent_score_check(db: Session, student: StudentInfo) -> dict[str, Any]:
 
 
 def build_mood_followup(db: Session, student: StudentInfo, analysis: dict[str, Any]) -> str | None:
-    """负面情绪出现时，先查最近成绩再生成追问（每次对话/每天最多一次）。"""
+    """负面情绪出现时，先检查关怀偏好及成绩使用许可（每次对话/每天最多一次）。"""
     tag = analysis.get("emotion_tag")
     risk = analysis.get("risk_level")
     if tag in ("积极", "平稳") or risk not in ("medium", "high"):
@@ -769,43 +732,13 @@ def build_mood_followup(db: Session, student: StudentInfo, analysis: dict[str, A
     profile = get_or_create_profile(db, student.id)
     if profile.last_mood_check_date == today():
         return None
-    check = recent_score_check(db, student)
-    if not check["has_scores"]:
-        question = (
-            f"听起来你现在有些{tag}，谢谢你愿意说出来。最近是遇到什么让你难受的事了吗？"
-            "是学业压力，还是生活里别的事情？愿意的话可以和我多说说。"
-        )
-    elif check["previous"] is not None:
-        latest = check["latest"]
-        previous = check["previous"]
-        if check["declined"]:
-            question = (
-                f"我刚刚查了一下你最近的成绩：{previous['course_name']} {previous['score']:g} 分，"
-                f"{latest['course_name']} {latest['score']:g} 分，最近这次比之前下降了。"
-                "是因为最近成绩不理想让你心情不好吗？"
-            )
-        elif check["below_pass"]:
-            question = (
-                f"我查到你最近一次{latest['course_name']}是 {latest['score']:g} 分，还没达到及格线。"
-                "是因为这次成绩没达标让你难受吗？"
-            )
-        else:
-            question = (
-                f"我查到你最近一次{latest['course_name']}是 {latest['score']:g} 分，没有下降。"
-                f"是什么事让你有些{tag}呢？愿意和我聊聊吗？"
-            )
-    else:
-        latest = check["latest"]
-        if check["below_pass"]:
-            question = (
-                f"我查到你{latest['course_name']}考了 {latest['score']:g} 分，还没达到及格线。"
-                "是因为这次成绩没达标让你心情不好吗？"
-            )
-        else:
-            question = (
-                f"我查到你{latest['course_name']}考了 {latest['score']:g} 分，成绩还不错。"
-                f"是什么事让你有些{tag}呢？"
-            )
+    from services import care_preferences as prefs
+    if not prefs.allowed(db, student.id, now(), profile.last_mood_check_date):
+        return None
+    preference = prefs.read(db,student.id)
+    question = "愿意聊聊最近发生了什么吗？也可以跳过这个问题。"
+    if preference["use_scores"] and recent_score_check(db, student)["has_scores"]:
+        question = "如果你愿意，我们可以一起梳理最近的学习记录，也可以聊别的事或跳过。"
     profile.last_mood_check_date = today()
     db.add(profile)
     db.flush()
@@ -921,16 +854,8 @@ def _pick_content(db: Session, content_type: str, country: str | None = None) ->
 
 
 def build_care_push(db: Session, country: str | None, *, greeting_text: str, include_video: bool = True) -> str:
-    """组合推送：问候 + 网络热梗 + 目标国家宣传短视频。"""
-    parts = [greeting_text]
-    meme = _pick_content(db, "meme", country=None)
-    if meme is not None:
-        parts.append(f"今日份轻松一下：{meme.content or meme.title}")
-    if include_video:
-        video = _pick_content(db, "video", country=country) or _pick_content(db, "video")
-        if video is not None:
-            parts.append(f"送你一段{country or ''}的宣传短视频：{video.title} {video.media_url or ''}".strip())
-    return "\n".join(p for p in parts if p).strip()
+    """关怀不夹带促销。"""
+    return greeting_text
 
 
 def run_silence_recall_scan(db: Session, *, days: int | None = None, current: datetime | None = None) -> dict[str, Any]:
@@ -1284,7 +1209,6 @@ def open_handover(
         {
             "student_id": student.id,
             "source_type": source_type,
-            "reason": reason,
             "handover_user_id": target.id if target else None,
             "handover_role": role,
         },
@@ -1304,34 +1228,23 @@ def open_handover(
     notified = False
     notification: dict[str, Any] | None = None
     if target is not None:
-        label = SOURCE_LABELS.get(source_type, source_type)
-        view = TARGET_VIEW.get(source_type, "risk")
-        role_label = {"teacher": "负责老师", "consultant": "负责顾问", "manager": "管理员/经理"}.get(role or "", "负责人员")
         notification = notify_send(
-            db,
-            user_id=target.id,
-            notification_type=f"handover_{source_type}",
-            title=f"【人工转接·{label}】{_handover_student_name(db, student)}",
-            content=(
-                f"已转为人工处理（接收人：{target.real_name}，角色：{role_label}）。\n"
-                f"原因：{reason}\n" + (f"详情：{detail}\n" if detail else "")
-                + "请尽快登录齐镁工作台查看并跟进。"
-            ),
-            target_url=f"/qimei/?view={view}",
+            db, user_id=target.id, notification_type="human_handover",
+            title="有新的学生服务请求", content="请登录受控工作区，核实并接单。",
+            target_url=f"/qimei/?view=risk&handover_id={row.id}",
             channels=["system"],
             related_type="student_human_handover",
             related_id=row.id,
         )
         notified = notification.get("send_status") == "sent"
-        row.status = "accepted" if notified else "pending"
-        row.accepted_at = now() if notified else None
-        db.add(row)
     else:
         logger.warning("学生 %s 无可通知的老师/顾问/管理员，转接已记录但未通知", student.id)
 
     db.flush()
     return {
         "handover_id": row.id,
+        "status": row.status,
+        "dispatch_status": (notification or {}).get("send_status", "unassigned"),
         "target_id": target.id if target else None,
         "target_name": target.real_name if target else None,
         "target_role": role,
@@ -1365,8 +1278,12 @@ def handover_to_dict(db: Session, row: StudentHumanHandover) -> dict[str, Any]:
     }
 
 
-def list_handovers(db: Session, *, status: str | None = None, source_type: str | None = None) -> list[dict[str, Any]]:
+def list_handovers(db: Session, user: AuthUser, *, status: str | None = None, source_type: str | None = None) -> list[dict[str, Any]]:
     stmt = select(StudentHumanHandover).order_by(StudentHumanHandover.id.desc())
+    if not user.is_staff:
+        raise ApiError("无权查看转接", http_status=403)
+    if not user.is_manager:
+        stmt = stmt.where(StudentHumanHandover.handover_user_id == user.id)
     if status:
         stmt = stmt.where(StudentHumanHandover.status == status)
     if source_type:
@@ -1374,12 +1291,19 @@ def list_handovers(db: Session, *, status: str | None = None, source_type: str |
     return [handover_to_dict(db, r) for r in db.scalars(stmt.limit(200)).all()]
 
 
-def close_handover(db: Session, handover_id: int, *, status: str = "closed") -> dict[str, Any]:
-    row = db.get(StudentHumanHandover, handover_id)
+def close_handover(db: Session, user: AuthUser, handover_id: int, *, status: str = "closed") -> dict[str, Any]:
+    row = db.scalar(select(StudentHumanHandover).filter_by(id=handover_id)
+                    .with_for_update().execution_options(populate_existing=True))
     if row is None:
         raise ApiError("转接记录不存在", code=4001, http_status=404)
-    if status not in ("accepted", "closed"):
-        status = "closed"
+    if not user.is_staff or row.handover_user_id != user.id:
+        raise ApiError("仅当前接收人可处理", http_status=403)
+    if status == row.status and status in ("accepted", "closed"):
+        return handover_to_dict(db, row)
+    if (row.status, status) not in (("pending", "accepted"), ("accepted", "closed")):
+        raise ApiError("请先接单，已关闭的转接不能重新接单", http_status=409)
+    audit_write_or_raise(user.id, "student_human_handover", "StudentHumanHandover",
+                         {"handover_id": row.id, "status": status})
     row.status = status
     if status == "accepted":
         row.accepted_at = now()

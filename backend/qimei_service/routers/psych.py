@@ -178,3 +178,14 @@ def mark_false_positive(
 @router.get("/statistics")
 def statistics(user: AuthUser = Depends(require_teacher), db: Session = Depends(get_db)):
     return ok(psych_service.psych_statistics(db, user))
+
+@router.get("/care-preferences")
+def care_preferences(user: AuthUser = Depends(require_student_user), db: Session = Depends(get_db)):
+    from services.care_preferences import read
+    return ok(read(db,require_own_student(db,user).id))
+
+
+@router.put("/care-preferences")
+def update_care_preferences(body: dict, user: AuthUser = Depends(require_student_user), db: Session = Depends(get_db)):
+    from services.care_preferences import save
+    return ok(save(db,require_own_student(db,user),body))

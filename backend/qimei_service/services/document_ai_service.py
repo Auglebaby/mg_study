@@ -57,7 +57,8 @@ def _profile_dict(db: Session, student_id: int) -> dict:
         return {}
     return {
         "gpa": row.gpa, "language_scores": row.language_scores or {}, "academic_background": row.academic_background,
-        "experiences": row.experiences or [], "career_goal": row.career_goal,
+        "experiences": (row.experiences or []) if row.confirmed_by_student else [],
+        "confirmed": bool(row.confirmed_by_student), "career_goal": row.career_goal,
         "target_country": row.target_country, "target_major": row.target_major,
         "strengths": row.strengths, "weaknesses": row.weaknesses,
     }
@@ -118,6 +119,16 @@ def analysis_to_dict(row: StudentCompetitivenessAnalysis) -> dict:
     }
 
 
+def _evidence(db, sid):
+    from hashlib import sha256
+    profile = db.scalar(select(StudentProfileDetail).where(StudentProfileDetail.student_id==sid))
+    evidence = [_profile_dict(db,sid), profile.experiences if profile else None,
+                [tuple(x) for x in db.execute(select(StudentScore.id,StudentScore.score,StudentScore.course_name,
+                 StudentScore.semester).where(StudentScore.student_id==sid).order_by(StudentScore.id))],
+                _materials_text(db,sid)]
+    return sha256(json.dumps(evidence,sort_keys=True,default=str).encode()).hexdigest()
+
+
 def list_analyses(db: Session, user: AuthUser, student_id: int | None = None, application_id: int | None = None) -> dict:
     student = _resolve_student(db, user, student_id)
     q = select(StudentCompetitivenessAnalysis).where(StudentCompetitivenessAnalysis.student_id == student.id)
@@ -126,7 +137,15 @@ def list_analyses(db: Session, user: AuthUser, student_id: int | None = None, ap
     rows = db.scalars(q.order_by(StudentCompetitivenessAnalysis.id.desc()).limit(50)).all()
     _access(db, user, student.id, "competitiveness.view", "student_competitiveness_analysis")
     db.commit()
-    return {"student_id": student.id, "items": [analysis_to_dict(r) for r in rows]}
+    key=_evidence(db,student.id)
+    items=[]
+    for r in rows:
+        item=analysis_to_dict(r)
+        item["needs_review"] = (r.result or {}).get("basis_version") != key
+        if item["needs_review"]:
+            item.update(status="needs_review", status_label="依据已变化或未记录，待复核")
+        items.append(item)
+    return {"student_id": student.id, "items":items}
 
 
 def _heuristic_analysis(profile: dict, scores: list[str], materials: list[str]) -> dict:
@@ -196,6 +215,7 @@ def run_competitiveness_analysis(db: Session, user: AuthUser, data: dict) -> dic
         payload={"student_id": student.id, "application_id": application_id, "summary": summary, "result": parsed},
         action_type="ai_competitiveness_analysis",
     )
+    parsed["basis_version"] = _evidence(db,student.id)
     row = StudentCompetitivenessAnalysis(
         student_id=student.id, application_id=application_id, summary=summary, result=parsed,
         basis=basis, uncertainty=uncertainty, model_used=res.get("model_used"),
@@ -216,6 +236,8 @@ def confirm_analysis(db: Session, user: AuthUser, analysis_id: int) -> dict:
         raise ApiError("竞争力分析不存在", code=4001, http_status=404)
     student = _get_student(db, row.student_id)
     require_student_access(db, user, student)
+    if (row.result or {}).get("basis_version") != _evidence(db,student.id):
+        raise ApiError("分析依据已变化，请重新生成后复核",http_status=409)
     row.status = "confirmed"
     row.confirmed_by = user.id
     row.confirmed_at = now()
@@ -346,6 +368,9 @@ def ai_document_to_dict(db: Session, row: StudentDocument) -> dict:
         "authenticity_confirmed": bool(row.authenticity_confirmed),
         "authenticity_confirmed_by": row.authenticity_confirmed_by,
         "authenticity_confirmed_at": to_iso(row.authenticity_confirmed_at),
+        "publication": "draft" if row.status == "ai_draft" else "published",
+        "declaration_target": {"target_type": "document", "target_id": row.id, "version_no": row.version_no}
+        if row.is_current and row.status in ("pending_student", "pending_guardian", "confirmed") else None,
         "notice": DOC_AI_NOTICE,
     })
     return data
@@ -354,7 +379,7 @@ def ai_document_to_dict(db: Session, row: StudentDocument) -> dict:
 def list_ai_documents(db: Session, user: AuthUser, student_id: int | None = None, include_drafts: bool = True) -> dict:
     student = _resolve_student(db, user, student_id)
     q = select(StudentDocument).where(StudentDocument.student_id == student.id)
-    if include_drafts:
+    if include_drafts and not user.is_student and not user.is_guardian:
         q = q.where(StudentDocument.ai_generated == 1)
     else:
         q = q.where(StudentDocument.ai_generated == 1, StudentDocument.status.in_(["pending_student", "pending_guardian", "confirmed", "rejected"]))
@@ -398,8 +423,8 @@ def generate_ai_document(db: Session, user: AuthUser, data: dict) -> dict:
     strategy = None
     if data.get("strategy_id"):
         strategy = _get_strategy(db, int(data["strategy_id"]))
-        if strategy.student_id != student.id:
-            raise ApiError("文书策略不属于该学生", code=4001, http_status=400)
+        if strategy.status != "confirmed" or strategy.student_id != student.id:
+            raise ApiError("仅可使用本人已确认的文书策略", code=4001, http_status=400)
     prompt = _build_doc_prompt(db, student, doc_type, title, strategy, data.get("outline"), data.get("instructions"))
     fallback = f"【AI 草稿占位】{title}\n\n【待补充：个人背景与动机】\n\n【待补充：与目标专业相关的真实经历与证据】\n\n【待补充：职业规划】"
     res = llm_invoke("qimei_document_draft", prompt, fallback_text=fallback)
@@ -464,6 +489,8 @@ def publish_ai_document(db: Session, user: AuthUser, doc_id: int, data: dict | N
         )
     )
     if current is not None:
+        if row.version_no <= current.version_no:
+            raise ApiError("不能发布过期版本", http_status=409)
         current.is_current = 0
     row.is_current = 1
     row.status = "pending_student"
@@ -604,11 +631,11 @@ def submit_authenticity_declaration(db: Session, user: AuthUser, data: dict) -> 
     target_id = data.get("target_id")
     if target_type not in ("document", "material") or not target_id:
         raise ApiError("需指定 target_type 与 target_id", code=4001, http_status=400)
-    if user.is_student:
-        student = require_own_student(db, user)
-    else:
-        student = _resolve_student(db, user, data.get("student_id"))
+    student = require_own_student(db, user)
     target = _check_target(db, student.id, target_type, int(target_id))
+    if (not target.is_current or getattr(target, "verify_status", None) == "issue" or data.get("version_no", target.version_no) != target.version_no
+            or (target_type == "document" and target.status not in ("pending_student", "pending_guardian", "confirmed"))):
+        raise ApiError("请针对当前有效版本重新声明", http_status=409)
     row = db.scalar(
         select(StudentAuthenticityCheck).where(
             StudentAuthenticityCheck.student_id == student.id,

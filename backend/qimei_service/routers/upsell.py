@@ -34,8 +34,8 @@ class LeadRequest(BaseModel):
 
 class ReferralCreateRequest(BaseModel):
     referrer_student_id: int | None = None
-    referee_name: str
-    referee_contact: str
+    referee_name: str | None = None
+    referee_contact: str | None = None
     referee_student_id: int | None = None
     referrer_discount_percent: float | None = None
     referee_discount_percent: float | None = None
@@ -74,12 +74,14 @@ def set_consent(
 
 @router.get("/recommendations")
 def recommendations(
-    limit: int = 3,
+    limit: int = 3, current_degree: str | None = None, target_degree: str | None = None,
+    stage: str | None = None, country: str | None = None,
     user: AuthUser = Depends(require_student_user),
     db: Session = Depends(get_db),
 ):
     student = require_own_student(db, user)
-    return ok(upsell_service.recommend_projects(db, student, limit=limit))
+    return ok(upsell_service.recommend_projects(db,student,limit=limit,current_degree=current_degree,
+             target_degree=target_degree,stage=stage,country=country))
 
 
 @router.post("/leads")
@@ -144,6 +146,11 @@ def list_referrals(
             "program": upsell_service.referral_program(),
         }
     )
+
+
+@router.post("/referrals/respond")
+def respond_referral(body: dict, user: AuthUser = Depends(require_student_user), db: Session = Depends(get_db)):
+    return ok(upsell_service.respond_referral(db,user,body.get("code"),body.get("consent")))
 
 
 @router.post("/referrals")

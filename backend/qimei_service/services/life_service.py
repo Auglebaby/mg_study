@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from clients import audit_write_or_raise, notify_send
 from config import settings
+from models import StudentCommunityAction
 from deps import AuthUser
 from exceptions import ApiError
 from models import (
@@ -70,12 +71,20 @@ EMERGENCY_NUMBERS: dict[str, list[dict[str, str]]] = {
 }
 
 
-def knowledge_to_dict(k: OverseasLifeKnowledge) -> dict[str, Any]:
+def knowledge_to_dict(k: OverseasLifeKnowledge, review=None) -> dict[str, Any]:
+    review = review or {}
+    sources = review.get("sources", [])
     return {
         "id": k.id,
         "country": k.country,
         "category": k.category,
         "category_label": CATEGORY_LABELS.get(k.category, k.category),
+        "source_type": "已复核资料" if sources else "机构说明",
+        "review_status": review.get("status", "pending_review"),
+        "reviewed_at": min((s["reviewed_on"] for s in sources), default=None),
+        "valid_until": min((s["valid_until"] for s in sources), default=None),
+        "sources": sources, "applicable_region": k.country,
+        "correction_target":{"target_type":"guide","target_id":k.id},
         "title": k.title,
         "content": k.content,
         "status": bool(k.status),
@@ -103,7 +112,9 @@ def list_knowledge(
     rows = db.scalars(
         stmt.order_by(OverseasLifeKnowledge.country, OverseasLifeKnowledge.category, OverseasLifeKnowledge.id)
     ).all()
-    return [knowledge_to_dict(k) for k in rows]
+    from services.evidence import guide_reviews
+    reviews = guide_reviews(db, rows)
+    return [knowledge_to_dict(k, reviews.get(k.id)) for k in rows]
 
 
 def list_countries(db: Session) -> list[str]:
@@ -117,20 +128,11 @@ def list_countries(db: Session) -> list[str]:
 
 
 def emergency_info(db: Session, country: str | None) -> dict[str, Any]:
-    items = list_knowledge(db, country=country, category="emergency")
-    numbers = EMERGENCY_NUMBERS.get(country or "", [])
-    if not numbers and country:
-        numbers = EMERGENCY_NUMBERS.get("新加坡", []) if country == "新加坡" else []
-    typical = [
-        {"name": "通用紧急号码", "number": "112（多国通用）"},
-        {"name": "中国外交部全球领事保护与服务应急热线", "number": "+86-10-12308"},
-    ]
-    return {
-        "country": country,
-        "emergency_numbers": numbers or typical,
-        "items": items,
-        "disclaimer": DISCLAIMER,
-    }
+    from services.assistant_policy import emergency
+    item = emergency(country or "")
+    return {"country": item.get("region"), "resource": item,
+            "emergency_numbers": [{"name": item["name"], "number": item["phone"]}] if item.get("phone") else [],
+            "items": [item], "disclaimer": DISCLAIMER}
 
 
 def _validate_payload(data: dict[str, Any], *, partial: bool = False) -> None:
@@ -425,6 +427,8 @@ def _pick_policy(db: Session, country: str | None, content: str) -> OverseasStud
         return None
     scored: list[tuple[int, OverseasStudyPolicy]] = []
     for p in rows:
+        if not country or p.country != country:
+            continue
         score = 0
         if country and country in (p.country or ""):
             score += 3
@@ -437,12 +441,9 @@ def _pick_policy(db: Session, country: str | None, content: str) -> OverseasStud
             score += 1
         scored.append((score, p))
     scored.sort(key=lambda x: (-x[0], -x[1].id))
-    top_score, top = scored[0]
-    if country and top.country != country:
-        same_country = [p for p in rows if p.country == country]
-        if same_country:
-            return same_country[0]
-    return top if top_score > 0 or country else rows[0]
+    if not scored or len(scored)>1 and scored[0][0]==scored[1][0]:
+        return None
+    return scored[0][1]
 
 
 def _pick_video(db: Session, country: str | None) -> OverseasPromoVideo | None:
@@ -455,78 +456,18 @@ def _pick_video(db: Session, country: str | None) -> OverseasPromoVideo | None:
         for v in rows:
             if v.country == country:
                 return v
-    return rows[0]
+    return None
 
 
 def trigger_policy_push(db: Session, student: StudentInfo, content: str) -> dict[str, Any]:
-    """生活支持/升学意向关键词触发：政策 + 视频 + 兴趣记录 + 通知顾问 + 优惠政策。"""
-    from models import OverseasStudyPolicy  # noqa: F401 — 已由顶部导入
-
-    known = list(EMERGENCY_NUMBERS.keys())
-    in_text = detect_country(content, known)
-    country = in_text or student.abroad_country
+    """查询资料不等于同意联系。不会创建线索或推送原话。"""
+    country = detect_country(content, list(EMERGENCY_NUMBERS)) or student.abroad_country
     policy = _pick_policy(db, country, content)
     video = _pick_video(db, country)
-    discount = (policy.discount_policy if policy and policy.discount_policy else DEFAULT_DISCOUNT_POLICY)
-    matched_country = policy.country if policy else country
-
-    audit_write_or_raise(
-        student.user_id,
-        "student_life_interest",
-        "StudentLifeInterest",
-        {"student_id": student.id, "country": matched_country, "content": content[:200]},
-    )
-    interest = StudentLifeInterest(
-        student_id=student.id,
-        country=matched_country,
-        keyword=next((k for k in POLICY_TRIGGER_KEYWORDS if k in content), (content or "")[:64]),
-        matched_policy_id=policy.id if policy else None,
-        interested=None,
-        status="asked",
-        note=(content or "")[:500],
-    )
-    db.add(interest)
-    db.flush()
-
-    consultant_notified = False
-    consultant = None
-    try:
-        from services import psych_service
-
-        consultant = psych_service.find_consultant(db, student)
-        if consultant is not None:
-            interest.consultant_id = consultant.id
-            db.add(interest)
-            res = notify_send(
-                db,
-                user_id=consultant.id,
-                notification_type="life_interest",
-                title="【学生兴趣线索】有学生对升学/生活政策感兴趣",
-                content=(
-                    f"学生表达了兴趣（关键词：{interest.keyword}，国家：{matched_country or '未明确'}）。\n"
-                    f"原始消息：{content[:200]}\n请及时联系学生，提供个性化方案。"
-                ),
-                target_url="/qimei/?view=life",
-                channels=["system"],
-                related_type="student_life_interest",
-                related_id=interest.id,
-            )
-            consultant_notified = res.get("send_status") == "sent"
-    except Exception:  # noqa: BLE001
-        logger.exception("notify consultant failed")
-    db.commit()
-    db.refresh(interest)
-
     return {
-        "country": matched_country,
-        "policy": policy_to_dict(policy) if policy else None,
+        "country": country, "policy": policy_to_dict(policy) if policy else None,
         "video": video_to_dict(video) if video else None,
-        "discount_policy": discount,
-        "interest": interest_to_dict(db, interest),
-        "consultant": {"id": consultant.id, "name": consultant.real_name, "contact_info": consultant.contact_info}
-        if consultant
-        else None,
-        "consultant_notified": consultant_notified,
+        "discount_policy": None, "interest": None, "consultant": None, "consultant_notified": False,
     }
 
 
@@ -562,7 +503,9 @@ def _get_own_interest(db: Session, student: StudentInfo, interest_id: int | None
     row = None
     if interest_id is not None:
         row = db.get(StudentLifeInterest, interest_id)
-        if row is not None and row.student_id != student.id:
+        if row is None:
+            raise ApiError("兴趣记录不存在", http_status=404)
+        if row.student_id != student.id:
             raise ApiError("无权访问该兴趣记录", code=4001, http_status=403)
     if row is None:
         row = db.scalar(
@@ -586,12 +529,6 @@ def mark_interest(db: Session, student: StudentInfo, interest_id: int | None, in
         "StudentLifeInterest",
         {"interest_id": row.id, "interested": interested},
     )
-    if not row.consultant_id:
-        from services import psych_service
-
-        consultant = psych_service.find_consultant(db, student)
-        if consultant is not None:
-            row.consultant_id = consultant.id
     db.add(row)
     db.commit()
     db.refresh(row)
@@ -615,21 +552,7 @@ def recommend_for_country(db: Session, student: StudentInfo, interest_id: int | 
         row.country = policy.country
     row.status = "recommended"
     db.add(row)
-    handover = None
-    try:
-        from services import psych_service
-
-        handover = psych_service.open_handover(
-            db,
-            student,
-            source_type="life_interest",
-            reason=f"学生对{country}的升学/留学政策感兴趣，需要顾问做个性化方案",
-            detail=f"关键词：{row.keyword}；偏好国家：{country}",
-            operator_id=student.user_id,
-        )
-        row.status = "handover"
-    except Exception:  # noqa: BLE001
-        logger.exception("life interest handover failed")
+    handover = None  # 查看推荐不授予联系权限。
     db.commit()
     db.refresh(row)
     return {
@@ -649,52 +572,54 @@ FORUM_VISIBILITY_LABELS = {"public": "所有人可见", "private": "仅自己可
 FORUM_TITLE_MAX = 100
 FORUM_CONTENT_MAX = 5000
 FORUM_REPLY_MAX = 1000
-_IP_COUNTRY_CACHE: dict[str, str] = {}
-
-
 def resolve_ip_country(ip: str | None, fallback: str | None = None) -> str:
-    """尽力解析 IP 所在国家；本机/内网/解析失败时回退到学生档案国家或“未知”。"""
-    import ipaddress
-    import json as _json
-    from urllib import request as _urlrequest
+    """不向外部服务发送 IP，也不以留学目的地替代实际所在地。"""
+    return "未知"
 
-    raw = (ip or "").strip()
-    fb = (fallback or "").strip()
-    if raw.startswith("::ffff:"):
-        raw = raw[7:]
-    try:
-        addr = ipaddress.ip_address(raw)
-        if (
-            addr.is_private
-            or addr.is_loopback
-            or addr.is_link_local
-            or addr.is_reserved
-            or addr.is_multicast
-            or addr.is_unspecified
-        ):
-            return fb or "未知"
-    except ValueError:
-        return fb or "未知"
-    if raw in _IP_COUNTRY_CACHE:
-        return _IP_COUNTRY_CACHE[raw]
-    country = ""
-    try:
-        req = _urlrequest.Request(
-            f"https://ipapi.co/{raw}/json/",
-            headers={"User-Agent": "qimei-life-forum/1.0", "Accept-Language": "zh-CN"},
-        )
-        with _urlrequest.urlopen(req, timeout=1.5) as resp:
-            data = _json.loads(resp.read().decode("utf-8", errors="replace"))
-        country = str(data.get("country_name") or data.get("country") or "").strip()
-    except Exception:  # noqa: BLE001
-        country = ""
-    result = country or fb or "未知"
-    _IP_COUNTRY_CACHE[raw] = result
-    return result
+
+def _publishing(visibility):
+    if visibility=="public" and not settings.forum_moderation_ready:
+        raise ApiError("公开内容审核渠道尚未启用，请先保存为私密帖",http_status=409)
+
+
+def _blocked(db,sid):
+    action=StudentCommunityAction
+    pairs=db.execute(select(action.student_id,action.peer_id).where(action.action=="block",
+        action.status=="active",or_(action.student_id==sid,action.peer_id==sid)))
+    return {b if a==sid else a for a,b in pairs}
+
+
+def community_action(db,student,data):
+    kind,key,action=data.get("target_type"),data.get("target_id"),data.get("action")
+    reason=str(data.get("reason") or "").strip()
+    peer=None
+    if type(key) is not int or key<=0:
+        raise ApiError("目标编号无效",http_status=400)
+    if action=="correct" and kind=="guide":
+        item=db.get(OverseasLifeKnowledge,key)
+        if not item or not item.status:
+            raise ApiError("指南不可用",http_status=404)
+    elif kind in ("post","reply") and action in ("block","report"):
+        item=db.get(StudentLifeForumPost if kind=="post" else StudentLifeForumReply,key)
+        if not item or not item.status:
+            raise ApiError("内容不可用",http_status=404)
+        get_forum_post(db,student,key if kind=="post" else item.post_id)
+        peer=item.student_id
+        if peer==student.id or peer in _blocked(db,student.id):
+            raise ApiError("无法操作该内容",http_status=400)
+    else:
+        raise ApiError("不支持的操作",http_status=400)
+    if action!="block" and not reason:
+        raise ApiError("请填写原因",http_status=400)
+    row=StudentCommunityAction(student_id=student.id,action=action,target_type=kind,target_id=key,
+            status="active" if action=="block" else "pending",peer_id=peer,reason=reason[:300])
+    db.add(row)
+    db.commit()
+    return {"id":row.id,"status":row.status,"notice":"已屏蔽" if action=="block" else "已登记，尚待人工处理"}
 
 
 def _forum_visibility(visibility: str | None) -> str:
-    v = str(visibility or "public").strip()
+    v = str(visibility or "private").strip()
     if v not in FORUM_VISIBILITIES:
         raise ApiError("visibility 不合法，应为 public/private", code=4001, http_status=400)
     return v
@@ -739,18 +664,19 @@ def _forum_dt(v) -> str | None:
 def forum_post_to_dict(
     db: Session, post: StudentLifeForumPost, viewer_student_id: int, *, detail: bool = False
 ) -> dict[str, Any]:
+    blocked = _blocked(db,viewer_student_id)
     reply_count = (
         db.scalar(
             select(func.count())
             .select_from(StudentLifeForumReply)
-            .where(StudentLifeForumReply.post_id == post.id, StudentLifeForumReply.status == 1)
+            .where(StudentLifeForumReply.post_id == post.id, StudentLifeForumReply.status == 1, StudentLifeForumReply.student_id.notin_(blocked))
         )
         or 0
     )
     is_mine = post.student_id == viewer_student_id
     data: dict[str, Any] = {
         "id": post.id,
-        "student_id": post.student_id,
+        "source_type": "同学经验",
         "country": post.country,
         "category": post.category,
         "category_label": CATEGORY_LABELS.get(post.category, post.category),
@@ -758,8 +684,7 @@ def forum_post_to_dict(
         "content": post.content,
         "visibility": post.visibility,
         "visibility_label": FORUM_VISIBILITY_LABELS.get(post.visibility, post.visibility),
-        "author_username": post.author_username,
-        "ip_country": post.author_ip_country or "未知",
+        "nickname": "社区同学",
         "is_mine": is_mine,
         "can_edit": is_mine,
         "can_delete": is_mine,
@@ -770,7 +695,7 @@ def forum_post_to_dict(
     if detail:
         rows = db.scalars(
             select(StudentLifeForumReply)
-            .where(StudentLifeForumReply.post_id == post.id, StudentLifeForumReply.status == 1)
+            .where(StudentLifeForumReply.post_id == post.id, StudentLifeForumReply.status == 1, StudentLifeForumReply.student_id.notin_(blocked))
             .order_by(StudentLifeForumReply.id.asc())
         ).all()
         data["replies"] = [forum_reply_to_dict(r, viewer_student_id, post.student_id) for r in rows]
@@ -783,9 +708,7 @@ def forum_reply_to_dict(
     return {
         "id": r.id,
         "post_id": r.post_id,
-        "student_id": r.student_id,
-        "author_username": r.author_username,
-        "ip_country": r.author_ip_country or "未知",
+        "nickname": "社区同学",
         "content": r.content,
         "is_mine": r.student_id == viewer_student_id,
         "can_delete": r.student_id == viewer_student_id or post_owner_student_id == viewer_student_id,
@@ -812,6 +735,7 @@ def list_forum_posts(
     except (TypeError, ValueError):
         raise ApiError("limit/offset 不合法", code=4001, http_status=400)
     base = select(StudentLifeForumPost).where(
+        StudentLifeForumPost.student_id.notin_(_blocked(db,student.id)),
         StudentLifeForumPost.status == 1,
         or_(StudentLifeForumPost.visibility == "public", StudentLifeForumPost.student_id == student.id),
     )
@@ -844,7 +768,8 @@ def list_forum_countries(db: Session, student: StudentInfo) -> list[str]:
         countries.add(student.abroad_country)
     rows = db.scalars(
         select(StudentLifeForumPost.country)
-        .where(StudentLifeForumPost.status == 1)
+        .where(StudentLifeForumPost.status == 1, StudentLifeForumPost.visibility == "public",
+               StudentLifeForumPost.student_id.notin_(_blocked(db,student.id)))
         .distinct()
     ).all()
     countries |= {c for c in rows if c}
@@ -860,7 +785,7 @@ def _forum_post_or_404(db: Session, post_id: int) -> StudentLifeForumPost:
 
 def get_forum_post(db: Session, student: StudentInfo, post_id: int) -> dict[str, Any]:
     post = _forum_post_or_404(db, post_id)
-    if post.visibility == "private" and post.student_id != student.id:
+    if post.student_id in _blocked(db,student.id) or (post.visibility != "public" and post.student_id != student.id):
         raise ApiError("帖子不存在或无权访问", code=4001, http_status=404)
     return forum_post_to_dict(db, post, student.id, detail=True)
 
@@ -873,6 +798,7 @@ def create_forum_post(
     ip_country: str,
 ) -> dict[str, Any]:
     payload = _forum_validate(data)
+    _publishing(payload["visibility"])
     audit_write_or_raise(
         student.user_id,
         "student_life_forum_post",
@@ -886,9 +812,9 @@ def create_forum_post(
         title=payload["title"],
         content=payload["content"],
         visibility=payload["visibility"],
-        author_username=user.username,
-        author_name=user.real_name or None,
-        author_ip_country=ip_country,
+        author_username="社区同学",
+        author_name=None,
+        author_ip_country=None,
         status=1,
     )
     db.add(post)
@@ -908,6 +834,7 @@ def update_forum_post(
     if post.student_id != student.id:
         raise ApiError("只能修改自己的帖子", code=4001, http_status=403)
     payload = _forum_validate(data, partial=True)
+    _publishing(payload.get("visibility",post.visibility))
     audit_write_or_raise(
         student.user_id,
         "student_life_forum_post",
@@ -956,6 +883,9 @@ def create_forum_reply(
     ip_country: str,
 ) -> dict[str, Any]:
     post = _forum_post_or_404(db, post_id)
+    _publishing("public")
+    if post.student_id in _blocked(db,student.id):
+        raise ApiError("帖子不可用",http_status=404)
     if post.visibility != "public":
         raise ApiError("只有所有人可见的帖子可以回复", code=4001, http_status=400)
     text = str(content or "").strip()
@@ -972,9 +902,9 @@ def create_forum_reply(
     row = StudentLifeForumReply(
         post_id=post.id,
         student_id=student.id,
-        author_username=user.username,
-        author_name=user.real_name or None,
-        author_ip_country=ip_country,
+        author_username="社区同学",
+        author_name=None,
+        author_ip_country=None,
         content=text,
         status=1,
     )
@@ -1033,54 +963,18 @@ def _forum_user_row(db: Session, target_student_id: int) -> tuple[StudentInfo, S
 
 
 def forum_public_profile(db: Session, student: StudentInfo, target_student_id: int) -> dict[str, Any]:
-    """同学公开资料：仅展示用户名、IP 所在国家及公开帖/回复数量，其他信息不返回。"""
-    target, user = _forum_user_row(db, target_student_id)
-    post = db.scalar(
-        select(StudentLifeForumPost)
-        .where(StudentLifeForumPost.student_id == target.id, StudentLifeForumPost.status == 1)
-        .order_by(StudentLifeForumPost.id.desc())
-        .limit(1)
-    )
-    reply = db.scalar(
-        select(StudentLifeForumReply)
-        .where(StudentLifeForumReply.student_id == target.id, StudentLifeForumReply.status == 1)
-        .order_by(StudentLifeForumReply.id.desc())
-        .limit(1)
-    )
-    ip_country = (post.author_ip_country if post and post.author_ip_country else None) or (
-        reply.author_ip_country if reply and reply.author_ip_country else None
-    ) or "未知"
-    post_count = (
-        db.scalar(
-            select(func.count())
-            .select_from(StudentLifeForumPost)
-            .where(
-                StudentLifeForumPost.student_id == target.id,
-                StudentLifeForumPost.status == 1,
-                StudentLifeForumPost.visibility == "public",
-            )
-        )
-        or 0
-    )
-    reply_count = (
-        db.scalar(
-            select(func.count())
-            .select_from(StudentLifeForumReply)
-            .where(StudentLifeForumReply.student_id == target.id, StudentLifeForumReply.status == 1)
-        )
-        or 0
-    )
-    return {
-        "student_id": target.id,
-        "username": user.username,
-        "ip_country": ip_country,
-        "post_count": post_count,
-        "reply_count": reply_count,
-        "is_self": target.id == student.id,
-    }
+    if target_student_id in _blocked(db,student.id):
+        raise ApiError("资料不可用",http_status=404)
+    count=db.scalar(select(func.count()).select_from(StudentLifeForumPost).filter_by(
+        student_id=target_student_id,visibility="public",status=1))
+    if not count:
+        raise ApiError("资料不可用",http_status=404)
+    return {"nickname":"社区同学","post_count":count}
 
 
 def _private_peer(db: Session, student: StudentInfo, peer_student_id: int) -> tuple[StudentInfo, SysUser]:
+    if peer_student_id in _blocked(db,student.id):
+        raise ApiError("当前无法联系该同学",http_status=403)
     peer, peer_user = _forum_user_row(db, peer_student_id)
     if peer.id == student.id:
         raise ApiError("不能给自己发私信", code=4001, http_status=400)
@@ -1148,9 +1042,12 @@ def list_private_conversations(db: Session, student: StudentInfo) -> list[dict[s
         )
         .order_by(StudentForumPrivateMessage.id.desc())
     ).all()
+    blocked=_blocked(db,student.id)
     peers: dict[int, dict[str, Any]] = {}
     for row in rows:
         peer_id = row.receiver_student_id if row.sender_student_id == student.id else row.sender_student_id
+        if peer_id in blocked:
+            continue
         item = peers.get(peer_id)
         if item is None:
             peer_student = db.get(StudentInfo, peer_id)
@@ -1252,17 +1149,13 @@ def recommend_forum_posts(
         limit = 4
     target = str(country or student.abroad_country or "").strip()
     base = select(StudentLifeForumPost).where(
+        StudentLifeForumPost.student_id.notin_(_blocked(db,student.id)),
         StudentLifeForumPost.status == 1,
         StudentLifeForumPost.visibility == "public",
         StudentLifeForumPost.student_id != student.id,
     )
     if target:
-        base = base.where(
-            or_(
-                StudentLifeForumPost.country == target,
-                StudentLifeForumPost.author_ip_country == target,
-            )
-        )
+        base = base.where(StudentLifeForumPost.country == target)
     rows = db.scalars(base.order_by(StudentLifeForumPost.id.desc()).limit(limit)).all()
     result = []
     for p in rows:

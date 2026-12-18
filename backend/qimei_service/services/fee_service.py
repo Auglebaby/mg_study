@@ -8,6 +8,8 @@ from sqlalchemy.orm import Session
 
 from deps import AuthUser, accessible_student_ids, require_own_student, require_student_access, resolve_student
 from exceptions import ApiError
+from services import billing
+from services.decision_service import claim, record
 from models import (
     ServiceCatalog,
     StudentAccessLog,
@@ -22,6 +24,7 @@ from models import (
     StudentServiceContract,
     StudentStageDeliverable,
 )
+from services import notification_service as delivery
 from services.workspace_service import (
     _access,
     _notify,
@@ -38,7 +41,7 @@ CONTRACT_STATUS = {"draft": "草稿", "pending_student": "待学生确认", "act
 PAYMENT_STATUS = {"unpaid": "未支付", "partial": "部分支付", "paid": "已支付", "refunded": "已退款"}
 CHARGE_TYPES = {"service": "服务费", "third_party": "第三方费用", "extra": "额外收费"}
 CHARGE_STATUS = {
-    "pending": "待处理", "notified": "已告知待确认", "confirmed": "学生已确认",
+    "pending": "待处理", "notified": "已告知待确认", "confirmed": "已知悉", "disputed": "有异议",
     "paid": "已支付", "cancelled": "已取消",
 }
 SURVEY_TYPES = {"service": "服务满意度", "consultant": "顾问服务", "document": "文书服务", "other": "其他"}
@@ -52,7 +55,7 @@ def service_to_dict(row: ServiceCatalog) -> dict:
         "name": row.name,
         "category": row.category,
         "description": row.description,
-        "deliverables": row.deliverables,
+        "deliverables": billing.decode(row.deliverables),
         "quantity_limit": row.quantity_limit,
         "revision_limit": row.revision_limit,
         "third_party_fee_note": row.third_party_fee_note,
@@ -84,11 +87,11 @@ def create_service(db: Session, user: AuthUser, data: dict) -> dict:
         raise ApiError("服务编码已存在", code=4001, http_status=400)
     row = ServiceCatalog(
         service_code=code, name=name, category=str(data.get("category") or "planning"),
-        description=data.get("description"), deliverables=data.get("deliverables"),
+        description=data.get("description"), deliverables=billing.encode(data.get("deliverables")),
         quantity_limit=data.get("quantity_limit"), revision_limit=data.get("revision_limit"),
         third_party_fee_note=data.get("third_party_fee_note"), refund_policy=data.get("refund_policy"),
         acceptance_criteria=data.get("acceptance_criteria"), service_period=data.get("service_period"),
-        unit_price=float(data.get("unit_price") or 0), active=1, created_by=user.id,
+        unit_price=billing.money(data.get("unit_price", 0), "unit_price"), active=1, created_by=user.id,
     )
     db.add(row)
     db.commit()
@@ -101,12 +104,14 @@ def update_service(db: Session, user: AuthUser, service_id: int, data: dict) -> 
     row = db.get(ServiceCatalog, service_id)
     if row is None:
         raise ApiError("服务目录不存在", code=4001, http_status=404)
-    for field in ["name", "category", "description", "deliverables", "quantity_limit", "revision_limit",
+    if "deliverables" in data:
+        row.deliverables = billing.encode(data["deliverables"])
+    for field in ["name", "category", "description", "quantity_limit", "revision_limit",
                   "third_party_fee_note", "refund_policy", "acceptance_criteria", "service_period"]:
         if field in data:
             setattr(row, field, data[field])
     if "unit_price" in data:
-        row.unit_price = float(data["unit_price"] or 0)
+        row.unit_price = billing.money(data["unit_price"], "unit_price")
     if "active" in data:
         row.active = int(bool(data["active"]))
     db.commit()
@@ -117,6 +122,7 @@ def update_service(db: Session, user: AuthUser, service_id: int, data: dict) -> 
 # ---------------- 合同 ----------------
 def contract_to_dict(row: StudentServiceContract) -> dict:
     return {
+        "currency": row.currency, "revision": row.revision, "decision": row.decision,
         "id": row.id,
         "student_id": row.student_id,
         "service_id": row.service_id,
@@ -160,12 +166,14 @@ def create_contract(db: Session, user: AuthUser, data: dict) -> dict:
     name = str(data.get("service_name") or "").strip()
     if not name:
         raise ApiError("缺服务名称", code=4001, http_status=400)
-    total = float(data.get("total_amount") or 0)
-    discount = float(data.get("discount_amount") or 0)
+    total = billing.money(data.get("total_amount", 0), "total_amount")
+    discount = billing.money(data.get("discount_amount", 0), "discount_amount")
     final = data.get("final_amount")
-    final = float(final) if final not in (None, "") else max(total - discount, 0)
+    final = billing.money(final if final not in (None, "") else total - discount, "final_amount")
+    if discount > total or data.get("status", "draft") not in ("draft","pending_student") or data.get("payment_status","unpaid") != "unpaid":
+        raise ApiError("请核对折扣，新合同仅支持未付款的草稿或待确认状态", http_status=400)
     row = StudentServiceContract(
-        student_id=student.id, service_id=data.get("service_id"), service_name=name,
+        student_id=student.id, currency=billing.currency(data.get("currency","CNY")), service_id=data.get("service_id"), service_name=name,
         contract_no=data.get("contract_no") or f"QM{now().strftime('%Y%m%d%H%M%S')}{student.id}",
         signed_at=_parse_dt(data.get("signed_at")), start_date=_parse_date(data.get("start_date")),
         end_date=_parse_date(data.get("end_date")), total_amount=total, discount_amount=discount,
@@ -190,6 +198,23 @@ def update_contract(db: Session, user: AuthUser, contract_id: int, data: dict) -
         raise ApiError("合同不存在", code=4001, http_status=404)
     student = db.get(StudentInfo, row.student_id)
     require_student_access(db, user, student)
+    if row.status in ("completed", "cancelled"):
+        raise ApiError("已结束的合同不可直接修改", http_status=409)
+    new_status = data.get("status", row.status)
+    pay = data.get("payment_status", row.payment_status)
+    if (new_status not in CONTRACT_STATUS or pay not in PAYMENT_STATUS or
+            (new_status in ("active", "completed") or pay in ("paid","partial"))
+            and row.decision != "agree"):
+        raise ApiError("合同状态或付款状态不合法，请核对授权", http_status=409)
+    terms = set(data) - {"revision","payment_status","status","student_id"}
+    if terms and (pay != "unpaid" or row.payment_status != "unpaid"):
+        raise ApiError("已发生付款的合同不能覆盖条款", http_status=409)
+    if "currency" in data and data["currency"] != row.currency and db.scalar(
+            select(StudentChargeItem.id).where(StudentChargeItem.contract_id == row.id)):
+        raise ApiError("有关联明细，不能直接更换币种", http_status=409)
+    claim(db, row, data)
+    if "currency" in data:
+        row.currency = billing.currency(data["currency"])
     for field in ["service_name", "service_id", "contract_no", "payment_status", "status", "contains", "excludes",
                   "extra_charge_rules", "third_party_fee_note", "refund_terms", "acceptance_criteria", "notes"]:
         if field in data:
@@ -202,30 +227,39 @@ def update_contract(db: Session, user: AuthUser, contract_id: int, data: dict) -
         row.end_date = _parse_date(data.get("end_date"))
     for field in ["total_amount", "discount_amount", "final_amount"]:
         if field in data:
-            setattr(row, field, float(data[field] or 0))
+            setattr(row, field, billing.money(data[field], field))
     if any(k in data for k in ("total_amount", "discount_amount", "final_amount")) and "final_amount" not in data:
-        row.final_amount = max(float(row.total_amount or 0) - float(row.discount_amount or 0), 0)
+        row.final_amount = billing.money(row.total_amount - row.discount_amount, "final_amount")
+    if row.discount_amount > row.total_amount:
+        raise ApiError("discount_amount 不得超过总额", http_status=400)
+    if terms or row.status in ("draft","cancelled"):
+        row.student_confirmed = 0
+        row.signed_by_student = row.signed_at = row.confirmed_at = row.decision = None
+        if row.status not in ("draft","cancelled"):
+            row.status = "pending_student"
     _operation(db, user, row.student_id, "student_service_contract", row.id, "update")
     db.commit()
     db.refresh(row)
     return {"contract": contract_to_dict(row)}
 
 
-def confirm_contract(db: Session, user: AuthUser, contract_id: int) -> dict:
+def confirm_contract(db: Session, user: AuthUser, contract_id: int, data=None) -> dict:
     row = db.get(StudentServiceContract, contract_id)
     if row is None:
         raise ApiError("合同不存在", code=4001, http_status=404)
     student = require_own_student(db, user) if user.is_student else None
     if student is None or student.id != row.student_id:
         raise ApiError("仅学生本人可确认合同", code=4001, http_status=403)
-    row.student_confirmed = 1
-    row.confirmed_at = now()
-    row.signed_by_student = user.id
-    row.status = "active"
-    row.signed_at = row.signed_at or now()
-    _operation(db, user, row.student_id, "student_service_contract", row.id, "confirm")
-    student_info = db.get(StudentInfo, row.student_id)
-    _notify_staff_team(db, student_info, "学生已确认服务合同", f"{row.service_name} 合同已确认", exclude_user_id=user.id)
+    if row.status != "pending_student":
+        raise ApiError("仅待确认合同可操作", http_status=409)
+    record(db, row, user, data or {}, contract_to_dict(row))
+    if row.decision == "agree":
+        row.student_confirmed = 1
+        row.confirmed_at = row.signed_at = now()
+        row.signed_by_student = user.id
+        row.status = "active"
+    _operation(db, user, row.student_id, "student_service_contract", row.id, row.decision)
+    _notify_staff_team(db, student, "合同反馈", "请在服务合同中查看学生反馈", exclude_user_id=user.id)
     db.commit()
     db.refresh(row)
     return {"contract": contract_to_dict(row)}
@@ -234,6 +268,7 @@ def confirm_contract(db: Session, user: AuthUser, contract_id: int) -> dict:
 # ---------------- 费用明细 ----------------
 def charge_to_dict(row: StudentChargeItem) -> dict:
     return {
+        "currency": row.currency, "revision": row.revision, "decision": row.decision,
         "id": row.id,
         "student_id": row.student_id,
         "contract_id": row.contract_id,
@@ -272,25 +307,23 @@ def create_charge(db: Session, user: AuthUser, data: dict) -> dict:
     ctype = str(data.get("charge_type") or "service")
     if ctype not in CHARGE_TYPES:
         raise ApiError("费用类型不合法", code=4001, http_status=400)
-    amount = float(data.get("amount") or 0)
-    row = StudentChargeItem(
+    amount = billing.money(data.get("amount", 0), "amount")
+    code = billing.currency(data.get("currency","CNY"))
+    billing.linked_contract(db, data.get("contract_id"), student.id, code)
+    row = StudentChargeItem(currency=code,
         student_id=student.id, contract_id=data.get("contract_id"), item_name=name,
         charge_type=ctype, amount=amount, trigger_condition=data.get("trigger_condition"),
         status="pending", evidence_url=data.get("evidence_url"), note=data.get("note"), created_by=user.id,
     )
-    if ctype == "extra":
-        # 额外收费必须事前告知并经学生确认
-        row.notified_before_charge = 1
-        row.notified_at = now()
-        row.status = "notified"
     db.add(row)
     db.flush()
     _operation(db, user, student.id, "student_charge_item", row.id, "create", f"{name} {amount}")
     sid = _student_user_id(db, student.id)
     if ctype == "extra":
-        _notify(db, sid, "extra_charge", "有一项额外费用需要确认", f"{name}：{amount} 元。{row.trigger_condition or ''} 请确认是否同意后再支付。", related_id=row.id)
+        # 费用和待提交通知一起持久化。只有明确发送回执才能推进告知状态。
+        delivery.submit(db, "extra_charge", row.id, student.id, sid, now())
     else:
-        _notify(db, sid, "charge_item", "新增费用明细", f"{name}：{amount} 元", related_id=row.id)
+        _notify(db, sid, "charge_item", "新增费用明细", f"{name}：{amount} {code}", related_id=row.id)
     db.commit()
     db.refresh(row)
     return {"charge": charge_to_dict(row)}
@@ -298,45 +331,65 @@ def create_charge(db: Session, user: AuthUser, data: dict) -> dict:
 
 def update_charge(db: Session, user: AuthUser, charge_id: int, data: dict) -> dict:
     _require_staff_user(user)
-    row = db.get(StudentChargeItem, charge_id)
+    row = db.scalar(select(StudentChargeItem).where(StudentChargeItem.id == charge_id)
+                    .with_for_update().execution_options(populate_existing=True))
     if row is None:
         raise ApiError("费用明细不存在", code=4001, http_status=404)
     student = db.get(StudentInfo, row.student_id)
     require_student_access(db, user, student)
-    if "status" in data:
-        status = str(data["status"])
-        if status not in CHARGE_STATUS:
-            raise ApiError("费用状态不合法", code=4001, http_status=400)
-        if status == "paid" and row.charge_type == "extra" and not row.student_ack:
-            raise ApiError("额外收费未经学生确认，不能标记已支付", code=4001, http_status=400)
-        row.status = status
-        if status == "notified":
-            row.notified_before_charge = 1
-            row.notified_at = row.notified_at or now()
-    for field in ["item_name", "trigger_condition", "evidence_url", "note"]:
-        if field in data:
+    status = data.get("status", row.status)
+    changes = {"item_name","amount","trigger_condition","currency","evidence_url","note"} & data.keys()
+    if (row.status in ("cancelled","paid") or status not in CHARGE_STATUS or
+            (status != row.status and status not in ("paid","cancelled")) or
+            (changes and status in ("cancelled","paid"))):
+        raise ApiError("费用状态不可直接变更", http_status=409)
+    if status == "paid" and row.charge_type == "extra" and (
+            row.decision != "agree" or not delivery.charge_notified(db, row, student.user_id)):
+        raise ApiError("额外收费须完成当前版本的告知和同意", http_status=409)
+    if {"charge_type","contract_id"} & data.keys():
+        raise ApiError("不能直接更换费用归属或类型", http_status=400)
+    code = billing.currency(data.get("currency", row.currency))
+    billing.linked_contract(db, row.contract_id, row.student_id, code)
+    claim(db, row, data, required=status != "cancelled")
+    row.status = status
+    if changes:
+        for field in changes - {"amount","currency"}:
             setattr(row, field, data[field])
-    if "amount" in data:
-        row.amount = float(data["amount"] or 0)
+        row.amount = billing.money(data.get("amount", row.amount), "amount")
+        row.currency = code
+        row.terms_version += 1
+        row.student_ack = row.notified_before_charge = 0
+        row.decision = row.acked_at = row.notified_at = None
+        row.status = "pending"
     _operation(db, user, row.student_id, "student_charge_item", row.id, "update", row.status)
+    if changes and row.charge_type == "extra":
+        db.flush()
+        delivery.submit(db, "extra_charge", row.id, student.id, student.user_id, now())
     db.commit()
     db.refresh(row)
     return {"charge": charge_to_dict(row)}
 
 
-def ack_charge(db: Session, user: AuthUser, charge_id: int) -> dict:
-    row = db.get(StudentChargeItem, charge_id)
+def ack_charge(db: Session, user: AuthUser, charge_id: int, data=None) -> dict:
+    row = db.scalar(select(StudentChargeItem).where(StudentChargeItem.id == charge_id)
+                    .with_for_update().execution_options(populate_existing=True))
     if row is None:
         raise ApiError("费用明细不存在", code=4001, http_status=404)
     student = require_own_student(db, user) if user.is_student else None
     if student is None or student.id != row.student_id:
         raise ApiError("仅学生本人可确认费用", code=4001, http_status=403)
-    if not row.notified_before_charge:
+    if not row.notified_before_charge or (row.charge_type == "extra" and not delivery.charge_notified(db, row, student.user_id)):
         raise ApiError("该费用尚未事前告知，无法确认", code=4001, http_status=400)
+    action = (data or {}).get("action", "ack")
+    if action == row.decision:
+        return {"charge": charge_to_dict(row)}
+    if row.status not in ("notified","confirmed","disputed") or (action == "ack" and row.decision):
+        raise ApiError("当前费用未处于待确认状态", http_status=409)
+    record(db, row, user, {**(data or {}), "action": action}, charge_to_dict(row))
     row.student_ack = 1
     row.acked_at = now()
-    row.status = "confirmed"
-    _operation(db, user, row.student_id, "student_charge_item", row.id, "ack")
+    row.status = "disputed" if action == "dispute" else "confirmed"
+    _operation(db, user, row.student_id, "student_charge_item", row.id, action)
     db.commit()
     db.refresh(row)
     return {"charge": charge_to_dict(row)}
@@ -357,11 +410,10 @@ def create_satisfaction(db: Session, user: AuthUser, data: dict) -> dict:
     student = resolve_student(db, user, data.get("student_id"))
     if not (user.is_student and user.id == (db.get(StudentInfo, student.id).user_id if db.get(StudentInfo, student.id) else None) or user.is_manager):
         raise ApiError("仅学生本人或管理员可提交评价", code=4001, http_status=403)
-    try:
-        score = int(data.get("score") or 5)
-    except (TypeError, ValueError):
-        score = 5
-    score = max(1, min(5, score))
+    billing.linked_contract(db, data.get("contract_id"), student.id)
+    score = data.get("score")
+    if type(score) is not int or not 1 <= score <= 5 or data.get("survey_type", "service") not in SURVEY_TYPES:
+        raise ApiError("请核对评价对象并填写 1 至 5 的整数评分", http_status=400)
     row = StudentSatisfaction(
         student_id=student.id, contract_id=data.get("contract_id"), score=score,
         comment=data.get("comment"), survey_type=str(data.get("survey_type") or "service"),
@@ -391,15 +443,21 @@ def fees_overview(db: Session, student_id: int) -> dict:
     contracts = db.scalars(select(StudentServiceContract).where(StudentServiceContract.student_id == student_id).order_by(StudentServiceContract.id.desc())).all()
     charges = db.scalars(select(StudentChargeItem).where(StudentChargeItem.student_id == student_id).order_by(StudentChargeItem.id.desc())).all()
     sat_rows = db.scalars(select(StudentSatisfaction).where(StudentSatisfaction.student_id == student_id)).all()
+    by_currency = billing.totals(contracts, charges)
+    def amount(key):
+        return float(next(iter(by_currency.values()))[key]) if len(by_currency) == 1 else None if by_currency else 0
     extra_pending = [c for c in charges if c.charge_type == "extra" and not c.student_ack and c.status != "cancelled"]
     return {
         "contracts": [contract_to_dict(c) for c in contracts],
         "charges": [charge_to_dict(c) for c in charges],
         "summary": {
             "contract_count": len(contracts),
-            "contract_final_total": sum(float(c.final_amount or 0) for c in contracts),
-            "charge_total": sum(float(c.amount or 0) for c in charges if c.status not in ("cancelled",)),
-            "third_party_total": sum(float(c.amount or 0) for c in charges if c.charge_type == "third_party" and c.status not in ("cancelled",)),
+            "by_currency": by_currency,
+            "contract_final_total": amount("contract"),
+            "charge_total": (float(sum(c.amount for c in charges if c.status != "cancelled"))
+                             if len(by_currency) <= 1 else None),
+            "third_party_total": amount("third_party"),
+            "charge_total_note": "明细合计含合同内服务，不得再与合同金额相加。部分支付金额待核实。",
             "extra_pending_ack": len(extra_pending),
             "unpaid_contracts": len([c for c in contracts if c.payment_status in ("unpaid", "partial")]),
             "avg_satisfaction": round(sum(s.score for s in sat_rows) / len(sat_rows), 2) if sat_rows else None,
@@ -426,8 +484,9 @@ def quality_metrics(db: Session, user: AuthUser, student_id: int | None = None) 
         return db.scalars(q).all()
 
     tasks = scoped(StudentApplicationTask)
-    done_due = [t for t in tasks if t.status == "done" and t.due_at and t.completed_at]
-    ontime = [t for t in done_due if t.completed_at <= t.due_at]
+    current = now()
+    done_due = [t for t in tasks if t.status != "cancelled" and t.due_at and t.due_at <= current]
+    ontime = [t for t in done_due if t.status == "done" and t.completed_at and t.completed_at <= t.due_at]
     materials = scoped(StudentMaterial, StudentMaterial.is_current == 1)
     documents = scoped(StudentDocument, StudentDocument.is_current == 1)
     deliverables = scoped(StudentStageDeliverable)
@@ -436,7 +495,9 @@ def quality_metrics(db: Session, user: AuthUser, student_id: int | None = None) 
     offers = scoped(StudentOffer)
     apps = [a for a in db.scalars(select(__import__("models").ApplicationProgress).where(
         (__import__("models").ApplicationProgress.student_id.in_(ids)) if ids is not None else True)).all()]
-    overdue_apps = [a for a in apps if a.update_time and (__import__("utils").now() - a.update_time).days > (a.sla_days or 7) and a.stage not in ("offer_received", "visa_processing", "enrolled")]
+    from services.progress_service import compute_sla
+    apps = [a for a in apps if a.stage != "enrolled"]
+    overdue_apps = [a for a in apps if compute_sla(a, current)["sla_level"] != "ok"]
     open_tasks = [t for t in tasks if t.status in ("todo", "in_progress")]
     overdue_tasks = [t for t in open_tasks if t.due_at and t.due_at < __import__("utils").now()]
 
@@ -446,7 +507,7 @@ def quality_metrics(db: Session, user: AuthUser, student_id: int | None = None) 
     return {
         "scope": "all" if ids is None else ("student" if student_id is not None else "accessible"),
         "counts": {
-            "tasks_total": len(tasks), "tasks_open": len(open_tasks), "tasks_overdue": len(overdue_tasks),
+            "tasks_due": len(done_due), "tasks_on_time": len(ontime), "tasks_total": len(tasks), "tasks_open": len(open_tasks), "tasks_overdue": len(overdue_tasks),
             "documents_current": len(documents), "offers_total": len(offers),
             "materials_current": len(materials), "deliverables_total": len(deliverables),
             "authenticity_checks": len(checks),
@@ -461,7 +522,7 @@ def quality_metrics(db: Session, user: AuthUser, student_id: int | None = None) 
             "complaint_response_minutes": None,
         },
         "notes": {
-            "task_on_time_rate": "已完成且有截止时间的任务中，完成时间不晚于截止时间的占比",
+            "task_on_time_rate": "已到期未取消任务中按时完成的占比，含逾期未完成任务",
             "material_issue_rate": "当前版本材料中被标记疑点/待补充的占比",
             "progress_update_timeliness": "未超过 SLA 未更新天数的申请项目占比",
             "delivery_completeness": "阶段交付物中已获学生验收的占比",

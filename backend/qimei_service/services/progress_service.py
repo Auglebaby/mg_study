@@ -1119,7 +1119,7 @@ def create_consultant_handover(
     to_user = db.get(SysUser, int(to_user_id))
     if to_user is None:
         raise ApiError("接收顾问不存在", code=4001, http_status=404)
-    if not _is_staff_user(db, to_user.id):
+    if to_user.id == user.id or to_user.status not in ("normal", "active") or not _is_staff_user(db, to_user.id):
         raise ApiError("接收人必须是顾问/工作人员账号", code=4001, http_status=400)
     todos = data.get("todos") or []
     if isinstance(todos, str):
@@ -1155,12 +1155,8 @@ def create_consultant_handover(
         db,
         user_id=to_user.id,
         notification_type="consultant_handover",
-        title=f"顾问交接待接收：{_student_name(db, student.id)}",
-        content=(
-            f"{user.real_name or user.username} 发起了顾问交接。"
-            + (f"交接原因：{row.reason}。" if row.reason else "")
-            + "请在“进度追踪 → 顾问交接”中查看数字交接包并接收。"
-        ),
+        title="顾问交接待接收",
+        content="请登录进度追踪核对交接包并确认是否接收。",
         target_url="/qimei/?view=progress",
         channels=["system"],
         related_type="student_consultant_handover",
@@ -1201,7 +1197,7 @@ def list_consultant_handovers(
 def accept_consultant_handover(
     db: Session, user: AuthUser, handover_id: int
 ) -> dict[str, Any]:
-    row = db.get(StudentConsultantHandover, handover_id)
+    row = db.get(StudentConsultantHandover, handover_id, with_for_update=True, populate_existing=True)
     if row is None:
         raise ApiError("交接记录不存在", code=4001, http_status=404)
     if not (user.id == row.to_user_id or user.is_manager or user.is_admin):
@@ -1211,14 +1207,54 @@ def accept_consultant_handover(
     student = db.get(StudentInfo, row.student_id)
     if student is None:
         raise ApiError("学生不存在", code=4001, http_status=404)
+    recipient = db.get(SysUser, row.to_user_id, populate_existing=True)
+    if (not recipient or recipient.status not in ("normal", "active")
+            or row.from_user_id == row.to_user_id or not _is_staff_user(db, recipient.id)):
+        raise ApiError("接收账号不可用，请重新指定顾问", http_status=409)
+    from models import StudentTeamMember
+    members = list(db.scalars(select(StudentTeamMember).where(
+        StudentTeamMember.student_id == student.id,
+        StudentTeamMember.user_id.in_((row.from_user_id, row.to_user_id)),
+        StudentTeamMember.team_role.in_(("main_consultant", "consultant", "application_consultant")),
+    ).order_by(StudentTeamMember.id).with_for_update().execution_options(populate_existing=True)))
+    outgoing = [m for m in members if m.user_id == row.from_user_id and m.status == "active"]
+    if outgoing:
+        role = db.get(SysRole, recipient.role_id) if recipient.role_id else None
+        if not role or role.role_code in ("teacher", "parent", "guardian", "guardian_parent", "student"):
+            raise ApiError("该接收人无法承担顾问跟进", http_status=409)
+    audit_write_or_raise(
+        user.id, "student_consultant_handover", "StudentConsultantHandover",
+        {"handover_id": row.id, "action": "accept", "student_id": student.id,
+         "to_user_id": row.to_user_id, "roles": [m.team_role for m in outgoing]},
+    )
+    # 留存原成员与交接记录，只移交转出人当前承担的顾问职责。
+    for old in outgoing:
+        incoming = next((m for m in members if m.user_id == row.to_user_id
+                         and m.team_role == old.team_role), None)
+        if incoming is None:
+            incoming = StudentTeamMember(student_id=student.id, user_id=row.to_user_id,
+                                         team_role=old.team_role)
+            db.add(incoming)
+        incoming.is_primary = int(bool(old.is_primary or incoming.is_primary))
+        incoming.status, incoming.removed_at = "active", None
+        incoming.assigned_by, incoming.assigned_at = user.id, now()
+        old.status, old.is_primary, old.removed_at = "inactive", 0, now()
     row.status = "accepted"
     row.accepted_by = user.id
     row.accepted_at = now()
     row.update_time = now()
     db.add(row)
-    # 交接生效：该学生所有申请进度的负责人同步为新顾问，并写入时间轴
+    # 保留其他顾问负责的申请与已完成任务。
+    from models import StudentApplicationTask
+    for task in db.scalars(select(StudentApplicationTask).where(
+            StudentApplicationTask.student_id == student.id, StudentApplicationTask.owner_id == row.from_user_id,
+            StudentApplicationTask.status.in_(("todo", "pending", "in_progress"))).with_for_update()):
+        task.owner_id = row.to_user_id
+        task.reminder_sent_date = None
     progress_rows = list_student_progress(db, student)
     for p in progress_rows:
+        if p.handler_id not in (row.from_user_id, None):
+            continue
         p.handler_id = row.to_user_id
         p.update_time = now()
         db.add(p)
@@ -1231,18 +1267,12 @@ def accept_consultant_handover(
             detail=f"由 {row.from_user_id} 交接至 {row.to_user_id}，交接记录 #{row.id}",
             stage=p.stage,
         )
-    audit_write_or_raise(
-        user.id,
-        "student_consultant_handover",
-        "StudentConsultantHandover",
-        {"handover_id": row.id, "action": "accept", "student_id": student.id},
-    )
     notify_send(
         db,
         user_id=row.from_user_id,
         notification_type="consultant_handover",
-        title=f"顾问交接已接收：{_student_name(db, student.id)}",
-        content=f"{user.real_name or user.username} 已接收学生「{_student_name(db, student.id)}」的交接包，负责进度已同步更新。",
+        title="顾问交接已接收",
+        content="接收方已确认，请登录查看交接记录。",
         target_url="/qimei/?view=progress",
         channels=["system"],
         related_type="student_consultant_handover",
@@ -1267,7 +1297,7 @@ def accept_consultant_handover(
 def cancel_consultant_handover(
     db: Session, user: AuthUser, handover_id: int
 ) -> dict[str, Any]:
-    row = db.get(StudentConsultantHandover, handover_id)
+    row = db.get(StudentConsultantHandover, handover_id, with_for_update=True, populate_existing=True)
     if row is None:
         raise ApiError("交接记录不存在", code=4001, http_status=404)
     if not (user.id in (row.from_user_id, row.to_user_id) or user.is_manager or user.is_admin):

@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from clients import notify_send
 from config import settings
 from models import StudentChatMessage, StudentInfo, StudentPsychProfile
-from services import academic_service, progress_service, psych_service, workspace_service
+from services import academic_service, memory_service, notification_service, progress_service, psych_service, workspace_service
 from utils import now, today
 
 logger = logging.getLogger("qimei.scheduler")
@@ -39,6 +39,9 @@ def run_morning_greeting(db: Session, *, current: datetime | None = None) -> dic
     sent = 0
     for student in students:
         profile = psych_service.get_or_create_profile(db, student.id)
+        from services.care_preferences import allowed
+        if not allowed(db,student.id,current,profile.last_morning_greeting_date):
+            continue
         if profile.last_morning_greeting_date == day:
             continue
         text = psych_service.build_care_push(
@@ -82,6 +85,9 @@ def run_class_reminder(db: Session, *, current: datetime | None = None) -> dict:
     sent = 0
     for student in students:
         profile = psych_service.get_or_create_profile(db, student.id)
+        from services.care_preferences import allowed
+        if not allowed(db,student.id,current,profile.last_class_reminder_date):
+            continue
         if profile.last_class_reminder_date == day:
             continue
         res = notify_send(
@@ -113,13 +119,15 @@ def run_scheduler_tick(db: Session, *, current: datetime | None = None) -> dict:
     result: dict = {"at": current.isoformat(sep=" ")}
     steps = [
         ("custom_reminders", lambda: academic_service.scan_custom_reminders(db, current=current)),
-        ("deadline_reminders", lambda: academic_service.scan_reminders(db)),
+        ("deadline_reminders", lambda: academic_service.scan_reminders(db, current=current)),
         ("morning_greeting", lambda: run_morning_greeting(db, current=current)),
         ("class_reminder", lambda: run_class_reminder(db, current=current)),
         ("silence_recall", lambda: psych_service.run_silence_recall_scan(db, current=current)),
         ("progress_sla", lambda: progress_service.scan_progress_sla(db, current=current)),
         ("guardian_pending", lambda: progress_service.scan_guardian_pending(db, current=current)),
-        ("task_reminders", lambda: workspace_service.scan_task_reminders(db)),
+        ("task_reminders", lambda: workspace_service.scan_task_reminders(db, current=current)),
+        ("notification_recovery", lambda: notification_service.recover(db, current=current)),
+        ("memory_maintenance", lambda: memory_service.maintain(db, current=current)),
     ]
     for name, fn in steps:
         try:

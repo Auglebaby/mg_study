@@ -16,6 +16,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from config import settings
 from models import StudentInfo
 from services import knowledge_service
 
@@ -210,7 +211,8 @@ def _handle_calc(content: str) -> dict[str, Any]:
         return {"reply": "这个算式我看不太懂，请用数字和 + - * / ( ) 再写一次，例如：(120+80)*0.85。"}
     pretty = expr.replace("*", " × ").replace("/", " ÷ ").replace("+", " + ").replace("-", " - ")
     pretty = re.sub(r"\s+", " ", pretty).strip()
-    return {"reply": f"{pretty} = {_fmt_number(value)}"}
+    return {"reply": f"{pretty} ≈ {_fmt_number(value)}（最多保留 4 位小数）",
+            "data":{"expression":expr,"result":round(value,4),"decimal_places":4}}
 
 
 # ============================================================
@@ -228,8 +230,10 @@ def _handle_convert(content: str) -> dict[str, Any]:
     if not source:
         return {"reply": "这个单位我还不会换算，支持长度（米/公里/英里/英尺/英寸）、重量（千克/斤/磅/克/盎司）和温度（摄氏度/华氏度/开尔文）。"}
     rest = text[num_match.end():]
-    targets = [(name, spec) for name, spec in UNITS.items() if spec[0] == source[0] and name != unit_norm]
-    target = next((t for t in targets if t[0] in rest), None)
+    names=re.findall(r"[a-z°]+|"+"|".join(sorted((k for k in UNITS if not k.isascii() and not k.startswith("°")),key=len,reverse=True)),rest)
+    target=None
+    if len(names)==1 and names[0] in UNITS and UNITS[names[0]][0]==source[0]:
+        target=(names[0].replace("°",""),UNITS[names[0]])
     if target is None:
         examples = {
             "length": "公里/英里/米/英尺",
@@ -244,32 +248,37 @@ def _handle_convert(content: str) -> dict[str, Any]:
         out = c if target_name in ("摄氏度", "c") else (c * 9 / 5 + 32) if target_name in ("华氏度", "f") else c + 273.15
     else:
         out = value * source[1] / target_spec[1]
-    return {"reply": f"{_fmt_number(value)} {unit_norm} ≈ {_fmt_number(out)} {target_name}"}
+    if not math.isfinite(out):
+        return {"reply":"数值超出可换算范围。"}
+    return {"reply": f"{num_match.group(1)} {unit_norm} ≈ {_fmt_number(out)} {target_name}（最多保留 4 位小数）",
+            "data":{"value":value,"unit":unit_norm,"target_unit":target_name,"result":round(out,4),"decimal_places":4}}
 
 
 # ============================================================
 # 时间
 # ============================================================
-def _tz_for(country: str | None):
-    if country and country in COUNTRY_TZ:
-        name, offset = COUNTRY_TZ[country]
-        if ZoneInfo is not None:
-            try:
-                return ZoneInfo(name), country
-            except Exception:  # noqa: BLE001
-                pass
-        return timezone(timedelta(hours=offset)), country
-    return timezone(timedelta(hours=8)), "北京时间"
+CITY_ZONES = {city:COUNTRY_TZ[country][0] for country,(city,_) in COUNTRY_CITY.items() if country in COUNTRY_TZ}
+CITY_ZONES.update({"上海":"Asia/Shanghai","广州":"Asia/Shanghai","深圳":"Asia/Shanghai",
+                   "爱丁堡":"Europe/London","曼彻斯特":"Europe/London","慕尼黑":"Europe/Berlin",
+                   "旧金山":"America/Los_Angeles","洛杉矶":"America/Los_Angeles",
+                   "温哥华":"America/Vancouver","墨尔本":"Australia/Melbourne"})
+
+
+def _city(text):
+    names=[name for name in CITY_COORDS if name in text]
+    return names[0] if len(names)==1 else None
 
 
 def _handle_time(db: Session, student: StudentInfo, content: str) -> dict[str, Any]:
-    countries = knowledge_service.detect_countries(db, content, student)
-    country = countries[0] if countries else (student.abroad_country or "中国")
-    tz, label = _tz_for(country)
-    current = datetime.now(tz)
-    week = "一二三四五六日"[current.weekday()]
-    reply = f"现在是{label}时间 {current.year}年{current.month}月{current.day}日 {current.strftime('%H:%M')}（星期{week}）。"
-    return {"reply": reply, "data": {"country": country, "timezone": label}}
+    city=_city(content)
+    if not city or city not in CITY_ZONES or ZoneInfo is None:
+        return {"reply":"请指定一个可核对时区的城市，例如柏林或北京。","data":{"available":False}}
+    try:
+        current=datetime.now(ZoneInfo(CITY_ZONES[city]))
+    except (KeyError,ValueError):
+        return {"reply":"当地时区数据暂不可用。","data":{"available":False}}
+    return {"reply":f"{city}当地时间 {current:%Y-%m-%d %H:%M}（{CITY_ZONES[city]}）。",
+            "data":{"city":city,"timezone":CITY_ZONES[city],"local_time":current.isoformat()}}
 
 
 # ============================================================
@@ -281,39 +290,14 @@ def _http_json(url: str, timeout: int = 8) -> dict[str, Any]:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def _resolve_weather_location(db: Session, student: StudentInfo, content: str) -> tuple[str, str]:
-    for city in CITY_COORDS:
-        if city in content:
-            return city, city
-    countries = knowledge_service.detect_countries(db, content, student)
-    if countries and countries[0] in COUNTRY_CITY:
-        return COUNTRY_CITY[countries[0]]
-    if student.abroad_country and student.abroad_country in COUNTRY_CITY:
-        return COUNTRY_CITY[student.abroad_country]
-    if countries:
-        return countries[0], countries[0]
-    return COUNTRY_CITY["中国"]
-
-
 def _handle_weather(db: Session, student: StudentInfo, content: str) -> dict[str, Any]:
-    display, query = _resolve_weather_location(db, student, content)
-    coords = CITY_COORDS.get(query)
-    note = ""
-    if coords is None:
-        try:
-            data = _http_json(
-                "https://geocoding-api.open-meteo.com/v1/search?name="
-                + urllib.parse.quote(query)
-                + "&count=1&language=zh&format=json"
-            )
-            results = data.get("results") or []
-            if results:
-                coords = (results[0]["latitude"], results[0]["longitude"])
-                display = results[0].get("name") or display
-            else:
-                return {"reply": f"没查到“{display}”的位置信息，请换一个更具体的城市名试试。"}
-        except Exception:  # noqa: BLE001
-            return {"reply": "天气服务暂时连接不上，请稍后再试，或者告诉我具体城市名我再帮你查。"}
+    display=_city(content)
+    unavailable={"available":False,"city":display}
+    if not display:
+        return {"reply":"请提供一个明确城市，以便查询当地天气。","data":unavailable}
+    if settings.mock_base_services or not settings.weather_enabled:
+        return {"reply":f"当前无法获取{display}的实时天气，请查阅当地气象服务。","data":unavailable}
+    coords=CITY_COORDS[display]
     lat, lon = coords
     note = f"（参考资料：Open-Meteo 天气，地点：{display}）"
     url = (
@@ -325,13 +309,13 @@ def _handle_weather(db: Session, student: StudentInfo, content: str) -> dict[str
     )
     try:
         data = _http_json(url)
-    except Exception:  # noqa: BLE001
-        return {"reply": "天气服务暂时连接不上，请稍后再试，或者告诉我具体城市名我再帮你查。"}
-    current = data.get("current") or {}
+    except Exception:
+        return {"reply":f"{display}天气服务暂时连接不上，请稍后再试。","data":unavailable}
+    current = data.get("current") if isinstance(data,dict) else None
+    cur = current.get("temperature_2m") if isinstance(current,dict) else None
+    if not isinstance(cur,(float,int)) or not math.isfinite(cur) or not current.get("time"):
+        return {"reply":"没拿到有效的天气数据，请稍后再试。","data":unavailable}
     daily = data.get("daily") or {}
-    if not current:
-        return {"reply": "没拿到天气数据，请稍后再试。"}
-    cur = current.get("temperature_2m")
     feels = current.get("apparent_temperature")
     code = current.get("weather_code")
     desc = WEATHER_CODES.get(code, "天气")
@@ -353,8 +337,10 @@ def _handle_weather(db: Session, student: StudentInfo, content: str) -> dict[str
         lines.append(
             f"第{i + 1}天：{day_desc}，{_fmt_number(lows[i], 0)}~{_fmt_number(highs[i], 0)}°C"
         )
-    lines.append(note)
-    return {"reply": "；".join(lines[:1]) + "。\n" + "\n".join(lines[1:])}
+    pulled=datetime.now(timezone.utc).isoformat(timespec="seconds")
+    lines.append(f"{note} 观测时间 {current['time']}，取数时间 {pulled}")
+    return {"reply":"\n".join(lines),"data":{"available":True,"city":display,"source":"Open-Meteo",
+            "observed_at":current["time"],"retrieved_at":pulled}}
 
 
 # ============================================================
@@ -365,7 +351,10 @@ def handle(db: Session, student: StudentInfo, content: str, tool: str | None = N
     if tool == "time":
         res = _handle_time(db, student, content)
     elif tool == "weather":
-        res = _handle_weather(db, student, content)
+        try:
+            res = _handle_weather(db, student, content)
+        except (TypeError,KeyError,ValueError,AttributeError,OverflowError):
+            res = {"reply":"天气数据不完整，请稍后再试。","data":{"available":False,"city":_city(content)}}
     elif tool == "calc":
         res = _handle_calc(content)
     elif tool == "convert":

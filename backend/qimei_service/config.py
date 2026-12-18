@@ -65,6 +65,7 @@ class Settings:
 
     # --- 跨组接口 ---
     mock_base_services = _env_bool("MOCK_BASE_SERVICES", True)
+    forum_moderation_ready = _env_bool("QIMEI_FORUM_MODERATION_READY", False)
     lvqing_base_url = _env("LVQING_BASE_URL", "http://127.0.0.1:8003").rstrip("/")
     wenhao_base_url = _env("WENHAO_BASE_URL", "http://127.0.0.1:8004").rstrip("/")
     junjie_base_url = _env("JUNJIE_BASE_URL", "http://127.0.0.1:8005").rstrip("/")
@@ -72,7 +73,9 @@ class Settings:
     zenan_lead_push_path = _env("ZENAN_LEAD_PUSH_PATH", "/api/zenan/crm/lead")
     http_timeout = float(_env("QIMEI_HTTP_TIMEOUT", "8"))
     # --- 多语言助手：翻译（Google 公开接口 → MyMemory 公开接口，无需 Key） ---
-    translation_enabled = _env_bool("QIMEI_TRANSLATION_ENABLED", True)
+    translation_enabled = _env_bool("QIMEI_TRANSLATION_ENABLED", False)
+    weather_enabled = _env_bool("QIMEI_WEATHER_ENABLED", False)
+    public_model_enabled = _env_bool("QIMEI_PUBLIC_MODEL_ENABLED", False)
     translation_timeout = float(_env("QIMEI_TRANSLATION_TIMEOUT", "6"))
     # --- DeepSeek-V4.1-Flash 兜底模型（OpenAI 兼容 chat/completions） ---
     # 业务数据库/知识库检索不到或与常见问题不相关时调用；未配置 Key 或调用失败自动降级为原规则回复
@@ -117,6 +120,28 @@ class Settings:
     class_start_time = _env("QIMEI_CLASS_START_TIME", "08:00")
     workdays = [int(x) for x in _env("QIMEI_WORKDAYS", "1,2,3,4,5").split(",") if x.strip().isdigit()]
     silence_recall_days = int(_env("QIMEI_SILENCE_RECALL_DAYS", "7"))
+
+    # --- 学生助手上下文与记忆（P0：会话滚动摘要 + 显式长期记忆） ---
+    memory_enabled = _env_bool("QIMEI_MEMORY_ENABLED", True)
+    session_summary_enabled = _env_bool("QIMEI_SESSION_SUMMARY_ENABLED", True)
+    memory_summary_every_messages = int(_env("QIMEI_MEMORY_SUMMARY_EVERY_MESSAGES", "6"))
+    memory_summary_max_chars = int(_env("QIMEI_MEMORY_SUMMARY_MAX_CHARS", "500"))
+    memory_recent_turns = int(_env("QIMEI_MEMORY_RECENT_TURNS", "6"))
+    memory_top_k = int(_env("QIMEI_MEMORY_TOP_K", "5"))
+    memory_context_max_chars = int(_env("QIMEI_MEMORY_CONTEXT_MAX_CHARS", "2200"))
+    memory_context_max_tokens = int(_env("QIMEI_MEMORY_CONTEXT_MAX_TOKENS", "1400"))
+    # 本地候选记忆（自然语句 -> proposed，需学生确认后才注入；不调用外部模型）
+    memory_curator_enabled = _env_bool("QIMEI_MEMORY_CURATOR_ENABLED", True)
+    memory_curator_every_messages = int(_env("QIMEI_MEMORY_CURATOR_EVERY_MESSAGES", "4"))
+    memory_curator_max_candidates = int(_env("QIMEI_MEMORY_CURATOR_MAX_CANDIDATES", "3"))
+    memory_curator_batch_sessions = int(_env("QIMEI_MEMORY_CURATOR_BATCH_SESSIONS", "20"))
+    memory_candidate_ttl_days = int(_env("QIMEI_MEMORY_CANDIDATE_TTL_DAYS", "30"))
+    # 留存期（0=不按时间清理；默认 365 天未更新的有效记忆转 expired）
+    memory_retention_days = int(_env("QIMEI_MEMORY_RETENTION_DAYS", "365"))
+    # 隐私策略已获批准：允许 DeepSeek 兜底发送脱敏后的记忆上下文与兜底问题本身
+    # （仍禁止高危、业务写操作、PII 外发；设为 false 可恢复旧的白名单模式）
+    memory_external_enabled = _env_bool("QIMEI_MEMORY_EXTERNAL_ENABLED", True)
+    memory_external_max_chars = int(_env("QIMEI_MEMORY_EXTERNAL_MAX_CHARS", "4000"))
 
 
 settings = Settings()

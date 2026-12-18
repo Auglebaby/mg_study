@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import datetime
 from typing import Any
 from urllib import error as urlerror
@@ -20,6 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from config import settings
+from services.assistant_policy import local_only, public_prompt
 from exceptions import ApiError
 from models import StudentNotifyOutbox
 
@@ -151,14 +153,16 @@ def llm_invoke(
         "messages": messages or [],
         "allow_fallback": allow_fallback,
     }
-    if settings.mock_base_services:
-        _mock_log("lvqing", "llm/invoke", {"scene": scene, "prompt": prompt[:120]})
+    # 业务场景均使用调用方提供的本地规则，禁止通用模型改判。
+    if settings.mock_base_services or scene != "public_study" or not settings.public_model_enabled or not public_prompt(prompt):
+        _mock_log("lvqing", "llm/invoke", {"scene": scene})
         return {"reply": fallback_text, "model_used": "mock-rule", "is_fallback": True}
     try:
+        body.update(prompt=public_prompt(prompt), messages=[])
         result = _post_json(
             settings.lvqing_base_url.rstrip("/") + "/api/lvqing/llm/invoke", body
         )
-        data = result.get("data", result)
+        data = _receipt(result)
         reply = data.get("reply")
         if reply:
             return {
@@ -168,7 +172,7 @@ def llm_invoke(
             }
         raise ValueError("LLM 返回为空")
     except Exception as exc:  # noqa: BLE001
-        logger.warning("LLM 服务不可用（scene=%s）: %s", scene, exc)
+        logger.warning("LLM 服务不可用 (%s)", type(exc).__name__)
         if allow_fallback:
             return {"reply": fallback_text, "model_used": "local-rule", "is_fallback": True}
         raise ApiError("AI 服务暂不可用，请稍后再试", code=5000, http_status=503) from exc
@@ -177,20 +181,55 @@ def llm_invoke(
 # ------------------------------------------------------------
 # DeepSeek-V4.1-Flash 兜底模型（OpenAI 兼容 /chat/completions）
 # ------------------------------------------------------------
+_OUTBOUND_PII_PATTERNS = (
+    re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
+    re.compile(r"(?<!\d)(?:\+?86[-\s]?)?1[3-9]\d(?:[-\s]?\d){8}(?!\d)"),
+    re.compile(r"(?<!\d)\d{6}(?:[-\s]?\d){11}(?:[-\s]?[\dXx])(?!\d)"),
+    re.compile(r"(?<!\d)(?:\d[-\s]?){15,18}\d(?!\d)"),
+    re.compile(r"(?<![A-Za-z0-9])[EeGgDdSsPp]\d{7,8}(?![A-Za-z0-9])"),
+    re.compile(r"(?<!\d)\d{11,}(?!\d)"),
+)
+
+
+def _sanitize_external_text(text: Any, limit: int) -> str:
+    """发往外部模型前的最后一道脱敏：去除控制字符与常见 PII，并限制长度。"""
+    cleaned = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", str(text or ""))
+    for pattern in _OUTBOUND_PII_PATTERNS:
+        cleaned = pattern.sub("[已脱敏]", cleaned)
+    cleaned = cleaned.strip()
+    return cleaned[: max(0, int(limit or 0))]
+
+
 def deepseek_chat(
     messages: list[dict[str, str]],
     *,
     model: str | None = None,
     max_tokens: int | None = None,
     temperature: float = 0.6,
+    trusted_context: bool = False,
+    private_query: bool = False,
 ) -> dict[str, Any]:
     """调用 DeepSeek 对话接口。
 
     仅用于学生提问经业务数据库/知识库无法回答、且与常见问题不相关时的兜底回答。
     未启用、未配置 API Key 或调用失败时返回 ok=False，由调用方降级为原有规则/模板回复。
+
+    trusted_context/private_query 只能由内部兜底编排显式传入，并且都要求
+    settings.memory_external_enabled=true（隐私策略批准后的受控路径）：
+    - trusted_context：允许发送经 memory_service 脱敏装配的系统背景资料；
+    - private_query：允许发送非公共白名单的学生兜底问题（同样先脱敏）。
+    未传这两个参数时保持旧的公共问法白名单边界。
     """
     model_name = model or settings.deepseek_model
-    if not settings.deepseek_enabled:
+    last = messages[-1] if messages and messages[-1].get("role") == "user" else None
+    raw_user = str(last.get("content") or "") if last else ""
+    public = public_prompt(raw_user)
+    prompt: str | None = None
+    if public:
+        prompt = public
+    elif private_query and settings.memory_external_enabled and not local_only(raw_user):
+        prompt = _sanitize_external_text(raw_user, 2000)
+    if settings.mock_base_services or not settings.public_model_enabled or not prompt or not settings.deepseek_enabled:
         return {"ok": False, "reply": "", "model": model_name, "error": "disabled"}
     api_key = (settings.deepseek_api_key or "").strip()
     if not api_key:
@@ -199,9 +238,17 @@ def deepseek_chat(
     url = settings.deepseek_api_url.strip()
     if not url:
         return {"ok": False, "reply": "", "model": model_name, "error": "no_api_url"}
+    outbound: list[dict[str, str]] = []
+    if trusted_context and settings.memory_external_enabled:
+        for item in messages[:-1]:
+            if item.get("role") == "system":
+                text = _sanitize_external_text(item.get("content"), settings.memory_external_max_chars)
+                if text:
+                    outbound.append({"role": "system", "content": text})
+    outbound.append({"role": "user", "content": prompt})
     payload: dict[str, Any] = {
         "model": model_name,
-        "messages": messages,
+        "messages": outbound,
         "temperature": temperature,
         "max_tokens": max_tokens or settings.deepseek_max_tokens,
         "stream": False,
@@ -233,22 +280,9 @@ def deepseek_chat(
             "model": result.get("model") or model_name,
             "usage": result.get("usage") or {},
         }
-    except urlerror.HTTPError as exc:
-        detail = ""
-        try:
-            detail = exc.read().decode("utf-8", errors="replace")[:300]
-        except Exception:  # noqa: BLE001
-            pass
-        logger.warning("DeepSeek 调用失败: HTTP %s %s", exc.code, detail)
-        return {
-            "ok": False,
-            "reply": "",
-            "model": model_name,
-            "error": f"HTTP {exc.code}: {detail or exc.reason}",
-        }
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("DeepSeek 调用失败: %s", exc)
-        return {"ok": False, "reply": "", "model": model_name, "error": str(exc)}
+    except Exception as exc:
+        logger.warning("公开问答未取得结果 (%s)", type(exc).__name__)
+        return {"ok": False, "reply": "", "model": model_name, "error": type(exc).__name__}
 
 
 # ------------------------------------------------------------
@@ -287,6 +321,32 @@ def _record_outbox(
     return row
 
 
+def _notification_status(data: dict[str, Any]) -> str:
+    """中心受理只说明已接管渠道重试，不能推断发送成功。"""
+    status = data.get("send_status")
+    accepted = data.get("accepted")
+    if "accepted" in data and type(accepted) is not bool:
+        return "unknown"
+    if "log_id" in data and data["log_id"] is not None and not _valid_id(data["log_id"]):
+        return "unknown"
+    if status in ("not_accepted", "failed") and (status == "not_accepted" or accepted is False):
+        if accepted is True or data.get("log_id") is not None or data.get("success") is True:
+            return "unknown"
+        return "not_accepted"
+    if accepted is False:
+        return "unknown"
+    if status == "failed":
+        return "failed"
+    if not _valid_id(data.get("log_id")) or data.get("success", True) is not True:
+        return "unknown"
+    if status == "accepted":
+        return "accepted"
+    count = data.get("retry_count")
+    if status == "sent" and type(count) is int and count >= 0:
+        return "sent"
+    return "unknown"
+
+
 def notify_send(
     db: Session,
     *,
@@ -298,7 +358,10 @@ def notify_send(
     channels: list[str] | None = None,
     related_type: str | None = None,
     related_id: int | None = None,
+    track_acceptance: bool = False,
 ) -> dict[str, Any]:
+    from services.student_events import link
+    target_url = link(db, target_url, related_type, notification_type, related_id)
     channels = channels or ["system"]
     body = {
         "user_id": user_id,
@@ -319,11 +382,13 @@ def notify_send(
         try:
             data = _receipt(_post_json(settings.wenhao_base_url.rstrip("/") + "/api/wenhao/notify/send", body))
             count = data.get("retry_count")
-            if data.get("send_status") == "failed":
-                status = "failed"
-            elif (data.get("send_status") == "sent" and data.get("success", True) is True
-                  and _valid_id(data.get("log_id")) and type(count) is int and count >= 0):
-                status = "sent"
+            status = _notification_status(data)
+            if not track_acceptance:
+                # 保留非 C2 调用方约定的三态。
+                if status == "accepted":
+                    status = "unknown"
+                elif status == "not_accepted":
+                    status = "failed"
             if type(count) is int and count >= 0:
                 retries = count
             if _valid_id(data.get("log_id")):
@@ -338,7 +403,7 @@ def notify_send(
             StudentNotifyOutbox.response.like(f'{{"log_id": {log_id},%'),
         ))
         if previous is not None:
-            if all(getattr(previous, k) == v for k, v in body.items()):
+            if not track_acceptance and all(getattr(previous, k) == v for k, v in body.items()):
                 return {"send_status": "sent", "log_id": log_id, "retry_count": retries,
                         "outbox_id": previous.id, "duplicate": True, "is_mock": False}
             status = "unknown"

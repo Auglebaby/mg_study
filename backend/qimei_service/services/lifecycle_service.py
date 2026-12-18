@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from clients import notify_send
 from deps import AuthUser, require_own_student, require_student_access
 from exceptions import ApiError
+from services.decision_service import claim, check_application
 from models import (
     ApplicationProgress,
     StudentInfo,
@@ -44,7 +45,7 @@ LIFECYCLE_STAGES = {
 }
 STAGE_ORDER = list(LIFECYCLE_STAGES.keys())
 DELIVERABLE_STATUS = {"pending": "待交付", "delivered": "已交付待学生验收", "accepted": "学生已验收", "rejected": "学生已退回"}
-OFFER_RESULTS = {"offer": "录取", "conditional": "有条件录取", "waitlist": "候补", "reject": "未录取"}
+OFFER_RESULTS = {"interview": "面试", "offer": "录取", "conditional": "有条件录取", "waitlist": "候补", "reject": "未录取"}
 OFFER_STATUS = {"pending": "待决定", "accepted": "已接受", "declined": "已拒绝"}
 PREDEPARTURE_CATEGORIES = {
     "visa": "签证", "accommodation": "住宿", "flight": "机票", "insurance": "保险",
@@ -57,11 +58,10 @@ RESOURCE_CATEGORIES = {
 
 
 def _infer_stage(db: Session, student_id: int) -> str:
+    if db.scalar(select(ApplicationProgress.id).filter_by(student_id=student_id,stage="enrolled")):
+        return "overseas_growth"
     offers = db.scalars(select(StudentOffer).where(StudentOffer.student_id == student_id)).all()
     if any(o.status == "accepted" for o in offers):
-        items = db.scalars(select(StudentPreDepartureItem).where(StudentPreDepartureItem.student_id == student_id)).all()
-        if items and all(i.status == "done" for i in items):
-            return "overseas_growth"
         return "pre_departure"
     progresses = db.scalars(select(ApplicationProgress).where(ApplicationProgress.student_id == student_id)).all()
     if progresses:
@@ -110,7 +110,15 @@ def get_lifecycle(db: Session, user: AuthUser, student_id: int | None = None) ->
     row = ensure_lifecycle(db, student.id, user)
     _access(db, user, student.id, "lifecycle.view", "student_lifecycle")
     db.commit()
-    return {"lifecycle": lifecycle_to_dict(db, row), "student_id": student.id}
+    data = lifecycle_to_dict(db,row)
+    suggested = _infer_stage(db,student.id)
+    data.update(suggested_stage=suggested, stage_count=len(STAGE_ORDER),
+                stage_source="服务记录", stage_explanation=row.notes or "按已有申请、录取和入学记录推算，待核对")
+    remaining = db.scalars(select(StudentPreDepartureItem).where(StudentPreDepartureItem.student_id==student.id,
+                            StudentPreDepartureItem.status!="done")).all()
+    return {"lifecycle":data, "student_id":student.id, "remaining":[predeparture_to_dict(r) for r in remaining],
+            "resources":list_resources(db,student.abroad_country)["items"] if "overseas_growth" in (row.current_stage,suggested)
+            and student.abroad_country else []}
 
 
 def update_lifecycle(db: Session, user: AuthUser, data: dict) -> dict:
@@ -122,10 +130,12 @@ def update_lifecycle(db: Session, user: AuthUser, data: dict) -> dict:
         if stage not in LIFECYCLE_STAGES:
             raise ApiError("生命周期阶段不合法", code=4001, http_status=400)
         if stage != row.current_stage:
+            if not str(data.get("notes") or "").strip():
+                raise ApiError("请提供阶段变更的依据和说明",http_status=400)
             old = row.current_stage
             row.current_stage = stage
             row.stage_started_at = now()
-            _operation(db, user, student.id, "student_lifecycle", row.id, "stage_change", f"{old} -> {stage}")
+            _operation(db, user, student.id, "student_lifecycle", row.id, "stage_change", f"{old} -> {stage} {data['notes']}")
             sid = _student_user_id(db, student.id)
             _notify(db, sid, "lifecycle_stage", "服务阶段更新", f"当前阶段：{LIFECYCLE_STAGES.get(stage, stage)}", related_id=row.id)
     if "notes" in data:
@@ -139,6 +149,7 @@ def update_lifecycle(db: Session, user: AuthUser, data: dict) -> dict:
 # ---------------- 阶段交付物 ----------------
 def deliverable_to_dict(row: StudentStageDeliverable) -> dict:
     return {
+        "revision": row.revision,
         "id": row.id,
         "student_id": row.student_id,
         "stage": row.stage,
@@ -204,6 +215,11 @@ def deliver(db: Session, user: AuthUser, deliverable_id: int, data: dict | None 
     row = _get_deliverable(db, deliverable_id)
     student = require_student_access(db, user, db.get(StudentInfo, row.student_id)) or db.get(StudentInfo, row.student_id)
     data = data or {}
+    if row.status == "delivered":
+        return {"deliverable": deliverable_to_dict(row)}
+    if row.status not in ("pending", "rejected"):
+        raise ApiError("当前状态无法再次交付", http_status=409)
+    claim(db, row, data, required=False)
     row.status = "delivered"
     row.delivered_by = user.id
     row.delivered_at = now()
@@ -222,6 +238,11 @@ def accept_deliverable(db: Session, user: AuthUser, deliverable_id: int) -> dict
     student = require_own_student(db, user) if user.is_student else None
     if student is None or student.id != row.student_id:
         raise ApiError("仅学生本人可验收", code=4001, http_status=403)
+    if row.status == "accepted":
+        return {"deliverable": deliverable_to_dict(row)}
+    if row.status != "delivered":
+        raise ApiError("只有已交付的事项可以验收或退回", http_status=409)
+    claim(db, row, {}, required=False)
     row.accepted_by_student = 1
     row.accepted_at = now()
     row.status = "accepted"
@@ -242,6 +263,11 @@ def reject_deliverable(db: Session, user: AuthUser, deliverable_id: int, data: d
     reason = str((data or {}).get("reject_reason") or "").strip()
     if not reason:
         raise ApiError("请填写退回原因", code=4001, http_status=400)
+    if row.status == "rejected" and row.reject_reason == reason:
+        return {"deliverable": deliverable_to_dict(row)}
+    if row.status != "delivered":
+        raise ApiError("只有已交付的事项可以验收或退回", http_status=409)
+    claim(db, row, data, required=False)
     row.accepted_by_student = 0
     row.status = "rejected"
     row.reject_reason = reason
@@ -254,8 +280,15 @@ def reject_deliverable(db: Session, user: AuthUser, deliverable_id: int, data: d
 
 
 # ---------------- Offer 管理 ----------------
+def _decidable(row):
+    return (row.status == "pending" and row.result_type in ("offer", "conditional")
+            and (not row.acceptance_deadline or row.acceptance_deadline >= today()))
+
+
 def offer_to_dict(row: StudentOffer) -> dict:
     return {
+        "revision": row.revision,
+        "actions": ["accept", "decline"] if _decidable(row) else [],
         "id": row.id,
         "student_id": row.student_id,
         "application_id": row.application_id,
@@ -297,6 +330,9 @@ def create_offer(db: Session, user: AuthUser, data: dict) -> dict:
     school = str(data.get("school") or "").strip()
     if not school:
         raise ApiError("缺学校名称", code=4001, http_status=400)
+    check_application(db, student.id, data.get("application_id"))
+    if data.get("result_type", "offer") not in OFFER_RESULTS:
+        raise ApiError("录取结果类型无效", http_status=400)
     row = StudentOffer(
         student_id=student.id, application_id=data.get("application_id"), school=school,
         program=data.get("program"), country=data.get("country"),
@@ -329,6 +365,10 @@ def update_offer(db: Session, user: AuthUser, offer_id: int, data: dict) -> dict
     row = _get_offer(db, offer_id)
     student = db.get(StudentInfo, row.student_id)
     require_student_access(db, user, student)
+    if row.status != "pending" or data.get("result_type", row.result_type) not in OFFER_RESULTS:
+        raise ApiError("决定后不可覆盖录取结果，变更请联系顾问", http_status=409)
+    check_application(db, student.id, data.get("application_id"))
+    claim(db, row, data)
     for field in ["application_id", "school", "program", "country", "result_type", "scholarship", "offer_url", "notes"]:
         if field in data:
             setattr(row, field, data[field])
@@ -350,9 +390,21 @@ def decide_offer(db: Session, user: AuthUser, offer_id: int, data: dict) -> dict
     if student is None or student.id != row.student_id:
         raise ApiError("仅学生本人可决定是否接受 Offer", code=4001, http_status=403)
     decision = str((data or {}).get("status") or data.get("decision") or "")
+    decision = {"accept": "accepted", "decline": "declined"}.get(decision, decision)
     if decision not in ("accepted", "declined"):
         raise ApiError("决定只能为 accepted 或 declined", code=4001, http_status=400)
+    if row.status == decision:
+        return {"offer": offer_to_dict(row)}
+    if not _decidable(row):
+        raise ApiError("非录取、已截止或已有决定，变更请联系顾问核实", http_status=409)
+    claim(db, row, data, required=row.revision > 1)
     row.status = decision
+    if decision == "accepted":
+        # 与决定处于同一事务，任一条创建失败均可整单重试。
+        for category, title in (("visa", "核实入境要求"), ("accommodation", "安排住宿"), ("registration", "核实报到材料")):
+            db.add(StudentPreDepartureItem(student_id=student.id, category=category,
+                                           title=f"{row.school} · {title}"[:255], source=f"offer:{row.id}"))
+        db.flush()
     row.decided_at = now()
     row.decided_by = user.id
     _operation(db, user, row.student_id, "student_offer", row.id, decision)

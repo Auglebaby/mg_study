@@ -84,7 +84,7 @@ def language_for_country(country: str | None) -> str:
 
 
 def resolve_language(student: Any = None, requested: str | None = None) -> str:
-    """解析学生本次对话使用的语言：显式选择 > 按留学国家自动。"""
+    """解析学生本次对话使用的语言：优先使用主动选择，缺省使用中文。"""
     raw = str(requested or "").strip()
     if raw and raw.lower() != lib.AUTO_LANGUAGE and raw.lower() != "default":
         code = normalize_code(raw)
@@ -93,8 +93,7 @@ def resolve_language(student: Any = None, requested: str | None = None) -> str:
         country = _canonical_country(raw)
         if country:
             return language_for_country(country)
-    country = getattr(student, "abroad_country", None) if student is not None else None
-    return language_for_country(country)
+    return "zh"
 
 
 def language_options() -> list[dict[str, str]]:
@@ -128,6 +127,7 @@ def language_payload(student: Any = None, requested: str | None = None) -> dict[
     auto = not requested or str(requested).strip().lower() in ("", lib.AUTO_LANGUAGE, "default")
     return {
         "language": code,
+        "reply_language": "zh", "offline_intent_languages": ["zh","en","de","ja"],
         "language_name": meta.get("name", code),
         "language_native": meta.get("native", code),
         "country": getattr(student, "abroad_country", None) if student is not None else None,
@@ -241,7 +241,9 @@ def _translate(text: str, target: str, source: str = "zh") -> str | None:
         return None
     if source_code != "auto" and source_code == target_code:
         return str(text)
-    if not settings.translation_enabled:
+    # 仅可翻译公开的固定控件文本。不外发用户提问、数据回复或记忆。
+    if (settings.mock_base_services or not settings.translation_enabled
+            or text not in {"打开对应页面", "查看申请进度", "查看考试安排", "查看详情"}):
         return None
     key = (source_code, target_code, str(text))
     with _CACHE_LOCK:
@@ -315,26 +317,23 @@ def _apply_lexicon(text: str, language: str) -> str:
 
 
 def normalize_input(text: str, language: str | None) -> str:
-    """把学生输入归一为中文分析文本（用于既有意图识别/工具/知识检索）。
-
-    - 中文输入直接使用；非中文输入先自动识别语种翻译成中文；
-    - 翻译不可用时用语言库中的意图词/地名映射兜底。
-    """
+    """输入只在本地归一，混合文本也保留已知关键词。"""
     original = str(text or "")
     code = normalize_code(language) or "zh"
-    if not original.strip():
-        return original
-    if _CJK_RE.search(original):
-        return original
-    translated = _translate(original, "zh", source="auto")
-    if translated and _CJK_RE.search(translated):
-        return translated
+    aliases = {
+        "转人工": ("human agent", "talk to a human", "human support", "mit einem menschen", "mitarbeiter", "有人対応", "担当者"),
+        "取消操作": ("cancel", "abbrechen", "キャンセル"),
+        "退订": ("unsubscribe", "abbestellen", "配信停止"),
+        "紧急求助": ("emergency", "notfall", "緊急", "救急"),
+        "考试时间": ("exam time", "exam schedule", "prüfungstermin", "試験はいつ", "試験日"),
+        "申请进度": ("application status", "bewerbungsstatus", "申請状況"),
+    }
+    for canonical, terms in aliases.items():
+        for term in terms:
+            original = re.sub(r"(?<![A-Za-z])" + re.escape(term) + r"(?![A-Za-z])", canonical, original, flags=re.I)
     return _apply_lexicon(original, code if code != "zh" else "en")
 
 
-# ============================================================
-# 回复本地化（直接返回自然回复正文，不再拼接四段模板）
-# ============================================================
 def format_reply(
     body: str,
     language: str | None,

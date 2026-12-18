@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from db import get_db
 from deps import AuthUser, get_current_user, require_non_guardian
 from exceptions import ok
-from services import workspace_service
+from services import workspace_service, student_events
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
 
@@ -286,6 +286,22 @@ def extract_todos(
 
 
 # ---------------- 操作日志 / 访问日志 / 档案汇总 ----------------
+@router.get("/message-target")
+def message_target(target: str, object_id: int, version: str, user: AuthUser = Depends(get_current_user),
+                   db: Session = Depends(get_db)):
+    return ok(student_events.resolve(db,user,target,object_id,version))
+
+
+@router.post("/tasks/{task_id}/complete")
+def complete_task(task_id: int, body: dict, user: AuthUser = Depends(require_non_guardian), db: Session = Depends(get_db)):
+    return ok(workspace_service.complete_own(db,user,task_id,body))
+
+
+@router.post("/predeparture/{item_id}/complete")
+def complete_predeparture(item_id: int, user: AuthUser = Depends(require_non_guardian), db: Session = Depends(get_db)):
+    return ok(workspace_service.complete_own(db,user,item_id,{},departure=True))
+
+
 @router.get("/logs")
 def list_logs(
     student_id: int | None = None,
@@ -293,6 +309,8 @@ def list_logs(
     user: AuthUser = Depends(require_non_guardian),
     db: Session = Depends(get_db),
 ):
+    if user.is_student:
+        return ok(student_events.history(db,user,student_id,max(1,min(100,limit))))
     return ok(workspace_service.list_operation_logs(db, user, student_id, limit))
 
 

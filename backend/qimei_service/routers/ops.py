@@ -27,6 +27,7 @@ from services import (
     fee_service,
     life_service,
     lifecycle_service,
+    notification_service,
     ops_service,
     progress_service,
     psych_service,
@@ -35,6 +36,24 @@ from services import (
 )
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+
+
+@router.get("/notification-events")
+def notification_events(
+    status: str | None = None, before_id: int | None = None, event_id: int | None = None,
+    user: AuthUser = Depends(require_manager), db: Session = Depends(get_db),
+):
+    return ok(notification_service.list_events(db, user, status=status, before_id=before_id, event_id=event_id))
+
+
+@router.post("/notification-events/{event_id}/reconcile")
+def reconcile_notification(
+    event_id: int, body: dict = Body(...), user: AuthUser = Depends(require_manager), db: Session = Depends(get_db),
+):
+    return ok(notification_service.reconcile(
+        db, user, event_id, attempt=body.get("attempt"), outcome=body.get("outcome"),
+        reference=body.get("reference"), log_id=body.get("log_id"),
+    ))
 
 
 @router.get("/silence-recalls")
@@ -225,10 +244,10 @@ def delete_video(video_id: int, user: AuthUser = Depends(require_manager), db: S
 def list_handovers(
     status: str | None = None,
     source_type: str | None = None,
-    user: AuthUser = Depends(require_teacher),
+    user: AuthUser = Depends(require_staff),
     db: Session = Depends(get_db),
 ):
-    items = psych_service.list_handovers(db, status=status, source_type=source_type)
+    items = psych_service.list_handovers(db, user, status=status, source_type=source_type)
     return ok({"items": items, "total": len(items)})
 
 
@@ -236,10 +255,10 @@ def list_handovers(
 def close_handover(
     handover_id: int,
     body: dict[str, Any] = Body(default_factory=dict),
-    user: AuthUser = Depends(require_teacher),
+    user: AuthUser = Depends(require_staff),
     db: Session = Depends(get_db),
 ):
-    return ok(psych_service.close_handover(db, handover_id, status=(body or {}).get("status", "closed")))
+    return ok(psych_service.close_handover(db, user, handover_id, status=(body or {}).get("status", "closed")))
 
 
 # ---------------- 学生提问知识缺口 / 回复反馈 ----------------

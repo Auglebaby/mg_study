@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from db import get_db
 from deps import AuthUser, require_own_student, require_student_user
 from exceptions import ok
-from services import chat_service, dify_service, language_service
+from services import chat_service, dify_service, language_service, memory_service
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -96,6 +96,62 @@ def feedback(
     return ok(chat_service.submit_feedback(db, user, body.message_id, body.rating, body.comment))
 
 
+@router.get("/memories")
+def memories(
+    user: AuthUser = Depends(require_student_user),
+    db: Session = Depends(get_db),
+    status: str = "active",
+):
+    """查看助手记住的长期偏好/目标/事实（仅本人）；status=active/proposed/all。"""
+    student = require_own_student(db, user)
+    items = memory_service.list_memories(db, student.id, status=status)
+    return ok({"items": items, "total": len(items)})
+
+
+@router.post("/memories/{memory_id}/confirm")
+def confirm_memory(
+    memory_id: int,
+    user: AuthUser = Depends(require_student_user),
+    db: Session = Depends(get_db),
+):
+    """学生确认一条待确认候选记忆（确认后才可被检索与注入）。"""
+    student = require_own_student(db, user)
+    return ok(memory_service.confirm_memory(db, student.id, memory_id))
+
+
+@router.post("/memories/{memory_id}/reject")
+def reject_memory(
+    memory_id: int,
+    user: AuthUser = Depends(require_student_user),
+    db: Session = Depends(get_db),
+):
+    """学生拒绝一条待确认候选记忆（不生效、不再重复提议）。"""
+    student = require_own_student(db, user)
+    return ok(memory_service.reject_memory(db, student.id, memory_id))
+
+
+@router.delete("/memories")
+def delete_all_memories(
+    user: AuthUser = Depends(require_student_user),
+    db: Session = Depends(get_db),
+):
+    """彻底删除本人全部长期记忆与会话摘要（不改动聊天原文）。"""
+    student = require_own_student(db, user)
+    return ok(memory_service.purge_memories(db, student.id))
+
+
+@router.delete("/memories/{memory_id}")
+def delete_memory(
+    memory_id: int,
+    user: AuthUser = Depends(require_student_user),
+    db: Session = Depends(get_db),
+    hard: bool = False,
+):
+    """删除本人一条长期记忆；默认软删除保留审计痕迹，hard=true 物理删除内容。"""
+    student = require_own_student(db, user)
+    return ok(memory_service.forget(db, student.id, memory_id, hard=hard))
+
+
 class DifyMessage(BaseModel):
     binding_code: str
     dify_user: str
@@ -119,3 +175,11 @@ def dify_message(body: DifyMessage, request: Request, db: Session = Depends(get_
         db, request.headers.get("authorization", ""), body.binding_code,
         body.dify_user, body.conversation_id, body.content, language=body.language,
     ))
+
+@router.get("/evidence")
+def verified_evidence(country: str, topic: str, school: str | None = None, project: str | None = None,
+                      intake: str | None = None, user: AuthUser = Depends(require_student_user),
+                      db: Session = Depends(get_db)):
+    from services.evidence import search
+    require_own_student(db,user)
+    return ok(search(db,country=country,topic=topic,school=school,project=project,intake=intake))

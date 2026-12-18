@@ -5,7 +5,8 @@ import logging
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, update
+from services import schedule
 from sqlalchemy.orm import Session
 
 from clients import audit_write_or_raise, llm_invoke, notify_send
@@ -22,6 +23,7 @@ from models import (
     StudentScore,
     SysUser,
 )
+from services import notification_service as delivery
 from utils import days_left, now, today
 
 logger = logging.getLogger("qimei.academic")
@@ -48,7 +50,7 @@ EXAM_APPLICATION_STATUS = {
     "rejected": "已驳回",
     "cancelled": "已取消",
 }
-CUSTOM_REMINDER_STATUS = {"pending": "待提醒", "sent": "已提醒", "cancelled": "已取消"}
+CUSTOM_REMINDER_STATUS = {"unknown": "待核实", "sending": "发送中", "pending": "待提醒", "sent": "已提醒", "cancelled": "已取消"}
 
 
 def _parse_dt(value: Any, field: str = "deadline") -> datetime:
@@ -368,6 +370,9 @@ def update_deadline(
     d = get_deadline(db, user, deadline_id)
     old_deadline = d.deadline
     old_title = d.title
+    fields = {"节点类型":"deadline_type", "标题":"title", "说明":"description", "国家":"country",
+              "考试名称":"exam_name", "截止时间":"deadline", "提醒开关":"reminder_enabled", "提醒天数":"reminder_days"}
+    previous = {label:getattr(d, field) for label,field in fields.items()}
     changes: list[str] = []
     if "deadline_type" in data and data["deadline_type"] is not None:
         if data["deadline_type"] not in DEADLINE_TYPES:
@@ -399,6 +404,9 @@ def update_deadline(
         d.reminder_days = _clean_days(data["reminder_days"])
         changes.append("提醒天数")
 
+    changes = [label for label in changes if previous[label] != getattr(d,fields[label])]
+    if not changes:
+        return {**deadline_to_dict(db,d), "changes":[], "notified_students":0}
     audit_write_or_raise(
         user.id,
         "academic_deadline",
@@ -408,7 +416,7 @@ def update_deadline(
     d.update_time = now()
     db.add(d)
     # 节点变更同步：清空旧提醒记录，下次扫描按新时间重新提醒
-    if d.deadline != old_deadline or "reminder_days" in data:
+    if d.deadline != old_deadline:
         db.execute(delete(StudentDeadlineReminderLog).where(StudentDeadlineReminderLog.deadline_id == d.id))
     if d.status in ("reminded", "missed"):
         d.status = "pending"
@@ -495,17 +503,16 @@ def update_student_setting(
 # ============================================================
 # 提醒扫描（后台线程/手动触发）
 # ============================================================
-def scan_reminders(db: Session) -> dict[str, Any]:
-    current = now()
-    day = today()
+def scan_reminders(db: Session, *, current: datetime | None = None) -> dict[str, Any]:
+    current = current or now()
+    day = current.date()
     deadlines = db.scalars(
         select(AcademicDeadline).where(
             AcademicDeadline.reminder_enabled == 1,
             AcademicDeadline.status.in_(("pending", "reminded")),
         )
     ).all()
-    sent_count = 0
-    skipped = 0
+    stats = delivery.counters()
     missed = 0
     audited = False
 
@@ -532,61 +539,16 @@ def scan_reminders(db: Session) -> dict[str, Any]:
             enabled, days = _effective_setting(db, s.id, d)
             if not enabled or left not in days:
                 continue
-            exists = db.scalar(
-                select(StudentDeadlineReminderLog.id).where(
-                    and_(
-                        StudentDeadlineReminderLog.deadline_id == d.id,
-                        StudentDeadlineReminderLog.student_id == s.id,
-                        StudentDeadlineReminderLog.remind_days_before == left,
-                        StudentDeadlineReminderLog.sent_date == day,
-                    )
-                )
-            )
-            if exists:
-                skipped += 1
+            log = delivery.deadline_log(db, d.id, s.id, left, day)
+            if log and log.status == "sent":
+                stats["skipped"] += 1
                 continue
-            if left == 0:
-                when = "今天截止"
-            else:
-                when = f"还有 {left} 天截止"
             audit_scan()
-            res = notify_send(
-                db,
-                user_id=s.user_id,
-                notification_type="deadline_reminder",
-                title=f"【DDL提醒】{d.title} {when}",
-                content=(
-                    f"你有一个{DEADLINE_TYPE_LABELS.get(d.deadline_type, '')}节点“{d.title}”，"
-                    f"截止时间 {d.deadline.strftime('%Y-%m-%d %H:%M')}（{when}）。"
-                    "请及时检查论文/考试安排/材料是否就绪。"
-                ),
-                target_url="/qimei/?view=academic",
-                channels=["system"],
-                related_type="academic_deadline",
-                related_id=d.id,
-            )
-            status = "sent" if res.get("send_status") == "sent" else "failed"
-            log = StudentDeadlineReminderLog(
-                deadline_id=d.id,
-                student_id=s.id,
-                remind_days_before=left,
-                sent_date=day,
-                status=status,
-            )
-            db.add(log)
-            if status == "sent":
-                sent_count += 1
-            if d.status == "pending" and status == "sent":
-                d.status = "reminded"
-                db.add(d)
+            status = delivery.submit(db, "deadline_reminder", d.id, s.id, s.user_id, current,
+                                     days_before=left, legacy=log is not None)
+            stats[status] += 1
     db.commit()
-    return {
-        "scan_date": day.isoformat(),
-        "scanned": len(deadlines),
-        "sent": sent_count,
-        "skipped": skipped,
-        "missed_marked": missed,
-    }
+    return {"scan_date": day.isoformat(), "scanned": len(deadlines), "missed_marked": missed, **stats}
 
 
 def upcoming_summary(db: Session, user: AuthUser) -> dict[str, Any]:
@@ -610,6 +572,7 @@ def list_scores(db: Session, student: StudentInfo, *, with_advice: bool = True) 
         {
             "id": r.id,
             "course_name": r.course_name,
+            "publication": "published" if r.score is not None else "unknown",
             "score": float(r.score) if r.score is not None else None,
             "semester": r.semester,
             "credit": float(r.credit) if r.credit is not None else None,
@@ -622,21 +585,12 @@ def list_scores(db: Session, student: StudentInfo, *, with_advice: bool = True) 
     low = [s for s in scores if s["score"] is not None and s["score"] < 60]
     advice = ""
     if with_advice:
-        fallback = _score_advice_text(scores, avg, low)
-        llm = llm_invoke(
-            "academic_score_advice",
-            prompt=(
-                "你是留学学业规划助手，请根据以下学生成绩给出一段简洁的学业建议（不要编造数据）：\n"
-                + "\n".join(
-                    f"{s['course_name']}({s['semester']}): {s['score']}" for s in scores
-                )
-            ),
-            fallback_text=fallback,
-            allow_fallback=True,
-        )
-        advice = llm.get("reply") or fallback
+        advice = _score_advice_text(scores, avg, low) if scored else "当前暂无可核实的成绩，请向教务确认发布或缺考情况。"
     return {
         "student_id": student.id,
+        "source": "student_score", "read_only": True, "synced_at": None,
+        "state": "available" if scored else "unknown" if rows else "empty",
+        "advice_source": "local_rules",
         "scores": scores,
         "average": avg,
         "low_count": len(low),
@@ -657,7 +611,7 @@ def _score_advice_text(scores: list[dict[str, Any]], avg: float | None, low: lis
             "制定补考或重修计划，并把复习任务拆分为每周可完成的小目标。"
         )
     else:
-        parts.append("各科成绩均达到及格线，建议保持当前学习节奏，适当关注优势课程的进一步提升。")
+        parts.append("已记录分数均不低于 60 分，建议保持当前学习节奏，适当关注优势课程的进一步提升。")
     parts.append("如对成绩有疑问，请联系班主任核对（成绩由教务系统维护，本助手仅提供查询与建议）。")
     return "".join(parts)
 
@@ -675,6 +629,7 @@ def list_service_records(db: Session, student: StudentInfo) -> dict[str, Any]:
     return {
         "read_only": True,
         "note": "教务服务记录（请假/考务查询）由教务模块维护，此处仅作只读展示，不提供新增/审批。",
+        "source": "student_admin_service", "synced_at": None,
         "records": [
             {
                 "id": r.id,
@@ -705,6 +660,7 @@ def custom_reminder_to_dict(db: Session, r: StudentCustomReminder) -> dict[str, 
         "student_name": user.real_name if user else "",
         "title": r.title,
         "remind_at": r.remind_at.isoformat(sep=" ") if r.remind_at else None,
+        "timezone": r.timezone, "local_time": schedule.local(r.remind_at, r.timezone).isoformat(sep=" "),
         "repeat_rule": r.repeat_rule,
         "source": r.source,
         "status": r.status,
@@ -722,6 +678,7 @@ def create_custom_reminder(
     title: str,
     remind_at: Any,
     repeat_rule: str = "once",
+    timezone: str = schedule.HOME,
     source: str = "custom",
     related_id: int | None = None,
     operator_id: int | str | None = None,
@@ -729,9 +686,17 @@ def create_custom_reminder(
     title = (title or "").strip()
     if not title:
         raise ApiError("提醒标题不能为空", code=4001, http_status=400)
+    if isinstance(remind_at,str) and ":" not in remind_at:
+        raise ApiError("请提供具体提醒时刻", http_status=400)
     dt = remind_at if isinstance(remind_at, datetime) else _parse_dt(remind_at, field="remind_at")
-    if repeat_rule not in ("once", "daily"):
-        raise ApiError("repeat_rule 只能为 once/daily", code=4001, http_status=400)
+    if repeat_rule not in schedule.FREQUENCY or timezone not in schedule.ZONES.values():
+        raise ApiError("请核对时区和重复规则", http_status=400)
+    if repeat_rule == "weekdays" and schedule.local(dt, timezone).weekday() >= 5:
+        raise ApiError("工作日首次提醒应在周一至周五", http_status=400)
+    existing = db.scalar(select(StudentCustomReminder).filter_by(student_id=student.id,
+        title=title[:255], remind_at=dt, repeat_rule=repeat_rule, timezone=timezone, status="pending", source=source))
+    if existing:
+        return custom_reminder_to_dict(db, existing)
     if dt <= now():
         raise ApiError("提醒时间必须晚于当前时间", code=4001, http_status=400)
     audit_write_or_raise(
@@ -744,7 +709,7 @@ def create_custom_reminder(
         student_id=student.id,
         title=title[:255],
         remind_at=dt,
-        repeat_rule=repeat_rule,
+        repeat_rule=repeat_rule, timezone=timezone,
         source=source,
         status="pending",
         related_id=related_id,
@@ -787,8 +752,8 @@ def list_custom_reminders(
     return [custom_reminder_to_dict(db, r) for r in rows]
 
 
-def cancel_custom_reminder(db: Session, user: AuthUser, reminder_id: int) -> dict[str, Any]:
-    r = db.get(StudentCustomReminder, reminder_id)
+def cancel_custom_reminder(db: Session, user: AuthUser, reminder_id: int, *, expected=None) -> dict[str, Any]:
+    r = db.get(StudentCustomReminder, reminder_id, with_for_update=True, populate_existing=True)
     if r is None:
         raise ApiError("提醒不存在", code=4001, http_status=404)
     student = db.get(StudentInfo, r.student_id)
@@ -801,6 +766,8 @@ def cancel_custom_reminder(db: Session, user: AuthUser, reminder_id: int) -> dic
     audit_write_or_raise(
         user.id, "student_custom_reminder", "StudentCustomReminder", {"reminder_id": r.id, "action": "cancel"}
     )
+    if r.status != "pending" or expected and r.remind_at.isoformat(sep=" ") != expected:
+        raise ApiError("提醒状态或时间已变化，请重新核对", http_status=409)
     r.status = "cancelled"
     db.add(r)
     db.commit()
@@ -824,6 +791,12 @@ def scan_custom_reminders(db: Session, *, current: datetime | None = None) -> di
         student = db.get(StudentInfo, r.student_id)
         if student is None:
             continue
+        claimed = db.execute(update(StudentCustomReminder).where(
+            StudentCustomReminder.id == r.id, StudentCustomReminder.status == "pending",
+            StudentCustomReminder.remind_at == r.remind_at).values(status="sending"))
+        db.commit()
+        if not claimed.rowcount:
+            continue
         res = notify_send(
             db,
             user_id=student.user_id,
@@ -838,11 +811,15 @@ def scan_custom_reminders(db: Session, *, current: datetime | None = None) -> di
         if res.get("send_status") == "sent":
             sent += 1
             r.sent_at = current
-            if r.repeat_rule == "daily":
-                r.remind_at = r.remind_at + timedelta(days=1)
-                r.status = "pending"
+            if r.repeat_rule in ("daily", "weekdays"):
+                following = schedule.next_at(r.remind_at, r.timezone, r.repeat_rule, current)
+                r.status = "pending" if following else "unknown"
+                if following:
+                    r.remind_at = following
             else:
                 r.status = "sent"
+        else:
+            r.status = "unknown"
         db.add(r)
     if rows:
         db.commit()
@@ -862,6 +839,7 @@ def exam_application_to_dict(db: Session, a: StudentExamApplication) -> dict[str
         "country": a.country,
         "exam_name": a.exam_name,
         "exam_type": a.exam_type,
+        "official_registration_verified": False,
         "exam_date": a.exam_date.isoformat() if a.exam_date else None,
         "exam_location": a.exam_location,
         "notes": a.notes,
@@ -904,6 +882,15 @@ def create_exam_application(
     if not country or not exam_name:
         raise ApiError("考试申请需要国家与考试名称", code=4001, http_status=400)
     date_value = _parse_date(exam_date)
+    if (exam_date and not date_value) or date_value and date_value < now().date():
+        raise ApiError("请填写有效的考试日期",http_status=400)
+    db.scalar(select(StudentInfo.id).where(StudentInfo.id == student.id).with_for_update())
+    existing = db.scalar(select(StudentExamApplication).filter_by(student_id=student.id, country=country,
+        exam_name=exam_name, exam_date=date_value, exam_location=(exam_location or "").strip() or None)
+        .where(StudentExamApplication.status.notin_(("cancelled","rejected"))).with_for_update())
+    if existing:
+        return {**exam_application_to_dict(db, existing), "duplicate": True,
+                "reminders": [custom_reminder_to_dict(db,r) for r in _exam_reminders(db, existing)]}
     audit_write_or_raise(
         operator_id or student.user_id,
         "student_exam_application",
@@ -924,26 +911,7 @@ def create_exam_application(
     db.add(app_row)
     db.flush()
 
-    reminders: list[dict[str, Any]] = []
-    if date_value is not None:
-        base = datetime(date_value.year, date_value.month, date_value.day, 9, 0, 0)
-        for days_before in (3, 1):
-            remind_at = base - timedelta(days=days_before)
-            if remind_at <= now():
-                continue
-            title = f"考试倒计时：{country}·{exam_name} 还有 {days_before} 天"
-            r = StudentCustomReminder(
-                student_id=student.id,
-                title=title,
-                remind_at=remind_at,
-                repeat_rule="once",
-                source="exam",
-                status="pending",
-                related_id=app_row.id,
-            )
-            db.add(r)
-            db.flush()
-            reminders.append(custom_reminder_to_dict(db, r))
+    reminders = _create_countdown(db, app_row)
 
     handover = None
     try:
@@ -971,7 +939,7 @@ def create_exam_application(
             content=(
                 f"你的{country}·{exam_name}考试申请已登记。"
                 + ("已向负责人发送通知。" if handover.get("notified") else "未确认通知送达，请直接联系顾问。")
-                + (f"已自动设置考前 3 天、1 天提醒（考试日期 {date_value.isoformat()}）。" if date_value else "")
+                + (f"已设置 {len(reminders)} 条考前提醒，正式报名以考点为准。" if date_value else "")
             ),
             target_url="/qimei/?view=academic",
             channels=["system"],
@@ -1033,6 +1001,9 @@ def update_exam_application_status(
         "StudentExamApplication",
         {"application_id": row.id, "status": status},
     )
+    if status in ("rejected","cancelled"):
+        for r in _exam_reminders(db,row):
+            r.status = "cancelled"
     row.status = status
     if notes is not None:
         row.notes = notes
@@ -1041,3 +1012,58 @@ def update_exam_application_status(
     db.commit()
     db.refresh(row)
     return exam_application_to_dict(db, row)
+
+
+def _exam_reminders(db, row):
+    return db.scalars(select(StudentCustomReminder).filter_by(
+        student_id=row.student_id, source="exam", related_id=row.id, status="pending").with_for_update()).all()
+
+
+def _create_countdown(db, app_row):
+    date_value, country, exam_name = app_row.exam_date, app_row.country, app_row.exam_name
+    reminders: list[dict[str, Any]] = []
+    if date_value is not None:
+        base = datetime(date_value.year, date_value.month, date_value.day, 9, 0, 0)
+        for days_before in (3, 1):
+            remind_at = base - timedelta(days=days_before)
+            if remind_at <= now():
+                continue
+            title = f"考试倒计时：{country}·{exam_name} 还有 {days_before} 天"
+            r = StudentCustomReminder(
+                student_id=app_row.student_id,
+                title=title,
+                remind_at=remind_at,
+                repeat_rule="once",
+                source="exam",
+                status="pending",
+                related_id=app_row.id,
+            )
+            db.add(r)
+            db.flush()
+            reminders.append(custom_reminder_to_dict(db, r))
+
+    return reminders
+
+
+def change_exam(db, user, key, new_date):
+    row = db.get(StudentExamApplication, key, with_for_update=True, populate_existing=True)
+    if not row or not user.is_student or db.get(StudentInfo,row.student_id).user_id != user.id:
+        raise ApiError("仅本人可修改登记", http_status=403)
+    day = _parse_date(new_date)
+    if new_date is not None and (not day or day < now().date()):
+        raise ApiError("请提供新的有效考试日期", http_status=400)
+    if row.status != "submitted":
+        raise ApiError("登记已处理，需联系负责人核实", http_status=409)
+    if day is not None and day == row.exam_date:
+        return exam_application_to_dict(db,row)
+    audit_write_or_raise(user.id, "student_exam_application","StudentExamApplication",
+                         {"application_id":key, "new_date":str(day) if day else None})
+    for r in _exam_reminders(db,row):
+        r.status = "cancelled"
+    if day:
+        row.exam_date = day
+        _create_countdown(db,row)
+    else:
+        row.status = "cancelled"
+    db.commit()
+    return exam_application_to_dict(db,row)

@@ -73,10 +73,11 @@ def update_contract(
 @router.post("/contracts/{contract_id}/confirm")
 def confirm_contract(
     contract_id: int,
+    body: dict | None = Body(None),
     user: AuthUser = Depends(require_non_guardian),
     db: Session = Depends(get_db),
 ):
-    return ok(fee_service.confirm_contract(db, user, contract_id))
+    return ok(fee_service.confirm_contract(db, user, contract_id, body))
 
 
 # ---------------- 费用明细 ----------------
@@ -111,10 +112,11 @@ def update_charge(
 @router.post("/charges/{charge_id}/ack")
 def ack_charge(
     charge_id: int,
+    body: dict | None = Body(None),
     user: AuthUser = Depends(require_non_guardian),
     db: Session = Depends(get_db),
 ):
-    return ok(fee_service.ack_charge(db, user, charge_id))
+    return ok(fee_service.ack_charge(db, user, charge_id, body))
 
 
 # ---------------- 满意度 ----------------

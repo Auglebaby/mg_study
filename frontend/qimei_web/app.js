@@ -30,6 +30,7 @@ const state = {
   academicFilter: { student_id: '' },
   life: { init: false, country: '', category: '', keyword: '', forum: { country: '', category: '', keyword: '', mine: false, items: [], total: 0 }, forumCountries: [] },
   chat: { sessionId: null, sessions: [], sending: false, language: '', langData: null },
+  memory: { status: 'active' },
   upsellRecs: [],
   opsTab: 'emotion',
   opsFilter: { student_id: '', emotion_degree: '', keyword: '' },
@@ -48,6 +49,8 @@ const INTENT_LABELS = {
   custom_reminder: '自定义提醒',
   life_interest: '升学/政策兴趣',
   human_handover: '人工转接',
+  memory_save: '记忆保存',
+  memory_recall: '记忆回顾',
 };
 const DEGREE_LABELS = { '轻度': '轻度', '中度': '中度', '重度': '重度' };
 const HANDOVER_SOURCE_LABELS = {
@@ -285,7 +288,7 @@ function showLogin() {
 function tabsForUser() {
   if (isStudent()) {
     return [
-      ['chat', '学生智能助手'], ['psych', '心理关怀'], ['academic', '学业考务'],
+      ['chat', '学生智能助手'], ['memory', '我的记忆'], ['psych', '心理关怀'], ['academic', '学业考务'],
       ['progress', '进度追踪'], ['life', '生活支持'], ['upsell', '增值转化'],
     ];
   }
@@ -299,7 +302,7 @@ function tabsForUser() {
   if (isGuardian()) return [['guardian', '进度与文书']];
   return [['progress', '进度追踪'], ['upsell', '增值转化'], ['life', '生活支持']];
 }
-const TAB_ICONS = { chat: '💬', psych: '🧠', risk: '🚨', academic: '📚', progress: '🧭', life: '🌍', upsell: '🎯', ops: '⚙️', guardian: '📄' };
+const TAB_ICONS = { chat: '💬', memory: '🗂️', psych: '🧠', risk: '🚨', academic: '📚', progress: '🧭', life: '🌍', upsell: '🎯', ops: '⚙️', guardian: '📄' };
 
 function renderNav() {
   const nav = document.getElementById('navTabs');
@@ -333,6 +336,7 @@ function enterApp() {
 
 const VIEWS = {
   chat: viewChat,
+  memory: viewMemories,
   psych: viewPsych,
   risk: viewRisk,
   academic: viewAcademic,
@@ -391,6 +395,153 @@ function studentOptions(students, { value = '', includeAll = false, placeholder 
   else if (!value) opts += `<option value="" disabled selected>${esc(placeholder)}</option>`;
   opts += students.map((s) => `<option value="${s.id}" ${String(s.id) === String(value) ? 'selected' : ''}>${esc(s.name)}（${esc(s.student_no || s.school || '')}）</option>`).join('');
   return opts;
+}
+
+/* ============================================================
+ * 学生记忆管理（学生端）：查看/确认/拒绝/删除/清空
+ * ============================================================ */
+const MEMORY_STATUS_LABELS = {
+  active: '生效中', proposed: '待确认', rejected: '已拒绝',
+  deleted: '已删除', expired: '已过期', superseded: '已被替代', duplicate: '重复',
+};
+const MEMORY_STATUS_BADGES = {
+  active: 'badge-green', proposed: 'badge-orange', rejected: 'badge-gray',
+  deleted: 'badge-gray', expired: 'badge-gray', superseded: 'badge-gray', duplicate: 'badge-gray',
+};
+const MEMORY_SOURCE_LABELS = {
+  user_explicit: '学生明确记忆', curator_rule: '对话中提取', system: '系统整理',
+};
+
+async function viewMemories() {
+  if (!isStudent()) return noAccess();
+  let status = (state.memory && state.memory.status) || 'active';
+  mainEl().innerHTML = `
+    <div class="card">
+      <div class="section-head">
+        <h2>我的记忆</h2>
+        <div class="row">
+          <div class="chips" id="memoryTabs">
+            <button class="chip ${status === 'active' ? 'active' : ''}" data-mem-status="active" type="button">已确认</button>
+            <button class="chip ${status === 'proposed' ? 'active' : ''}" data-mem-status="proposed" type="button">待确认</button>
+            <button class="chip ${status === 'all' ? 'active' : ''}" data-mem-status="all" type="button">全部</button>
+          </div>
+          <button class="btn danger small" id="memoryPurgeAll" type="button">清空全部记忆</button>
+        </div>
+      </div>
+      <div class="notice">这里保存助手记住的关于你的信息，只有你自己可见。待确认的记忆需要你确认后才会生效；你可以随时删除或清空。</div>
+      <div id="memoryList" class="stack" style="margin-top:12px"><div class="empty">加载中…</div></div>
+    </div>`;
+
+  const listEl = document.getElementById('memoryList');
+
+  async function loadMemories(currentStatus) {
+    status = currentStatus;
+    state.memory.status = status;
+    if (!listEl) return;
+    listEl.innerHTML = '<div class="empty">加载中…</div>';
+    try {
+      const d = await api('GET', '/chat/memories?status=' + encodeURIComponent(status));
+      const items = d.items || [];
+      if (!items.length) {
+        const emptyText = status === 'proposed'
+          ? '暂时没有待确认的记忆。你在对话中提到偏好、目标或事实后，可能会在这里出现待确认项。'
+          : '还没有保存任何记忆。你可以在对话中说“记住：……”，或在对话中自然提到自己的目标与偏好。';
+        listEl.innerHTML = `<div class="empty">${esc(emptyText)}</div>`;
+        return;
+      }
+      listEl.innerHTML = items.map((item) => {
+        const statusLabel = MEMORY_STATUS_LABELS[item.status] || item.status || '';
+        const badge = MEMORY_STATUS_BADGES[item.status] || 'badge-gray';
+        const sourceLabel = MEMORY_SOURCE_LABELS[item.source] || item.source || '未知来源';
+        const actions = [];
+        if (item.status === 'proposed') {
+          actions.push(`<button class="btn primary small" data-mem-action="confirm" data-mem-id="${item.id}" type="button">确认</button>`);
+          actions.push(`<button class="btn small" data-mem-action="reject" data-mem-id="${item.id}" type="button">拒绝</button>`);
+        }
+        if (item.status === 'active' || item.status === 'proposed') {
+          actions.push(`<button class="btn danger small" data-mem-action="delete" data-mem-id="${item.id}" type="button">删除</button>`);
+        }
+        actions.push(`<button class="btn danger small" data-mem-action="hard_delete" data-mem-id="${item.id}" type="button">彻底删除</button>`);
+        return `
+          <div class="card memory-card">
+            <div class="row between memory-card-head">
+              <div class="row">
+                <span class="badge badge-blue">${esc(item.kind_label || item.kind || '')}</span>
+                <span class="badge ${badge}">${esc(statusLabel)}</span>
+                <span class="memory-source">${esc(sourceLabel)}</span>
+              </div>
+              <div class="row memory-actions">${actions.join('')}</div>
+            </div>
+            <div class="memory-content">${esc(item.content || '')}</div>
+            <div class="memory-meta">
+              ${item.candidate_reason ? `来源说明：${esc(item.candidate_reason)}` : ''}
+              ${item.created_at || item.create_time ? `创建：${esc(fmt(item.create_time))}` : ''}
+              ${item.update_time ? `更新：${esc(fmt(item.update_time))}` : ''}
+              ${item.confirmed_at ? `确认：${esc(fmt(item.confirmed_at))}` : ''}
+              ${item.expires_at ? `过期：${esc(fmt(item.expires_at))}` : ''}
+            </div>
+          </div>`;
+      }).join('');
+    } catch (e) {
+      listEl.innerHTML = `<div class="alert-box warn">加载失败：${esc(e.message)}</div>`;
+    }
+  }
+
+  async function runAction(action, id) {
+    if (action === 'confirm') {
+      if (!window.confirm('确认保存这条记忆吗？确认后助手会在之后的对话中参考它。')) return;
+      await api('POST', '/chat/memories/' + id + '/confirm');
+    } else if (action === 'reject') {
+      if (!window.confirm('拒绝这条待确认的记忆吗？拒绝后它不会生效。')) return;
+      await api('POST', '/chat/memories/' + id + '/reject');
+    } else if (action === 'delete') {
+      if (!window.confirm('删除这条记忆吗？删除后助手不会再参考它。')) return;
+      await api('DELETE', '/chat/memories/' + id);
+    } else if (action === 'hard_delete') {
+      if (!window.confirm('彻底删除这条记忆吗？此操作不可恢复。')) return;
+      await api('DELETE', '/chat/memories/' + id + '?hard=true');
+    }
+    await loadMemories(status);
+  }
+
+  const tabsEl = document.getElementById('memoryTabs');
+  if (tabsEl) {
+    tabsEl.querySelectorAll('[data-mem-status]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        tabsEl.querySelectorAll('[data-mem-status]').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        loadMemories(btn.dataset.memStatus);
+      });
+    });
+  }
+  if (listEl) {
+    listEl.addEventListener('click', async (ev) => {
+      const btn = ev.target.closest('[data-mem-action]');
+      if (!btn) return;
+      btn.disabled = true;
+      try {
+        await runAction(btn.dataset.memAction, btn.dataset.memId);
+      } catch (e) {
+        window.alert(e.message || '操作失败');
+        btn.disabled = false;
+      }
+    });
+  }
+  const purgeBtn = document.getElementById('memoryPurgeAll');
+  if (purgeBtn) {
+    purgeBtn.addEventListener('click', async () => {
+      if (!window.confirm('确定清空全部记忆和会话摘要吗？此操作不可恢复，但不会删除聊天记录本身。')) return;
+      purgeBtn.disabled = true;
+      try {
+        await api('DELETE', '/chat/memories');
+        await loadMemories(status);
+      } catch (e) {
+        window.alert(e.message || '清空失败');
+        purgeBtn.disabled = false;
+      }
+    });
+  }
+  await loadMemories(status);
 }
 
 /* ============================================================
