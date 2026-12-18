@@ -97,6 +97,11 @@ class Settings:
     rule_edit_api_key: str = ""
     rule_edit_timeout_seconds: float = 30.0
 
+    # M1-06 推荐理由润色（Dify 工作流：只润色规则级推荐理由，不给模型看内部维度/权重口径）
+    report_polish_app_name: str = "EX-05_report_polish"
+    report_polish_api_key: str = ""
+    report_polish_timeout_seconds: float = 30.0
+
     @property
     def dify_base_url_normalized(self) -> str:
         """去掉末尾斜杠并保证以 /v1 结尾。"""
@@ -155,4 +160,9 @@ class Settings:
             rule_edit_app_name=_env_str("ZENAN_RULE_EDIT_APP_NAME", "EX-04_rule_edit"),
             rule_edit_api_key=_env_str("DIFY_API_KEY_ZENAN_RULE_EDIT"),
             rule_edit_timeout_seconds=max(_env_float("ZENAN_RULE_EDIT_TIMEOUT_SECONDS", 30.0), 1.0),
+            report_polish_app_name=_env_str("ZENAN_REPORT_POLISH_APP_NAME", "EX-05_report_polish"),
+            report_polish_api_key=_env_str("DIFY_API_KEY_ZENAN_REPORT_POLISH"),
+            report_polish_timeout_seconds=max(
+                _env_float("ZENAN_REPORT_POLISH_TIMEOUT_SECONDS", 30.0), 1.0
+            ),
         )

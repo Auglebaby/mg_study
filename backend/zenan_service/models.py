@@ -27,6 +27,28 @@ class Base(DeclarativeBase):
     pass
 
 
+class SysUser(Base):
+    """系统用户表 sys_user 的最小映射（用于线索分配时校验跟进人）。"""
+
+    __tablename__ = "sys_user"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id = Column(BigIntPK, primary_key=True, autoincrement=True)
+    username = Column(String(64), nullable=True)
+    password_hash = Column(String(255), nullable=True)
+    real_name = Column(String(64), nullable=True)
+    user_type = Column(String(16), nullable=False)
+    role_id = Column(BigInt, nullable=True)
+    department = Column(String(64), nullable=True)
+    contact_info = Column(String(128), nullable=True)
+    wechat_openid = Column(String(64), nullable=True)
+    wecom_userid = Column(String(64), nullable=True)
+    avatar_url = Column(String(255), nullable=True)
+    status = Column(String(16), nullable=False, default="normal")
+    create_time = Column(DateTime, nullable=True, server_default=func.now())
+    update_time = Column(DateTime, nullable=True, server_default=func.now())
+
+
 class CrmLead(Base):
     """意向客户表 crm_lead 映射（Owner: zenan，完整 DDL 见 sql/base_sql）。"""
 

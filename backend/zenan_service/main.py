@@ -23,6 +23,7 @@ from backend.zenan_service.routers.extraction import compat_router as extraction
 from backend.zenan_service.routers.profile import router as profile_router  # noqa: E402
 from backend.zenan_service.routers.reviews import router as reviews_router  # noqa: E402
 from backend.zenan_service.routers.recommendation import router as recommendation_router  # noqa: E402
+from backend.zenan_service.routers.reports import router as reports_router  # noqa: E402
 from backend.zenan_service.routers.sources import router as sources_router  # noqa: E402
 from backend.zenan_service.routers.write_ops import router as write_ops_router  # noqa: E402
 from backend.zenan_service.services.audit_dify_client import DifyAuditClient, MockAuditClient  # noqa: E402
@@ -32,6 +33,7 @@ from backend.zenan_service.services.profile_rule_service import ProfileRuleServi
 from backend.zenan_service.services.profile_evidence_service import ProfileEvidenceService  # noqa: E402
 from backend.zenan_service.services.profile_review_service import ProfileReviewService  # noqa: E402
 from backend.zenan_service.services.recommendation_service import RecommendationService  # noqa: E402
+from backend.zenan_service.services.report_service import ReportService  # noqa: E402
 from backend.zenan_service.services.source_service import SourceService  # noqa: E402
 from backend.zenan_service.services.write_ops_service import WriteOpsService  # noqa: E402
 
@@ -54,6 +56,7 @@ def create_app(
     profile_evidence_service: Optional[ProfileEvidenceService] = None,
     recommendation_service: Optional[RecommendationService] = None,
     profile_review_service: Optional[ProfileReviewService] = None,
+    report_service: Optional[ReportService] = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     app = FastAPI(title="zenan_service", version=settings.service_version)
@@ -93,6 +96,10 @@ def create_app(
         profile_review_service = ProfileReviewService(
             db, settings, evidence_service=profile_evidence_service
         )
+    if report_service is None:
+        report_service = ReportService(
+            db, settings, evidence_service=profile_evidence_service
+        )
     app.state.settings = settings
     app.state.audit_service = audit_service
     app.state.db = db
@@ -103,6 +110,7 @@ def create_app(
     app.state.profile_evidence_service = profile_evidence_service
     app.state.recommendation_service = recommendation_service
     app.state.profile_review_service = profile_review_service
+    app.state.report_service = report_service
     app.include_router(audit_router)
     app.include_router(write_ops_router)
     app.include_router(sources_router)
@@ -111,6 +119,7 @@ def create_app(
     app.include_router(profile_router)
     app.include_router(recommendation_router)
     app.include_router(reviews_router)
+    app.include_router(reports_router)
 
     @app.get("/health")
     def health():
@@ -130,6 +139,7 @@ def create_app(
                 "profile_evidence": "enabled",
                 "product_recommendation": "enabled",
                 "profile_review": "enabled",
+                "result_output": "enabled",
                 "llm_extract_mode": "mock" if settings.mock_base_services else "dify",
             },
         }

@@ -1,9 +1,10 @@
-# EX-01_audit_review / EX-02_profile_extract / EX-04_rule_edit — Dify 工作流（独立模型审计 / 信息抽取 / 规则修改）
+# EX-01_audit_review / EX-02_profile_extract / EX-04_rule_edit / EX-05_report_polish — Dify 工作流（独立模型审计 / 信息抽取 / 规则修改 / 报告润色）
 
 本目录放三个 Dify 工作流 DSL（`version: 0.5.0`），可在 Dify 共享实例里直接导入：
 - `EX-01_audit_review.yml`：独立模型审计（只读复核，见下文）。
 - `EX-02_profile_extract.yml`：M1-02 信息抽取的 LLM 通道（只抽取，不推荐、不写库，见文末）。
 - `EX-04_rule_edit.yml`：M1-05 规则修改的 LLM 通道（把自然语言修改意见转成结构化规则草案，只出草案、不写库，见文末）。
+- `EX-05_report_polish.yml`：M1-06 研判报告推荐理由润色（只改写文本，不改结论、不写库，见文末）。
 
 ## EX-01_audit_review — 独立模型审计工作流（Dify）
 
@@ -188,6 +189,46 @@ M1-01 的语音输入直接调用 Dify 内置接口 `POST {dify_base_url}/v1/aud
 6. 重启 `zenan_service`，调 `POST /api/zenan/profile/reviews/{review_id}/rule-edit/draft`（不传 `proposed_rule_content`）验证 `data.mode == "dify"`；草案仍需走 `/api/zenan/write-ops/preview` + `/confirm` 才会落库。
 
 独立测试工作流（不经后台）：在 Dify「运行」面板填 `instruction` 和 `rule_json`（可留空 `match_prompt`/`product_line`），预期 `outputs.edited_rule` 为完整规则 JSON 字符串、`outputs.summary` 有说明。
+
+## EX-05_report_polish — 报告推荐理由润色工作流（Dify）
+
+`EX-05_report_polish.yml` 是 M1-06 单客户研判报告的 LLM 通道：把规则引擎给出的规则级推荐理由改写成面向顾问/客户的通顺表达。它**只改写文本，不参与规则结论、不写库**；任何失败（超时/输出非法/未配置）后台都会回退规则级模板理由，不阻断报告生成。
+
+流程：
+
+```
+开始(brief) → 整理输入(Code) → 润色模型(LLM) → 结果规范化(Code) → 结束
+```
+
+开始节点输入变量：
+
+| 变量 | 类型 | 必填 | 来源（后台） |
+| --- | --- | --- | --- |
+| brief | paragraph | 是 | JSON 字符串：产品线、eligibility/label、match_label/match_score、base_reasons、matched_tracks、next_questions |
+
+结束节点输出：
+
+- `reasons`：JSON 字符串（字符串数组），润色后的推荐理由；不合法时输出空数组
+- `model`：模型名标识（DSL 内固定 `deepseek-v4-flash`；若换模型需同步改该常量）
+
+后台侧禁用词：含「权重/维度/置信度/覆盖度/适配分/fit_score/fit_confidence/coverage/score_model/算法规则」的句子会被丢弃，全部丢弃时回退 `base_reasons`。
+
+系统提示词存档：`backend/zenan_service/prompts/report_polish_system_v1.md`（与 DSL 的 LLM 节点 system 文本保持一致，改一处必须同步另一处）。
+
+导入与配置步骤：
+
+1. Dify 共享实例 → 工作室 → 导入 DSL → 选 `dify/zenan/EX-05_report_polish.yml`。导入后 App 名应为 `EX-05_report_polish`。
+2. 打开「润色模型」节点，确认模型为 `langgenius/deepseek/deepseek` / `deepseek-v4-flash`（实例里不存在时重新选择）。
+3. 发布工作流。
+4. 应用「访问 API」创建应用级 API Key（`app-` 开头）。
+5. 配置环境变量（根 `.env` 或 `backend/zenan_service/.env`）：
+   - `DIFY_BASE_URL=http://<共享实例>`
+   - `DIFY_API_KEY_ZENAN_REPORT_POLISH=app-****`（专用 key，不回退其他 key）
+   - `ZENAN_REPORT_POLISH_APP_NAME=EX-05_report_polish`
+   - `MOCK_BASE_SERVICES=false`
+6. 重启 `zenan_service`，调 `POST /api/zenan/reports/generate`（`polish=true`）验证 `data.llm_mode == "dify"` 且 `report.llm.ok == true`；失败时 `llm_mode="template"`、`llm.error` 记录原因。
+
+独立测试工作流（不经后台）：在 Dify「运行」面板填 `brief`（见上表字段的 JSON），预期 `outputs.reasons` 为 JSON 数组且不含内部口径词。
 
 ## 维护约定
 

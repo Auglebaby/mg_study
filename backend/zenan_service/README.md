@@ -1,6 +1,6 @@
-# zenan_service — 独立模型审计 + 写操作安全 + 信息抽取 + 画像规则引擎 + 产品推荐 + 人工复核服务
+# zenan_service — 独立模型审计 + 写操作安全 + 信息抽取 + 画像规则引擎 + 产品推荐 + 人工复核 + 结果输出服务
 
-智选留学平台的应用服务之一（紫南同学负责，端口 `8002`），包含七个功能模块：
+智选留学平台的应用服务之一（紫南同学负责，端口 `8002`），包含八个功能模块：
 
 1. **EX-01 独立模型审计**：在主模型（M1/M2/M3…）完成操作后，由**独立审计模型**只读复核，返回 `approved` / `rejected` / `pending`；只有 `approved` 才允许调用方继续写库。审计模型**不直连大模型**，走 Dify 共享实例里的 `EX-01_audit_review` 工作流（模型走 Dify 的模型配置）。Dify 侧文件见 `dify/zenan/EX-01_audit_review.yml`，使用说明见 `dify/zenan/README.md`。
 2. **M3-12 写操作安全机制**：所有改库操作走「预案 preview（只读）→ 用户确认 confirm（一次性令牌）→ 独立模型审计 → 事务写库 → 操作日志 → 可选补偿」。助手（LLM）只能生成预案，不能直接写库。
@@ -9,6 +9,7 @@
 5. **M1-03 用户画像规则引擎**：14 维画像分（渠道先验置信度 + 证据合并）+ 产品硬门槛四态（符合/待补充/不符合/无法判断）+ 适配分/覆盖度/层级/下一问；证据账本 `profile_evidence` 与评估快照 `profile_eval_snapshot`、M1-02 自动写证据+缓存回写、员工改字段 / 潜在→正式合并走 M3-12 写操作网关（EX-01 审计）。纯函数计算，不调 Dify/LLM；规则 JSON 先校验再同步 `profile_rule`。
 6. **M1-04 产品匹配与细分专业推荐**：基于规则引擎的动态推荐；产品目录（两条产品线、新加坡 5 通道、德国 16 个细分专业）、外部/内部视角、Top-N 排序、`subject_type+subject_id` 读画像或字段直接传入。
 7. **M1-05 人工复核与规则迭代**：抽样复核配置、四种抽样模式、人工复核任务、通过/改判/标记无效结论、误判样本集、自然语言规则修改草案（EX-04），复核结论与规则修改均走 M3-12 写操作网关。
+8. **M1-06 结果输出与系统回写**：单客户研判报告（落库 `customer_report`，可多版本）、16 列固定口径 Excel 批量导出、推荐理由 EX-05 润色（失败自动回退模板）、合格正式客户经 M3-12 写操作网关回写 CRM 线索并分配跟进人。
 
 > 面向使用者的操作说明：
 > - EX-01：[docs/模块功能使用说明/EX-01_独立模型审计_使用说明.md](../../docs/模块功能使用说明/EX-01_独立模型审计_使用说明.md)
@@ -18,6 +19,7 @@
 > - M1-03 机制详细说明（设计理由、返回字段、权限、真实演示）：[docs/模块功能使用说明/M1-03_画像证据与研判机制_详细说明.md](../../docs/模块功能使用说明/M1-03_画像证据与研判机制_详细说明.md)
 > - M1-04：[docs/模块功能使用说明/M1-04_产品匹配与细分专业推荐_使用说明.md](../../docs/模块功能使用说明/M1-04_产品匹配与细分专业推荐_使用说明.md)
 > - M1-05：[docs/模块功能使用说明/M1-05_人工复核与规则迭代_使用说明.md](../../docs/模块功能使用说明/M1-05_人工复核与规则迭代_使用说明.md)
+> - M1-06：[docs/模块功能使用说明/M1-06_结果输出与系统回写_使用说明.md](../../docs/模块功能使用说明/M1-06_结果输出与系统回写_使用说明.md)
 
 ## 调用链
 
@@ -238,7 +240,23 @@
 - 配置：`DIFY_API_KEY_ZENAN_RULE_EDIT`、`ZENAN_RULE_EDIT_APP_NAME=EX-04_rule_edit`、`ZENAN_RULE_EDIT_TIMEOUT_SECONDS=30`；Dify 工作流 `dify/zenan/EX-04_rule_edit.yml`。
 - 错误：配置/规则草案权限不足 → 403/`4030`；手动创建任务已有 pending → 409/`4090`；`overridden` 缺 `override_result_json` → 400/`4001`；草案校验失败返回 `ok=false` 与 `validation.errors`，不写库。
 
-其他接口：`GET /health` 返回 `{"code":0,"message":"ok","data":{"status":"ok","service":"zenan_service","version":"0.1.0","audit_mode":"mock|dify","audit_app":"EX-01_audit_review","write_ops":"enabled","source_input":"enabled","extraction":"enabled","profile_rule_engine":"enabled","product_recommendation":"enabled","profile_review":"enabled","llm_extract_mode":"mock|dify"}}`。
+## 接口：M1-06 结果输出与系统回写
+
+前缀 `/api/zenan/reports`：
+
+| 接口 | 方法 | 作用 |
+| --- | --- | --- |
+| `/generate` | POST | 生成单客户研判报告并落库 `customer_report`（`report_id`、`llm_mode`），可选 EX-05 润色 |
+| `/export` | POST | 批量导出 Excel（16 列固定口径；二进制响应，响应头 `X-Report-Row-Count`） |
+| `` | GET | 报告列表（`subject_type`/`subject_id`/`product_line`/`limit`/`offset`） |
+| `/{report_id}` | GET | 报告详情（生成时快照） |
+
+- 报告 JSON 不含 `dimensions`/`score_model`/`fit_confidence`/`coverage` 等内部口径；推荐理由润色走 EX-05（`dify/zenan/EX-05_report_polish.yml`），失败自动回退规则级模板理由（`llm.mode=template`），不阻断报告。
+- CRM 回写动作 `crm.lead.upsert_from_report`（走 M3-12 网关 `preview → confirm`）：只接受 `subject_type=formal` 且 `eligibility=matched` 的报告；客户已有未合并线索只更新跟进人，无线索则新建 `status=new` 线索；权限角色 `admin/manager/employee`（employee 只能分配给自己，`team_leader` 不可）；`primary_model` 不能与审计模型相同。
+- 错误：参数/未知产品线/回写条件不满足 → 400/`4001`；主体/报告/跟进人不存在 → 404/`4040`；权限不足 → 403/`4030`。
+- `M1-06` 配置：`DIFY_API_KEY_ZENAN_REPORT_POLISH`、`ZENAN_REPORT_POLISH_APP_NAME=EX-05_report_polish`、`ZENAN_REPORT_POLISH_TIMEOUT_SECONDS=30`；Excel 导出依赖 `openpyxl`。
+
+其他接口：`GET /health` 返回 `{"code":0,"message":"ok","data":{"status":"ok","service":"zenan_service","version":"0.1.0","audit_mode":"mock|dify","audit_app":"EX-01_audit_review","write_ops":"enabled","source_input":"enabled","extraction":"enabled","profile_rule_engine":"enabled","product_recommendation":"enabled","profile_review":"enabled","result_output":"enabled","llm_extract_mode":"mock|dify"}}`。
 
 ## 配置
 
@@ -274,6 +292,9 @@
 | `DIFY_API_KEY_ZENAN_RULE_EDIT` | 空 | 调 `EX-04_rule_edit` 的 API Key（M1-05 规则修改草案） |
 | `ZENAN_RULE_EDIT_APP_NAME` | `EX-04_rule_edit` | 规则修改工作流名（展示/对照） |
 | `ZENAN_RULE_EDIT_TIMEOUT_SECONDS` | 30 | 规则修改 LLM 超时（秒，最小 1） |
+| `DIFY_API_KEY_ZENAN_REPORT_POLISH` | 空 | 调 `EX-05_report_polish` 的 API Key（M1-06 报告润色；未配时回退模板理由） |
+| `ZENAN_REPORT_POLISH_APP_NAME` | `EX-05_report_polish` | 报告润色工作流名（展示/对照） |
+| `ZENAN_REPORT_POLISH_TIMEOUT_SECONDS` | 30 | 报告润色 LLM 超时（秒，最小 1） |
 
 `backend/zenan_service/.env.example` 已列出完整模板。
 
@@ -289,7 +310,7 @@ cd backend\zenan_service; python main.py
 ## 验证
 
 ```powershell
-# 1. 单测（111 项：EX-01 审计 + M3-12 写操作安全 + M1-01/M1-02 输入抽取 + M1-03 画像规则引擎与证据账本 + M1-04 推荐 + M1-05 人工复核）
+# 1. 单测（123 项：EX-01 审计 + M3-12 写操作安全 + M1-01/M1-02 输入抽取 + M1-03 画像规则引擎与证据账本 + M1-04 推荐 + M1-05 人工复核 + M1-06 报告导出与回写）
 python -m pytest backend\zenan_service\tests -q
 
 # 2. 健康检查（Mock 模式下 audit_mode=mock）
@@ -329,6 +350,7 @@ Invoke-RestMethod "http://127.0.0.1:8002/api/zenan/profile/rules?status=1"
 - M1 阶段输入的文件/音频不落盘（不留 `file_url`），需要留档/回放后续再补；Excel/CSV 导入暂未做行级必填列校验与失败清单；PDF 仅支持文字版（不做 OCR）；LLM 抽取走 Dify EX-02 工作流（`dify/zenan/EX-02_profile_extract.yml`），已在本地真实 Dify 实例联调（模型 `deepseek-v4-flash`）；语音转写走 Dify 内置 `/audio-to-text`，依赖 Dify 工作空间已配置默认 STT 模型。
 - M1-03 二期已交付：证据账本 `profile_evidence`、评估快照 `profile_eval_snapshot`、M1-02 自动写证据与缓存回写、`profile.field.update` / `profile.merge` 两个写操作、只读查询接口；M1-04 推荐已交付；历史快照/证据自动清理未做。
 - M1-05 已交付：抽样复核、人工复核任务与结论、误判样本集、规则修改草案（EX-04）与 `profile.rule.update` 写操作；真实 Dify/MySQL 冒烟已通过（冒烟数据已清理，规则 v1.0.0 保持启用）。未做定时抽样、前端复核卡片、规则库回滚 UI。
+- M1-06 已交付：报告生成/落库、16 列 Excel 导出、EX-05 润色与模板回退、`crm.lead.upsert_from_report` 回写动作；真实 Dify 下 EX-05 部分请求偶发 `invalid_output`（自动回退模板，重试即可）；未做前端报告页/确认卡片、Word/PDF 模板、润色自动重试、报告定时生成。
 - M1-04 已交付：产品目录（代码静态）与动态推荐接口；未做 RAG 产品问答（产品目录体量小，先用代码保证确定性）；推荐接口当前未接入登录态鉴权，`external` 视角不返回内部维度权重/规则 id。
 - 单测在 SQLite 上验证；`sql/zenan_ddl.sql`、规则同步与写操作/审计冒烟已在本地真实 MySQL 8.0（`education_service_demo`）执行；多进程并发压测未做。
 - 聊天意图识别、确认回合处理器、前端确认卡片不在本服务；LLM 只能调 `preview`，`confirm`/`cancel`/`compensate` 由编排层或管理员调用。
