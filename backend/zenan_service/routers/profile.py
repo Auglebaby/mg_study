@@ -61,6 +61,24 @@ def preview_dimensions(req: DimensionPreviewRequest):
 @router.post("/engine/evaluate")
 def evaluate(req: ProfileEvaluateRequest, request: Request):
     """按启用规则评估每种产品：四态 + 适配分 + 维度解释 + 下一步问题。"""
+    if req.subject_type or req.subject_id is not None:
+        if not req.subject_type or req.subject_id is None:
+            raise ValidationFailed("subject_type 与 subject_id 必须成对提供")
+        evidence_service = request.app.state.profile_evidence_service
+        try:
+            result = evidence_service.evaluate_subject(
+                req.subject_type,
+                req.subject_id,
+                stage=req.stage,
+                product_lines=req.product_lines,
+                llm_dimensions=req.llm_dimensions,
+                extra_fields=req.fields or None,
+                extra_evidence=req.evidence or None,
+                record_snapshot=req.record_snapshot,
+            )
+        except ValueError as exc:
+            raise ValidationFailed(str(exc)) from exc
+        return _ok(result)
     service = request.app.state.profile_rule_service
     rules = service.enabled_rules()
     try:
@@ -69,7 +87,7 @@ def evaluate(req: ProfileEvaluateRequest, request: Request):
             evidence=req.evidence,
             llm_dimensions=req.llm_dimensions,
             source_type=req.source_type,
-            stage=req.stage,
+            stage=req.stage or "potential",
             rules=rules,
             product_lines=req.product_lines,
         )
@@ -111,3 +129,41 @@ def get_rule(rule_id: int, request: Request):
     if rule is None:
         raise NotFoundError(f"规则不存在：{rule_id}")
     return _ok(rule)
+
+
+@router.get("/engine/evidence")
+def list_evidence(
+    request: Request,
+    subject_type: str = Query(...),
+    subject_id: int = Query(...),
+    include_inactive: bool = Query(False),
+):
+    """证据账本查询：默认只返回 active，include_inactive=true 含 superseded/merged。"""
+    service = request.app.state.profile_evidence_service
+    return _ok(
+        service.list_evidence(
+            subject_type, subject_id, include_inactive=include_inactive
+        )
+    )
+
+
+@router.get("/engine/snapshots")
+def list_snapshots(
+    request: Request,
+    subject_type: str = Query(...),
+    subject_id: int = Query(...),
+    limit: int = Query(20, ge=1, le=100),
+):
+    """评估快照列表（倒序）。"""
+    service = request.app.state.profile_evidence_service
+    return _ok(service.list_snapshots(subject_type, subject_id, limit=limit))
+
+
+@router.get("/engine/candidates")
+def merge_candidates(
+    request: Request,
+    potential_id: int = Query(...),
+):
+    """潜在画像按联系方式匹配到的正式画像候选（只读）。"""
+    service = request.app.state.profile_evidence_service
+    return _ok(service.merge_candidates(potential_id=potential_id))

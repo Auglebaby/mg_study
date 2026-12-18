@@ -72,3 +72,44 @@ CREATE TABLE IF NOT EXISTS `write_operation_event` (
     KEY `idx_operation_id` (`operation_id`),
     KEY `idx_request_id` (`request_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='写操作事件流水（只追加，Owner: zenan）';
+
+-- ============================================================
+-- M1-03 画像规则引擎二期：证据账本 + 评估快照（只增不改 base 表）
+-- ============================================================
+CREATE TABLE IF NOT EXISTS `profile_evidence` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `subject_type` VARCHAR(16) NOT NULL COMMENT 'potential | formal',
+    `subject_id` BIGINT UNSIGNED NOT NULL COMMENT 'potential_customer_profile.id 或 customer_profile.id',
+    `field_key` VARCHAR(64) NOT NULL COMMENT '字段键（如 budget / intended_country）',
+    `value_json` JSON DEFAULT NULL COMMENT '归一化后的字段值（原始 JSON 值）',
+    `raw_value` VARCHAR(1000) DEFAULT NULL COMMENT '原始文本值（展示/追溯用）',
+    `source_type` VARCHAR(32) NOT NULL COMMENT '来源先验类型：employee_verified/doc_extract/agent_chat/import/self_form/...',
+    `source_ref` VARCHAR(128) DEFAULT NULL COMMENT '来源引用：source:<customer_source.id> / write:<request_id>',
+    `operator_id` BIGINT UNSIGNED DEFAULT NULL COMMENT '操作人（人工录入/审核时）',
+    `observed_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '证据观察时间（易变字段按此衰减）',
+    `base_prior` DECIMAL(5,4) DEFAULT NULL COMMENT '证据先验（doc_extract 已乘抽取置信度）',
+    `is_override` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否人工覆盖',
+    `is_manual_lock` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否人工锁定（下次员工修改解锁）',
+    `evidence_key` VARCHAR(191) NOT NULL COMMENT '去重键 sha256（主体+字段+来源+来源引用+值）',
+    `status` VARCHAR(16) NOT NULL DEFAULT 'active' COMMENT 'active | superseded | merged',
+    `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_evidence_key` (`evidence_key`),
+    KEY `idx_subject_field` (`subject_type`, `subject_id`, `field_key`),
+    KEY `idx_source_ref` (`source_type`, `source_ref`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='M1-03 画像证据账本（只追加不物理删，Owner: zenan）';
+
+CREATE TABLE IF NOT EXISTS `profile_eval_snapshot` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `subject_type` VARCHAR(16) NOT NULL COMMENT 'potential | formal',
+    `subject_id` BIGINT UNSIGNED NOT NULL,
+    `product_line` VARCHAR(128) NOT NULL DEFAULT '' COMMENT '主产品线（快照摘要）',
+    `rule_id` BIGINT UNSIGNED DEFAULT NULL COMMENT '主产品命中的规则 ID',
+    `rule_version` VARCHAR(64) DEFAULT NULL COMMENT '主产品规则版本',
+    `catalog_version` VARCHAR(32) DEFAULT NULL COMMENT '维度目录版本',
+    `input_hash` VARCHAR(64) DEFAULT NULL COMMENT '评估输入摘要 sha256',
+    `result_json` JSON NOT NULL COMMENT 'evaluate_profile 完整结果',
+    `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    KEY `idx_subject_time` (`subject_type`, `subject_id`, `create_time`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='M1-03 画像评估快照（Owner: zenan）';

@@ -14,12 +14,16 @@ class DimensionPreviewRequest(BaseModel):
 
 
 class ProfileEvaluateRequest(BaseModel):
-    stage: Literal["potential", "formal"] = "potential"
+    stage: Literal["potential", "formal"] | None = None
     fields: dict[str, Any] = Field(default_factory=dict)
     evidence: list[dict[str, Any]] = Field(default_factory=list)
     llm_dimensions: dict[str, Any] | None = None
     source_type: str = "agent_chat"
     product_lines: list[str] | None = None
+    # M1-03 二期：按主体评估（读取 profile_evidence / 画像缓存并写评估快照）
+    subject_type: Literal["potential", "formal"] | None = None
+    subject_id: int | None = None
+    record_snapshot: bool = True
 
 
 class RuleValidateRequest(BaseModel):

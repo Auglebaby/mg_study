@@ -73,7 +73,7 @@ class Settings:
     audit_model_name: str = "deepseek-v4-flash"
     audit_timeout_seconds: float = 20.0
     audit_confidence_threshold: float = 0.85
-    audit_prompt_version: str = "audit_system_v1"
+    audit_prompt_version: str = "audit_system_v2"
     payload_max_chars: int = 20000
     context_max_chars: int = 8000
 
@@ -133,7 +133,7 @@ class Settings:
             audit_confidence_threshold=min(
                 max(_env_float("ZENAN_AUDIT_CONFIDENCE_THRESHOLD", 0.85), 0.0), 1.0
             ),
-            audit_prompt_version=_env_str("ZENAN_AUDIT_PROMPT_VERSION", "audit_system_v1"),
+            audit_prompt_version=_env_str("ZENAN_AUDIT_PROMPT_VERSION", "audit_system_v2"),
             payload_max_chars=_env_int("ZENAN_AUDIT_PAYLOAD_MAX_CHARS", 20000),
             context_max_chars=_env_int("ZENAN_AUDIT_CONTEXT_MAX_CHARS", 8000),
             write_confirm_ttl_seconds=max(_env_int("ZENAN_WRITE_CONFIRM_TTL_SECONDS", 600), 10),

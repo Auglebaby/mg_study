@@ -27,6 +27,7 @@ from backend.zenan_service.services.audit_dify_client import DifyAuditClient, Mo
 from backend.zenan_service.services.audit_service import AuditService  # noqa: E402
 from backend.zenan_service.services.extraction_service import ExtractionService  # noqa: E402
 from backend.zenan_service.services.profile_rule_service import ProfileRuleService  # noqa: E402
+from backend.zenan_service.services.profile_evidence_service import ProfileEvidenceService  # noqa: E402
 from backend.zenan_service.services.source_service import SourceService  # noqa: E402
 from backend.zenan_service.services.write_ops_service import WriteOpsService  # noqa: E402
 
@@ -46,6 +47,7 @@ def create_app(
     source_service: Optional[SourceService] = None,
     extraction_service: Optional[ExtractionService] = None,
     profile_rule_service: Optional[ProfileRuleService] = None,
+    profile_evidence_service: Optional[ProfileEvidenceService] = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     app = FastAPI(title="zenan_service", version=settings.service_version)
@@ -75,6 +77,8 @@ def create_app(
         extraction_service = ExtractionService(settings)
     if profile_rule_service is None:
         profile_rule_service = ProfileRuleService(db)
+    if profile_evidence_service is None:
+        profile_evidence_service = ProfileEvidenceService(db)
     app.state.settings = settings
     app.state.audit_service = audit_service
     app.state.db = db
@@ -82,6 +86,7 @@ def create_app(
     app.state.source_service = source_service
     app.state.extraction_service = extraction_service
     app.state.profile_rule_service = profile_rule_service
+    app.state.profile_evidence_service = profile_evidence_service
     app.include_router(audit_router)
     app.include_router(write_ops_router)
     app.include_router(sources_router)
@@ -104,6 +109,7 @@ def create_app(
                 "source_input": "enabled",
                 "extraction": "enabled",
                 "profile_rule_engine": "enabled",
+                "profile_evidence": "enabled",
                 "llm_extract_mode": "mock" if settings.mock_base_services else "dify",
             },
         }

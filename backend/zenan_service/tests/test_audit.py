@@ -493,7 +493,7 @@ def test_dsl_code_nodes_behave():
         json.dumps({"user_input": "hi"}, ensure_ascii=False),
         "退款，特价",
         "ctx",
-        "audit_system_v1",
+        "audit_system_v2",
         "req-1",
     )
     brief = json.loads(brief_out["brief"])

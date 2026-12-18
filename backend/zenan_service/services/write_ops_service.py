@@ -723,13 +723,30 @@ class WriteOpsService:
         params: dict[str, Any],
         user_confirmation: str,
     ) -> dict[str, Any]:
+        scope = plan.scope or [
+            {
+                "table": plan.target_table,
+                "target_id": plan.target_id,
+                "purpose": plan.summary,
+            }
+        ]
         return {
             "request_id": log.request_id,
             "operation_kind": log.operation_kind or "normal",
             "compensate_of_request_id": log.compensate_of_request_id,
             "title": log.title,
             "summary": plan.summary,
+            "target_table": plan.target_table,
+            "target_id": plan.target_id,
             "target_label": plan.target_label,
+            "scope": scope,
+            "permission_check": plan.metadata.get("permission_check", ""),
+            "confirmation": {
+                "operator_id": log.operator_id,
+                "operator_role": log.operator_role,
+                "confirm_turn_id": log.confirm_turn_id,
+                "confirmed_at": _iso(log.update_time),
+            },
             "changes": plan.changes,
             "before": plan.before,
             "after": plan.after,

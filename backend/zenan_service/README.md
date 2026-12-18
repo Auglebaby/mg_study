@@ -6,13 +6,14 @@
 2. **M3-12 写操作安全机制**：所有改库操作走「预案 preview（只读）→ 用户确认 confirm（一次性令牌）→ 独立模型审计 → 事务写库 → 操作日志 → 可选补偿」。助手（LLM）只能生成预案，不能直接写库。
 3. **M1-01 多格式输入与预处理**：单条粘贴文本、文件上传（txt/md/docx/pdf/xlsx/csv）、Excel/CSV 导入、**语音输入**（Dify 内置 `/audio-to-text` 转写）→ 解析后落 `customer_source`（zenan 自有表）。
 4. **M1-02 信息抽取与标准化**：规则抽取 + Dify LLM 抽取（EX-02）双通道比对合并；标准字段统一口径；每字段带原文 evidence；冲突保留候选并标 `ambiguous` / `needs_review`。
-5. **M1-03 用户画像规则引擎**：14 维画像分（渠道先验置信度 + 证据合并）+ 产品硬门槛四态（符合/待补充/不符合/无法判断）+ 适配分/覆盖度/层级/下一问。纯函数计算，不调 Dify/LLM；规则 JSON 先校验再同步 `profile_rule`。
+5. **M1-03 用户画像规则引擎**：14 维画像分（渠道先验置信度 + 证据合并）+ 产品硬门槛四态（符合/待补充/不符合/无法判断）+ 适配分/覆盖度/层级/下一问；证据账本 `profile_evidence` 与评估快照 `profile_eval_snapshot`、M1-02 自动写证据+缓存回写、员工改字段 / 潜在→正式合并走 M3-12 写操作网关（EX-01 审计）。纯函数计算，不调 Dify/LLM；规则 JSON 先校验再同步 `profile_rule`。
 
 > 面向使用者的操作说明：
 > - EX-01：[docs/模块功能使用说明/EX-01_独立模型审计_使用说明.md](../../docs/模块功能使用说明/EX-01_独立模型审计_使用说明.md)
 > - M3-12：[docs/模块功能使用说明/M3-12_写操作安全机制_使用说明.md](../../docs/模块功能使用说明/M3-12_写操作安全机制_使用说明.md)
 > - M1-01/M1-02：[docs/模块功能使用说明/M1-01-M1-02_多格式输入与信息抽取_使用说明.md](../../docs/模块功能使用说明/M1-01-M1-02_多格式输入与信息抽取_使用说明.md)
 > - M1-03：[docs/模块功能使用说明/M1-03_用户画像规则引擎_使用说明.md](../../docs/模块功能使用说明/M1-03_用户画像规则引擎_使用说明.md)
+> - M1-03 机制详细说明（设计理由、返回字段、权限、真实演示）：[docs/模块功能使用说明/M1-03_画像证据与研判机制_详细说明.md](../../docs/模块功能使用说明/M1-03_画像证据与研判机制_详细说明.md)
 
 ## 调用链
 
@@ -62,7 +63,7 @@
 - 语音转写走 Dify 内置 `POST {dify_base_url}/audio-to-text`（multipart `file` + `user`，使用 Dify 工作空间默认语音转文字模型），**不需要 EX-03 工作流**；支持 mp3/mp4/mpeg/mpga/m4a/wav/webm；Mock 模式或未配 key 时返回明确错误、不伪造转写。
 - 详细字段口径、合并规则见 `backend/zenan_service/模块设计方案/M1-02_信息抽取与标准化_方案.md`；Dify 侧见 `dify/zenan/README.md`（EX-02）。
 
-### M1-03 用户画像规则引擎（一期：纯函数）
+### M1-03 用户画像规则引擎（一期：纯函数 + 二期：证据账本与写操作）
 
 ```
 标准字段 / 证据（source_type + source_ref + confidence）
@@ -71,11 +72,16 @@
   → evaluate_product：硬门槛四态（matched/needs_info/not_matched/unknown）
   → 适配分 fit_score（缺失维度不进分母）+ coverage + fit_confidence（缺失维度按 0 计）
   → tier：insufficient / review / high / medium / low + next_questions（按 w×(1-c) 取前 3）
+  → 二期：evidence_service 读 profile_evidence（+ 正式画像 background_info 兼容）
+        → 主体解析（显式 subject > visitor_session_id > 归一化 contact > 自动建潜在画像）
+        → 自动/人工写入证据（M1-02 保存抽取时事务内写入；人工走 M3-12 网关）
+        → 回写 customer_profile / potential_customer_profile 缓存；带主体评估默认落 profile_eval_snapshot
 ```
 
 - 规则来源：`backend/zenan_service/rules/*.json`（schema_version=2，硬条件操作符 `eq/in/between/gte/lte`），经 `python -m backend.zenan_service.scripts.sync_profile_rules` 同步进 `profile_rule`；同 product_line+rule_version 幂等覆盖，同产品线旧版本与旧扁平 seed 规则自动停用。
 - 当前已启用规则：新加坡国际本硕升学计划（5 条通道）、中德精英人才共建计划（16 个方向）。
-- 一期边界：证据账本 `profile_evidence`、评估快照 `profile_eval_snapshot` 及对应接口、自动写证据/人工改字段网关/画像缓存回写均为二期；当前证据由请求传入，不落库。
+- 二期已交付（决策 m04165 的七个点）：证据账本 `profile_evidence`、评估快照 `profile_eval_snapshot`、M1-02 自动写证据（幂等、不弹确认、不调审计）、`profile.field.update`（员工改字段→锁定证据）、`profile.merge`（潜在→正式合并）、缓存回写、`/engine/evidence` `/engine/snapshots` `/engine/candidates` 查询接口；写操作权限按 3A 矩阵（admin/manager 全量；team_leader 潜在 + 关联本人团队线索的正式画像；employee 仅本人名下线索的正式画像）。
+- 未做：M1-04 推荐消费、画像动作补偿（`reversible=false`）、历史快照/证据自动清理；不开放通用 `POST /engine/evidence`（证据由 M1-02 自动写入与 M3-12 网关写入）。
 
 ## 接口：EX-01 独立模型审计
 
@@ -179,13 +185,18 @@
 | --- | --- | --- |
 | `/profile/dimensions` | GET | 14 维目录、9 类渠道先验、易变字段/半衰期、默认产品权重、版本号 |
 | `/profile/dimensions/preview` | POST | 仅计算字段置信度 + 14 维画像分（`fields`/`evidence`/`llm_dimensions`/`source_type`），不落库、不依赖规则表 |
-| `/profile/engine/evaluate` | POST | 核心接口：画像 + 每条启用规则的产品判定/适配分/层级/下一问（可传 `product_lines`/`stage`） |
+| `/profile/engine/evaluate` | POST | 核心接口：画像 + 每条启用规则的产品判定/适配分/层级/下一问；带 `subject_type`+`subject_id` 时读 `profile_evidence` 重算并默认落快照（`record_snapshot=false` 可关），无主体为纯函数试算 |
+| `/profile/engine/evidence` | GET | 查询主体证据（`subject_type`/`subject_id` 必填，`include_inactive` 含 superseded/merged）；不存在 404/4040 |
+| `/profile/engine/snapshots` | GET | 查询主体评估快照（倒序，`limit` 1–100 默认 20） |
+| `/profile/engine/candidates` | GET | 按联系方式给潜在画像找可合并正式画像（只读，`potential_id`） |
 | `/profile/rules/validate` | POST | 校验规则 JSON（不写库），返回 `{valid, errors, rule_version}` |
 | `/profile/rules` | GET | 规则列表（`status`=0/1、`product_line` 可选） |
 | `/profile/rules/{rule_id}` | GET | 单条规则详情（不存在 → 404/4040） |
 
-- 错误映射：未知 `source_type`/非法 `stage`/规则校验结构错误 → HTTP 400 `code=4001`；`rule_id` 不存在 → HTTP 404 `code=4040`。
+- 写操作（走 M3-12 网关，前缀 `/api/zenan/write-ops`）：`profile.field.update`（params `{subject_type, subject_id, field_key, value}`）与 `profile.merge`（params `{potential_id, formal_profile_id}`）；都高风险、需业务理由、`reversible=false`；`profile.merge` 的 plan/审计 payload `scope` 声明 `potential_customer_profile`、`profile_evidence`、`customer_profile` 三表；`write_operation_log`/`write_operation_event` 与 `profile_evidence` 同事务落库、审计走 EX-01（默认提示词 v2）。
+- 错误映射：未知 `source_type`/非法 `stage`/规则校验结构错误/字段值不可归一化/双方联系方式冲突 → HTTP 400 `code=4001`；`rule_id`/主体不存在 → HTTP 404 `code=4040`；越权/角色不满足 → HTTP 403 `code=4030`；已合并潜在画像改字段/合并到不同正式画像 → HTTP 409 `code=4090`。
 - `products[]` 关键字段：`product_line, rule_id, rule_version, eligibility, eligibility_label, fit_score, coverage, fit_confidence, tier, tier_label, dimensions, missing_dimensions, missing_fields, tracks, next_questions, reasons`。
+- `fields` 来自证据账本：`{value, confidence, needs_review, locked, locked_by, candidates}`；证据优先级/幂等/替代规则见 `services/profile_evidence_service.py` 与使用说明 3.6/3.7。
 - 规则只读 HTTP；改规则改 `rules/*.json` 后跑同步脚本。服务每次请求实时读库，改代码后重启 uvicorn。
 
 其他接口：`GET /health` 返回 `{"code":0,"message":"ok","data":{"status":"ok","service":"zenan_service","version":"0.1.0","audit_mode":"mock|dify","audit_app":"EX-01_audit_review","write_ops":"enabled","source_input":"enabled","extraction":"enabled","profile_rule_engine":"enabled","llm_extract_mode":"mock|dify"}}`。
@@ -207,7 +218,7 @@
 | `ZENAN_AUDIT_MODEL` | `deepseek-v4-flash` | 必须与 Dify App 的 LLM 节点模型一致，且不能与 `primary_model` 相同 |
 | `ZENAN_AUDIT_TIMEOUT_SECONDS` | 20 | Dify 工作流超时（秒） |
 | `ZENAN_AUDIT_CONFIDENCE_THRESHOLD` | 0.85 | approved 需要 `confidence >= 该值` |
-| `ZENAN_AUDIT_PROMPT_VERSION` | `audit_system_v1` | 提示词版本，随响应返回 |
+| `ZENAN_AUDIT_PROMPT_VERSION` | `audit_system_v2` | 提示词版本，随响应返回（v2 增加 scope / 高风险业务理由 / 授权证据要求） |
 | `ZENAN_AUDIT_PAYLOAD_MAX_CHARS` | 20000 | payload 脱敏后超过则截断（`data.truncated=true`） |
 | `ZENAN_AUDIT_CONTEXT_MAX_CHARS` | 8000 | `retrieved_context` 截断长度 |
 | `ZENAN_WRITE_CONFIRM_TTL_SECONDS` | 600 | 写操作预案确认令牌有效期（秒，最小 10） |
@@ -236,7 +247,7 @@ cd backend\zenan_service; python main.py
 ## 验证
 
 ```powershell
-# 1. 单测（96 项：EX-01 审计 23 + M3-12 写操作安全 16 + M1-01/M1-02 输入抽取 13 + M1-03 画像规则引擎 44）
+# 1. 单测（102 项：EX-01 审计 + M3-12 写操作安全 + M1-01/M1-02 输入抽取 + M1-03 画像规则引擎与证据账本）
 python -m pytest backend\zenan_service\tests -q
 
 # 2. 健康检查（Mock 模式下 audit_mode=mock）
@@ -261,19 +272,20 @@ python -m backend.zenan_service.scripts.seed_demo_lead
 # 5. M1-03 规则同步 + 画像评估（真实库需配好 .env）
 python -m backend.zenan_service.scripts.sync_profile_rules
 Invoke-RestMethod "http://127.0.0.1:8002/api/zenan/profile/rules?status=1"
-# 评估示例与字段口径见 docs/模块功能使用说明/M1-03_用户画像规则引擎_使用说明.md
+# 证据/快照/写操作示例与字段口径见 docs/模块功能使用说明/M1-03_用户画像规则引擎_使用说明.md
+# 机制与返回字段详解见 docs/模块功能使用说明/M1-03_画像证据与研判机制_详细说明.md
 ```
 
 切真实 Dify：`MOCK_BASE_SERVICES=false` + 配好 `DIFY_BASE_URL` / `DIFY_API_KEY_ZENAN` / `ZENAN_AUDIT_MODEL`，重启后 `/health` 应显示 `audit_mode=dify`。
 
-真实 MySQL：先执行 `sql/zenan_ddl.sql`（以及基础表 `sql/base_sql.sql` / `sql/lvqing_ddl.sql` 等），设置 `ZENAN_DB_FALLBACK=false`，确认 `/health` 正常后跑上面的验证命令。
+真实 MySQL：先执行 `sql/zenan_ddl.sql`（现已含 `profile_evidence`、`profile_eval_snapshot`；以及基础表 `sql/base_sql.sql` / `sql/lvqing_ddl.sql` 等），设置 `ZENAN_DB_FALLBACK=false`，确认 `/health` 正常后跑上面的验证命令。写操作确认需要真实 EX-01 审计时配好 Dify key 并保持 `ZENAN_AUDIT_PROMPT_VERSION=audit_system_v2`（Dify 侧 DSL 需已重新发布）。
 
 ## 已知边界
 
 - `audit_log_id` 由本服务 `AuditService` 落库 `ai_audit_log`（先插 pending 行拿 id，模型判定后回填结论与脱敏快照；写库失败不阻断审计，返回 null 并记日志）。写操作侧确认时会回填 `write_operation_log.audit_log_id`。`ai_audit_log` 表 Owner 仍是 `junjie`，联调时以其 `/api/junjie/audit/check` 为最终口径。
-- 写操作网关只内置了示例 Action（`crm_lead` 状态流转）；其他改库动作按 `services/write_actions.py` 的 `WriteAction` 协议新增并注册到 `ActionRegistry`（只写 Owner 自己的表）。
+- 写操作网关已内置 Action：`crm_lead` 状态流转（`crm.lead.update_status`）、`profile.field.update`、`profile.merge`（`services/profile_actions.py`）；其他改库动作按 `services/write_actions.py` 的 `WriteAction` 协议新增并注册到 `ActionRegistry`（只写 Owner 自己的表）。plan 的 `scope` 字段会进指纹和审计 payload，新增动作必须如实声明受影响表。
 - M1 阶段输入的文件/音频不落盘（不留 `file_url`），需要留档/回放后续再补；Excel/CSV 导入暂未做行级必填列校验与失败清单；PDF 仅支持文字版（不做 OCR）；LLM 抽取走 Dify EX-02 工作流（`dify/zenan/EX-02_profile_extract.yml`），已在本地真实 Dify 实例联调（模型 `deepseek-v4-flash`）；语音转写走 Dify 内置 `/audio-to-text`，依赖 Dify 工作空间已配置默认 STT 模型。
-- M1-03 一期已交付纯函数引擎、维度目录、两份产品规则、规则同步脚本与 6 个接口；`profile_evidence`/`profile_eval_snapshot`、证据自动写入、员工改字段走 M3-12 网关、potential→formal 合并、M1-04 推荐消费与缓存回写属于二期。
+- M1-03 二期已交付：证据账本 `profile_evidence`、评估快照 `profile_eval_snapshot`、M1-02 自动写证据与缓存回写、`profile.field.update` / `profile.merge` 两个写操作、只读查询接口；M1-04 推荐消费、历史快照/证据自动清理未做。
 - 单测在 SQLite 上验证；`sql/zenan_ddl.sql`、规则同步与写操作/审计冒烟已在本地真实 MySQL 8.0（`education_service_demo`）执行；多进程并发压测未做。
 - 聊天意图识别、确认回合处理器、前端确认卡片不在本服务；LLM 只能调 `preview`，`confirm`/`cancel`/`compensate` 由编排层或管理员调用。
 - 补偿不是无限制回滚：仅支持 Action 声明可逆的更新，要求窗口内、当前状态未漂移；insert/delete 等不在默认可逆范围。

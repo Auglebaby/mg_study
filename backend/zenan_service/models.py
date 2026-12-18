@@ -8,8 +8,10 @@ from sqlalchemy import (
     Boolean,
     Column,
     DateTime,
+    Float,
     Integer,
     JSON,
+    Numeric,
     String,
     Text,
     func,
@@ -35,6 +37,7 @@ class CrmLead(Base):
     customer_name = Column(String(64), nullable=False)
     contact_info = Column(String(128), nullable=True)
     status = Column(String(16), nullable=False, default="new")
+    customer_profile_id = Column(BigInt, nullable=True)
     owner_employee_id = Column(BigInt, nullable=False)
     lost_reason = Column(String(255), nullable=True)
     remark = Column(Text, nullable=True)
@@ -167,3 +170,91 @@ class CustomerSource(Base):
     operator_id = Column(BigInt, nullable=True)
     create_time = Column(DateTime, nullable=False, default=datetime.now, server_default=func.now())
     update_time = Column(DateTime, nullable=False, default=datetime.now, onupdate=datetime.now, server_default=func.now())
+
+
+class PotentialCustomerProfile(Base):
+    """潜在客户画像表 potential_customer_profile（完整 DDL 见 docs/db_init.sql）。"""
+
+    __tablename__ = "potential_customer_profile"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id = Column(BigIntPK, primary_key=True, autoincrement=True)
+    visitor_session_id = Column(String(64), nullable=True)
+    customer_name = Column(String(64), nullable=True)
+    contact_info = Column(String(128), nullable=True)
+    source_channel = Column(String(32), nullable=False, default="customer_agent")
+    dimension_scores = Column(JSON, nullable=True)
+    composite_score = Column(Numeric(5, 2), nullable=True)
+    threshold_level = Column(String(32), nullable=False, default="unreached")
+    has_competitor_flag = Column(Integer, nullable=False, default=0)
+    formal_profile_id = Column(BigInt, nullable=True)
+    create_time = Column(DateTime, nullable=False, default=datetime.now, server_default=func.now())
+    update_time = Column(DateTime, nullable=False, default=datetime.now, onupdate=datetime.now, server_default=func.now())
+
+
+class CustomerProfile(Base):
+    """正式客户画像表 customer_profile（完整 DDL 见 docs/db_init.sql）。"""
+
+    __tablename__ = "customer_profile"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id = Column(BigIntPK, primary_key=True, autoincrement=True)
+    customer_name = Column(String(64), nullable=True)
+    contact_info = Column(String(128), nullable=True)
+    source_id = Column(BigInt, nullable=True)
+    rule_id = Column(BigInt, nullable=True)
+    background_info = Column(JSON, nullable=True)
+    match_result = Column(String(32), nullable=True)
+    matched_product = Column(String(128), nullable=True)
+    match_score = Column(Numeric(5, 2), nullable=True)
+    match_reason = Column(Text, nullable=True)
+    recommended_programs = Column(JSON, nullable=True)
+    profile_stage = Column(String(16), nullable=False, default="formal")
+    confidence_score = Column(Numeric(5, 2), nullable=True, default=100)
+    is_reviewed = Column(Integer, nullable=False, default=0)
+    review_comment = Column(String(512), nullable=True)
+    evaluator_id = Column(BigInt, nullable=True)
+    create_time = Column(DateTime, nullable=False, default=datetime.now, server_default=func.now())
+    update_time = Column(DateTime, nullable=False, default=datetime.now, onupdate=datetime.now, server_default=func.now())
+
+
+class ProfileEvidence(Base):
+    """M1-03 画像证据账本：只追加，历史证据置 superseded，不物理删除。"""
+
+    __tablename__ = "profile_evidence"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id = Column(BigIntPK, primary_key=True, autoincrement=True)
+    subject_type = Column(String(16), nullable=False)
+    subject_id = Column(BigInt, nullable=False)
+    field_key = Column(String(64), nullable=False)
+    value_json = Column(JSON, nullable=True)
+    raw_value = Column(String(1000), nullable=True)
+    source_type = Column(String(32), nullable=False)
+    source_ref = Column(String(128), nullable=True)
+    operator_id = Column(BigInt, nullable=True)
+    observed_at = Column(DateTime, nullable=False, default=datetime.now)
+    base_prior = Column(Float, nullable=True)
+    is_override = Column(Boolean, nullable=False, default=False)
+    is_manual_lock = Column(Boolean, nullable=False, default=False)
+    evidence_key = Column(String(191), nullable=False, unique=True)
+    status = Column(String(16), nullable=False, default="active")
+    create_time = Column(DateTime, nullable=False, default=datetime.now, server_default=func.now())
+
+
+class ProfileEvalSnapshot(Base):
+    """M1-03 引擎评估快照：带主体评估时落历史，便于对比与追溯。"""
+
+    __tablename__ = "profile_eval_snapshot"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id = Column(BigIntPK, primary_key=True, autoincrement=True)
+    subject_type = Column(String(16), nullable=False)
+    subject_id = Column(BigInt, nullable=False)
+    product_line = Column(String(128), nullable=False, default="")
+    rule_id = Column(BigInt, nullable=True)
+    rule_version = Column(String(64), nullable=True)
+    catalog_version = Column(String(32), nullable=True)
+    input_hash = Column(String(64), nullable=True)
+    result_json = Column(JSON, nullable=False)
+    create_time = Column(DateTime, nullable=False, default=datetime.now, server_default=func.now())
