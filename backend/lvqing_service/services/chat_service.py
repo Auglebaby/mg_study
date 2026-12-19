@@ -75,6 +75,8 @@ PROFILE_QUESTIONS = {
 }
 PROFILE_SKIP_RE = re.compile(r"^(不想说|不方便说|暂时不说|先不说|跳过|不确定|不知道|暂时没有|没有想好)[。！!，, ]*$")
 PROFILE_TRIGGER_RE = re.compile(r"(想留学|想出国|准备留学|打算留学|计划留学|想申请|准备申请|打算申请|留学规划|升学规划)")
+PROFILE_STUDY_RE = re.compile(r"(留学|出国|升学|读研|读本科|硕士申请|本科申请|院校申请|申请条件|项目推荐)")
+PROFILE_NEW_QUESTION_RE = re.compile(r"[?？]|(请问|怎么|如何|哪些|什么|介绍|推荐|条件|要求|政策|材料|费用|学费|流程|报名|服务)")
 PERSONA_UNSAFE_PATTERNS = (
     re.compile(r"(?:(?:保证|承诺|确保|包办).{0,10}(?:录取|签证|退费|退款)|包录取|保签证)"),
     re.compile(r"(?:私下|单独).{0,8}(?:见面|约会)"),
@@ -317,6 +319,11 @@ class ChatService:
         state.setdefault("context", {}).pop("pending_profile_field", None)
         return ""
 
+    @staticmethod
+    def _profile_answer_only(message: str) -> bool:
+        """只有简短画像回答时才直接接收；含新问题则继续正常路由。"""
+        return len(message) <= 30 and not PROFILE_NEW_QUESTION_RE.search(message)
+
     # ---------------- 转人工/留资 ----------------
     def _make_handoff(
         self,
@@ -544,6 +551,14 @@ class ChatService:
         if res.get("need_more_info"):
             state.setdefault("context", {})["profile_capture_active"] = True
             missing = res.get("missing") or []
+            skipped = set(state["context"].get("profile_skipped", []))
+            if any(field in skipped for field in missing):
+                return {
+                    "reply": "您选择跳过了精准推荐所需的信息，我暂时无法筛选匹配项目。您可以继续问公开的留学或项目问题，之后也可以随时补充该信息。",
+                    "handoff": None,
+                    "clarify": False,
+                    "recommendations": [],
+                }
             question = next(
                 (PROFILE_QUESTIONS[field] for field in missing if field in PROFILE_QUESTIONS),
                 "为了继续筛选项目，您方便补充一下目前的升学情况吗？（也可以跳过）",
@@ -674,6 +689,7 @@ class ChatService:
 
             # 正在回答画像补充问题时，接收一个字段即可；允许用户明确跳过。
             pending_profile = state.get("context", {}).get("pending_profile_field")
+            profile_answer_with_question = False
             if pending_profile and PROFILE_SKIP_RE.fullmatch(message):
                 skipped = state.setdefault("context", {}).setdefault("profile_skipped", [])
                 if pending_profile not in skipped:
@@ -691,20 +707,26 @@ class ChatService:
                 return self._finish(db, state, message, result, primary, classification, started)
             if pending_profile and state["slots"].get(pending_profile):
                 state["context"].pop("pending_profile_field", None)
-                result = {
-                    "reply": "收到，我会用这项信息帮您筛选。",
-                    "handoff": None,
-                    "citations": [],
-                    "recommendations": [],
-                    "clarify": False,
-                    "pending_intents": [],
-                    "tokens": 0,
-                }
-                next_question = self._next_profile_question(state)
-                if next_question:
-                    result["reply"] += " " + next_question
-                    result["clarify"] = True
-                return self._finish(db, state, message, result, "slots", classification, started)
+                if (
+                    primary not in ("crisis", "sensitive", "complaint", "human_agent", "event_register")
+                    and not phone_or_email(message)
+                    and self._profile_answer_only(message)
+                ):
+                    result = {
+                        "reply": "收到，我会用这项信息帮您筛选。",
+                        "handoff": None,
+                        "citations": [],
+                        "recommendations": [],
+                        "clarify": False,
+                        "pending_intents": [],
+                        "tokens": 0,
+                    }
+                    next_question = self._next_profile_question(state)
+                    if next_question:
+                        result["reply"] += " " + next_question
+                        result["clarify"] = True
+                    return self._finish(db, state, message, result, "slots", classification, started)
+                profile_answer_with_question = True
             if pending_profile:
                 # 用户换了话题，继续处理新问题，不反复追问旧字段。
                 state["context"].pop("pending_profile_field", None)
@@ -885,6 +907,7 @@ class ChatService:
                     r = self._handle_recommend(db, state, resolved)
                     segments.append(r["reply"])
                     all_recs.extend(r.get("recommendations") or [])
+                    result["clarify"] = bool(r.get("clarify"))
                     if r.get("handoff"):
                         result["handoff"] = r["handoff"]
                 elif code == "casual_chat":
@@ -910,11 +933,16 @@ class ChatService:
                     + "”吗？请回复具体问题，我会接着处理。"
                 )
                 result["clarify"] = True
-            profile_active = state.setdefault("context", {}).get("profile_capture_active")
             if (
                 not result.get("handoff")
                 and not result.get("clarify")
-                and (primary == "course_recommend" or PROFILE_TRIGGER_RE.search(message))
+                and primary_normal in ("course_recommend", "business_query", "policy_query")
+                and (
+                    primary_normal == "course_recommend"
+                    or profile_answer_with_question
+                    or PROFILE_TRIGGER_RE.search(message)
+                    or PROFILE_STUDY_RE.search(message)
+                )
             ):
                 state["context"]["profile_capture_active"] = True
                 followup = self._next_profile_question(state)

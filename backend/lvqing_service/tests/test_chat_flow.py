@@ -61,6 +61,8 @@ def test_recommendation_collects_profile_one_field_at_a_time(client, app):
         json={"session_id": session_id, "message": "推荐一下项目"},
     ).json()["data"]
     assert "目前的学历" in first["reply"]
+    assert first["reply"].count("目前的学历") == 1
+    assert first["clarify"] is True
     assert "国家" not in first["reply"]
 
     second = client.post(
@@ -77,6 +79,62 @@ def test_recommendation_collects_profile_one_field_at_a_time(client, app):
     ).json()["data"]
     assert "先跳过" in skipped["reply"]
     assert skipped["handoff"] is None
+
+    later = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": session_id, "message": "再推荐一下项目"},
+    ).json()["data"]
+    assert "目前的学历" not in later["reply"]
+    assert "国家或地区" not in later["reply"]
+    assert "精准推荐" in later["reply"]
+
+
+def test_study_question_answers_before_profile_prompt_and_keeps_new_question(client, app):
+    def answer(_db, _state, _query, _intent):
+        return {"reply": "请先核对申请条件与材料清单。", "citations": [], "handoff": None}
+
+    app.state.chat._handle_knowledge = answer
+    session_id = "s-study-profile"
+    first = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": session_id, "message": "留学申请条件是什么？"},
+    ).json()["data"]
+    assert first["reply"].startswith("请先核对申请条件与材料清单。")
+    assert first["reply"].count("目前的学历") == 1
+    assert "国家或地区" not in first["reply"]
+    assert first["clarify"] is True
+
+    second = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": session_id, "message": "我是本科，还想问申请材料清单？"},
+    ).json()["data"]
+    assert second["slots"]["education"] == "本科"
+    assert second["reply"].startswith("请先核对申请条件与材料清单。")
+    assert second["reply"].count("国家或地区") == 1
+    assert "收到，我会用这项信息帮您筛选" not in second["reply"]
+
+
+def test_profile_prompt_does_not_swallow_handoff_or_casual_chat(client, app):
+    app.state.chat._handle_knowledge = lambda *_args: {
+        "reply": "请先核对申请条件。", "citations": [], "handoff": None
+    }
+    session_id = "s-profile-handoff"
+    client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": session_id, "message": "留学申请条件是什么？"},
+    )
+    handoff = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": session_id, "message": "我是本科，我要转人工"},
+    ).json()["data"]
+    assert handoff["handoff"] is not None
+    assert "正在为您转接人工顾问" in handoff["reply"]
+
+    casual = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": "s-profile-casual", "message": "你好，今天天气怎么样？"},
+    ).json()["data"]
+    assert "目前的学历" not in casual["reply"]
 
 
 def test_chat_multi_intent_runs_primary_and_queues_secondary(client, app):
