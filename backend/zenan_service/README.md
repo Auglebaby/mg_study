@@ -2,7 +2,7 @@
 
 智选留学平台的应用服务之一（紫南同学负责，端口 `8002`），包含十五个功能模块：
 
-1. **EX-01 独立模型审计**：在主模型（M1/M2/M3…）完成操作后，由**独立审计模型**只读复核，返回 `approved` / `rejected` / `pending`；只有 `approved` 才允许调用方继续写库。审计模型**不直连大模型**，走 Dify 共享实例里的 `EX-01_audit_review` 工作流（模型走 Dify 的模型配置）。Dify 侧文件见 `dify/zenan/EX-01_audit_review.yml`，使用说明见 `dify/zenan/README.md`。
+1. **EX-01 独立模型审计**：在主模型完成操作后，由**独立审计模型**只读复核，返回 `approved` / `rejected` / `pending`；只有正式模式拿到 `approved`、真实正整数 `audit_log_id` 和非空 `audit_model` 才允许继续写库。正式路径调用俊杰 M0-04 `POST /api/junjie/audit/check`，审计表由俊杰落库；旧的 Dify 客户端/DSL 只保留兼容回归。
 2. **M3-12 写操作安全机制**：所有改库操作走「预案 preview（只读）→ 用户确认 confirm（一次性令牌）→ 独立模型审计 → 事务写库 → 操作日志 → 可选补偿」。助手（LLM）只能生成预案，不能直接写库。
 3. **M1-01 多格式输入与预处理**：单条粘贴文本、文件上传（txt/md/docx/pdf/xlsx/csv）、Excel/CSV 导入、**语音输入**（Dify 内置 `/audio-to-text` 转写）→ 解析后落 `customer_source`（zenan 自有表）。
 4. **M1-02 信息抽取与标准化**：规则抽取 + Dify LLM 抽取（EX-02）双通道比对合并；标准字段统一口径；每字段带原文 evidence；冲突保留候选并标 `ambiguous` / `needs_review`。
@@ -19,6 +19,7 @@
 15. **M3-03 状态更新与历史**：`crm.lead.update_status` 写操作，严格状态机 `new→contacting→qualified→signed`（任意非终态→lost，流失必填原因、终态不可改），高风险流转必填业务理由；角色/归属校验；每次变化经网关留痕，可查完整状态历史（含 create 事件）。
 
 > 面向使用者的操作说明：
+> - 2026-12-19 合流联调修复：[docs/模块功能使用说明/zenan_合流联调修复_使用说明.md](../../docs/模块功能使用说明/zenan_合流联调修复_使用说明.md)（鉴权、CORS、俊杰审计、SQL/seed 修复以此为准；下文若有早期 Dify 审计/无鉴权/直写 `ai_audit_log` 表述，均以本说明和该文档为准）
 > - API 接入文档（整合全部接口）：[docs/zenan_service_API接入文档.md](../../docs/zenan_service_API接入文档.md)
 > - EX-01：[docs/模块功能使用说明/EX-01_独立模型审计_使用说明.md](../../docs/模块功能使用说明/EX-01_独立模型审计_使用说明.md)
 > - M3-12：[docs/模块功能使用说明/M3-12_写操作安全机制_使用说明.md](../../docs/模块功能使用说明/M3-12_写操作安全机制_使用说明.md)
@@ -41,13 +42,17 @@
 ### EX-01 独立模型审计
 
 ```
+所有 /api/zenan/* 业务接口（/health 除外）
+  → 校验 X-Session-Token → 俊勤 M0-05 verify-context（Mock 模式用内置演示账号）
+  → 认证开启时用可信 identity 覆盖自报 operator_id / operator_role
 业务模块(M1/M2/M3)
   POST /api/zenan/audit/evaluate
-    → 确定性校验（模型隔离 / 提示词注入）      ← 不通过直接 rejected，不请求 LLM
+    → 确定性校验（模型隔离 / 提示词注入）      ← 不通过直接 rejected，不请求审计模型
     → 脱敏 + 截断（手机/邮箱/身份证/密码/Token，默认 20000 字符）
-    → Dify /v1/workflows/run → EX-01_audit_review
-    → 审计模型（Dify 的 LLM 节点）→ Code 规范化 → outputs
-    → 后台二次映射（approved 需 confidence ≥ 阈值）→ 返回
+    → MOCK_BASE_SERVICES=false：POST 俊杰 M0-04 /api/junjie/audit/check
+       （approved 必须带真实正整数 audit_log_id + 非空 audit_model，缺则 pending）
+    → MOCK_BASE_SERVICES=true：本地 MockAuditClient，固定 approved / mock-audit / 无日志编号
+    → 返回；正式写前审计不再由本服务调 Dify 或直写 ai_audit_log
 ```
 
 ### M3-12 写操作安全
@@ -59,8 +64,8 @@
   → 用户在新一轮聊天中确认（前端确认卡片或回复“确认”）
   → 编排层确认处理器调用 POST /api/zenan/write-ops/confirm（不是 LLM 工具）
       → 校验会话/操作人/角色/令牌/预案指纹（状态漂移即失效）
-      → 调独立模型审计（复用 EX-01 的 AuditService）
-      → 仅 audit_status=approved 才在事务内写库；rejected/pending/不可用均不写库
+      → 调独立模型审计（复用 EX-01 的 AuditService；正式模式走俊杰 M0-04 且校验真实留痕）
+      → 仅 audit_status=approved 且在正式模式带回真实日志编号/模型才在事务内写库；rejected/pending/不可用均不写库
   → 操作事件日志 + 可选管理员/经理补偿（24 小时内）
 ```
 
@@ -128,13 +133,16 @@
 | 审计通过 | 200 | 0 | `approved` |
 | 审计驳回（模型判定 / 同模型 / 注入） | 200 | 4003 | `rejected` |
 | 转人工（needs_human / 低置信度 / 输出无法解析） | 200 | 0 | `pending` |
-| Dify 不可用或超时（降级） | 200 | 5000 | `pending` |
+| 俊杰 M0-04 不可用/超时/未配置，或 approved 缺真实日志编号/审计模型 | 200 | 5000 | `pending`（标记 `AUDIT_LLM_UNAVAILABLE` 或 `AUDIT_LOG_MISSING`） |
 | 参数校验失败 | 400 | 4001 | `null` |
 | 服务内部异常 | 500 | 5000 | `null` |
+| 缺少/无效 X-Session-Token | 401 | 4010 | `null` |
+| 登录身份权限不足 | 403 | 4030 | `null` |
+| 共享身份服务不可用 | 503 | 5030 | `null` |
 
 > **调用方必须判断 `data.audit_status == "approved"` 才继续写库**；不要只看 `code == 0`，因为 `pending` 也是 code 0。
 
-`data` 字段：`audit_status`、`audit_model`、`audit_reason`、`risk_level`（low/medium/high）、`violations`（如 `AUDIT_MODEL_SAME_AS_PRIMARY`、`PROMPT_INJECTION_SUSPECTED`、`LOW_CONFIDENCE`、`NEEDS_HUMAN`、`AUDIT_LLM_UNAVAILABLE`、`AUDIT_OUTPUT_INVALID`）、`suggested_fix`、`confidence`、`latency_ms`、`request_id`、`prompt_version`、`truncated`、`audit_log_id`（本次审计写入 `ai_audit_log` 的主键，落库失败时为 null）。
+`data` 字段：`audit_status`、`audit_model`、`audit_reason`、`risk_level`（low/medium/high）、`violations`（如 `AUDIT_MODEL_SAME_AS_PRIMARY`、`PROMPT_INJECTION_SUSPECTED`、`LOW_CONFIDENCE`、`NEEDS_HUMAN`、`AUDIT_LLM_UNAVAILABLE`、`AUDIT_OUTPUT_INVALID`、`AUDIT_LOG_MISSING`）、`suggested_fix`、`confidence`、`latency_ms`、`request_id`、`prompt_version`、`truncated`、`audit_log_id`（正式模式由俊杰 M0-04 返回的真实日志主键；Mock 或失败时为 null。zenan 不再直写 `ai_audit_log`）。
 
 ## 接口：M3-12 写操作安全
 
@@ -324,7 +332,7 @@
 
 - 任务状态：`pending / running / completed / partial_success / failed / cancelled`；条目状态 `pending / success / failed`。
 - 每条独立异常隔离与独立事务，单条失败不拖垮整批；运行中重试 → 409/`4090`；已结束任务取消 → 400/`4001`。
-- 边界：后台线程在服务进程内，重启后未完成的 `running` 任务不会自动续跑；任务历史无自动清理；批量接口未接入登录态鉴权（沿用现有路由风格）。
+- 边界：后台线程在服务进程内，重启后未完成的 `running` 任务不会自动续跑；任务历史无自动清理。批量接口现在与其他业务路由一样要求 `X-Session-Token`。
 
 ## 接口：M3-01 意向客户录入 / M3-02 查询 / M3-03 状态更新与历史
 
@@ -345,7 +353,7 @@
 - 新建线索后网关会回填 `write_operation_log.target_id`，因此 `status_history` 中包含 `action=create`（`from_status=null→new`）。
 - 详情/历史/列表响应中的手机号等仍经全局脱敏中间件；生成写操作预案时需使用原始明文，不要用响应中的掩码值。
 
-其他接口：`GET /health` 返回 `{"code":0,"message":"ok","data":{"status":"ok","service":"zenan_service","version":"0.1.0","audit_mode":"mock|dify","audit_app":"EX-01_audit_review","write_ops":"enabled","source_input":"enabled","extraction":"enabled","profile_rule_engine":"enabled","product_recommendation":"enabled","profile_review":"enabled","result_output":"enabled","compliance":"enabled","effect_stats":"enabled","batch_jobs":"enabled","leads":"enabled","llm_extract_mode":"mock|dify"}}`。
+其他接口：`GET /health` 是唯一公开接口，返回 `{"code":0,"message":"ok","data":{"status":"ok","service":"zenan_service","version":"0.1.0","audit_mode":"mock|junjie","audit_required":true,"auth_required":true,"...各模块":"enabled"}}`；其余所有业务接口都要求 `X-Session-Token`。认证开启时请求体/查询参数自报的 `operator_id`、`operator_role` 会被可信 identity 覆盖；合规审计日志查询的 `operator_id` 只作为被审计人筛选条件，调用人角色取登录 identity。
 
 ## 配置
 
@@ -354,15 +362,18 @@
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `ZENAN_PORT` | 8002 | 服务端口 |
+| `ZENAN_AUTH_REQUIRED` | true | 业务接口强制 `X-Session-Token` 并绑定可信身份；仅隔离演示/旧单测可显式 false |
+| `ZENAN_CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | 逗号分隔 CORS 白名单，禁止 `*`（只接受 http/https 来源） |
+| `ZENAN_JUNJIE_AUDIT_URL` | 空（回退 `JUNJIE_AUDIT_URL` 或 `http://127.0.0.1:8005/api/junjie/audit/check`） | 正式模式独立审计俊杰 M0-04 入口 |
+| `ZENAN_JUNJIE_AUDIT_TOKEN` | 空（回退 `JUNJIE_AUDIT_TOKEN` 或 `AUDIT_SERVICE_TOKEN`） | 可选服务间凭证，非空时作为 `X-Audit-Token` 发给俊杰 M0-04；未配置时不发送，对端会阻断而不会放行 |
 | `DB_DSN` / `MYSQL_*` | 空 / 127.0.0.1:3306 | MySQL 8.0 连接（与 lvqing 共用 `education_service`） |
 | `ZENAN_DB_FALLBACK` | true | MySQL 不可用时降级本地 SQLite（仅自测；生产建议 false） |
 | `ZENAN_DATA_DIR` | `backend/zenan_service/data` | 降级 SQLite 数据目录 |
-| `MOCK_BASE_SERVICES` | true | true=Mock：审计固定 approved（`audit_model=mock-audit`，`audit_reason` 带 `[MOCK]`，不发 Dify 请求）；false=真实调 Dify |
+| `MOCK_BASE_SERVICES` | true | true=隔离 Mock：审计固定 approved（`audit_model=mock-audit`，不发外部请求），共享鉴权使用内置 mock 账号；**认证仍默认开启**。false=正式调俊杰 M0-04，且需验证真实日志编号 |
 | `DIFY_BASE_URL` | 空 | Dify 共享实例地址，带 `/v1`（不带会自动补） |
-| `DIFY_API_KEY_ZENAN` | 空 | 调 `EX-01_audit_review` 的应用级 API Key；未设时回退 `DIFY_API_KEY` |
-| `ZENAN_AUDIT_APP_NAME` | `EX-01_audit_review` | Dify App 名（/health 展示与对照） |
-| `ZENAN_AUDIT_MODEL` | `deepseek-v4-flash` | 必须与 Dify App 的 LLM 节点模型一致，且不能与 `primary_model` 相同 |
-| `ZENAN_AUDIT_TIMEOUT_SECONDS` | 20 | Dify 工作流超时（秒） |
+| `DIFY_BASE_URL` / `DIFY_API_KEY_ZENAN` / `ZENAN_AUDIT_APP_NAME` | 空 / 空 / EX-01_audit_review | 保留旧 Dify 审计兼容/回归；不是 `MOCK_BASE_SERVICES=false` 的正式路径 |
+| `ZENAN_AUDIT_MODEL` | `deepseek-v4-flash` | 独立审计模型，必须与真实审计端实际模型一致，且不能与 `primary_model` 相同 |
+| `ZENAN_AUDIT_TIMEOUT_SECONDS` | 20 | 审计请求超时（秒） |
 | `ZENAN_AUDIT_CONFIDENCE_THRESHOLD` | 0.85 | approved 需要 `confidence >= 该值` |
 | `ZENAN_AUDIT_PROMPT_VERSION` | `audit_system_v2` | 提示词版本，随响应返回（v2 增加 scope / 高风险业务理由 / 授权证据要求） |
 | `ZENAN_AUDIT_PAYLOAD_MAX_CHARS` | 20000 | payload 脱敏后超过则截断（`data.truncated=true`） |
@@ -399,13 +410,14 @@ cd backend\zenan_service; python main.py
 ## 验证
 
 ```powershell
-# 1. 单测（165 项：EX-01 审计 + M3-12 写操作安全 + M1-01/M1-02 输入抽取 + M1-03 画像规则引擎与证据账本 + M1-04 推荐 + M1-05 人工复核 + M1-06 报告导出与回写 + M1-07 查重归并 + M1-08 脱敏合规 + M1-09 效果统计与回测 + M1-10 批量任务与失败处理 + M3-01/M3-02/M3-03 意向客户服务）
+# 1. 单测（合流修复后 212 项：在原有模块上增加 login bound / 俊杰审计客户端 / SQL seed 等回归；以 pytest 实际输出为准）
 python -m pytest backend\zenan_service\tests -q
 
 # 2. 健康检查（Mock 模式下 audit_mode=mock）
 Invoke-RestMethod http://127.0.0.1:8002/health
 
-# 3. 审计接口（Mock 模式会返回 approved + audit_model=mock-audit）
+# 3. 审计接口（Mock 模式会返回 approved + audit_model=mock-audit；认证默认开启）
+$headers = @{ "X-Session-Token" = "mock_admin" }
 $body = @{
   module_name  = "M1_profile"
   operator_id  = 4
@@ -415,7 +427,7 @@ $body = @{
   primary_model = "qwen-plus"
   payload = @{ user_input = "联系我 13812345678"; before = @{status="new"}; after = @{status="active"}; request_id = "req-demo-1" }
 } | ConvertTo-Json -Depth 5 -Compress
-Invoke-RestMethod http://127.0.0.1:8002/api/zenan/audit/evaluate -Method Post -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($body))
+Invoke-RestMethod http://127.0.0.1:8002/api/zenan/audit/evaluate -Method Post -Headers $headers -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($body))
 
 # 4. 写操作安全冒烟（本地 SQLite 自测 / MySQL 建表后）
 python -m backend.zenan_service.scripts.seed_demo_lead
@@ -428,26 +440,26 @@ Invoke-RestMethod "http://127.0.0.1:8002/api/zenan/profile/rules?status=1"
 # 机制与返回字段详解见 docs/模块功能使用说明/M1-03_画像证据与研判机制_详细说明.md
 ```
 
-切真实 Dify：`MOCK_BASE_SERVICES=false` + 配好 `DIFY_BASE_URL` / `DIFY_API_KEY_ZENAN` / `ZENAN_AUDIT_MODEL`，重启后 `/health` 应显示 `audit_mode=dify`。
+切正式环境：`MOCK_BASE_SERVICES=false` + 配好 `ZENAN_JUNJIE_AUDIT_URL`（或 `JUNJIE_AUDIT_URL`）和 `ZENAN_JUNJIE_AUDIT_TOKEN`（与俊杰服务端 `AUDIT_SERVICE_TOKEN` 相同），重启后 `/health` 应显示 `audit_mode=junjie`、`auth_required=true`。真实会话 token 来自俊勤 M0-05；不要用 Mock token 联调真实环境。**截至 2026-12-19，`origin/dev` 尚未合入俊杰 M0-04 `/api/junjie/audit/check`（dev 文档明确当前只交付已发布的 Dify 工作流）；远端 `origin/fix/junjie-merge-hardening` 已有补回的接口，要求 `X-Audit-Token`，本客户端已按该接口 schema 对齐（不发送 `audit_model` 等额外字段，并转发可选审计参数）。该分支未合入前，本分支只能验证客户端契约与失败阻断，不能声称真实跨服务联调通过。**
 
-真实 MySQL：先执行 `sql/zenan_ddl.sql`（现已含 `profile_evidence`、`profile_eval_snapshot`；以及基础表 `sql/base_sql.sql` / `sql/lvqing_ddl.sql` 等），设置 `ZENAN_DB_FALLBACK=false`，确认 `/health` 正常后跑上面的验证命令。写操作确认需要真实 EX-01 审计时配好 Dify key 并保持 `ZENAN_AUDIT_PROMPT_VERSION=audit_system_v2`（Dify 侧 DSL 需已重新发布）。
+真实 MySQL：先在 `education_service` 执行 `sql/zenan_ddl.sql`，再执行 `sql/zenan_seed.sql`（幂等）；设置 `ZENAN_DB_FALLBACK=false`。DDL 只含增量建表/加索引，不含删表。修复已补基础表 `create_time` 与 `AUTO_INCREMENT`，但本轮未在真实 MySQL 实际验证；上线前必须实测/联合验收。
 
 ## 已知边界
 
-- `audit_log_id` 由本服务 `AuditService` 落库 `ai_audit_log`（先插 pending 行拿 id，模型判定后回填结论与脱敏快照；写库失败不阻断审计，返回 null 并记日志）。写操作侧确认时会回填 `write_operation_log.audit_log_id`。`ai_audit_log` 表 Owner 仍是 `junjie`，联调时以其 `/api/junjie/audit/check` 为最终口径。
+- `audit_log_id` 由俊杰 M0-04 落库 `ai_audit_log` 后返回；本服务不直写该表。正式模式 approved 缺真实正整数 `audit_log_id`/非空 `audit_model` 或与请求模型同名，会强制 `pending` 阻断写库；写操作事务只回填自己的 `write_operation_log.audit_log_id`。Mock 不产生真实日志。本轮未测真实俊杰，上线前必须核对 `/api/junjie/audit/check` 契约并联合验收。
 - 写操作网关已内置 Action：`crm_lead` 状态流转（`crm.lead.update_status`）、新建线索（`crm.lead.create`）、报告回写（`crm.lead.upsert_from_report`）、查重合并（`crm.lead.merge`）、`profile.field.update`、`profile.merge`、`profile.review.decide`、`profile.rule.update`；其他改库动作按 `services/write_actions.py` 的 `WriteAction` 协议新增并注册到 `ActionRegistry`（只写 Owner 自己的表）。plan 的 `scope` 字段会进指纹和审计 payload，新增动作必须如实声明受影响表。
 - M1 阶段输入的文件/音频不落盘（不留 `file_url`），需要留档/回放后续再补；Excel/CSV 导入暂未做行级必填列校验与失败清单；PDF 仅支持文字版（不做 OCR）；LLM 抽取走 Dify EX-02 工作流（`dify/zenan/EX-02_profile_extract.yml`），已在本地真实 Dify 实例联调（模型 `deepseek-v4-flash`）；语音转写走 Dify 内置 `/audio-to-text`，依赖 Dify 工作空间已配置默认 STT 模型。
 - M1-03 二期已交付：证据账本 `profile_evidence`、评估快照 `profile_eval_snapshot`、M1-02 自动写证据与缓存回写、`profile.field.update` / `profile.merge` 两个写操作、只读查询接口；M1-04 推荐已交付；历史快照/证据自动清理未做。
 - M1-05 已交付：抽样复核、人工复核任务与结论、误判样本集、规则修改草案（EX-04）与 `profile.rule.update` 写操作；真实 Dify/MySQL 冒烟已通过（冒烟数据已清理，规则 v1.0.0 保持启用）。未做定时抽样、前端复核卡片、规则库回滚 UI。
 - M1-06 已交付：报告生成/落库、16 列 Excel 导出、EX-05 润色与模板回退、`crm.lead.upsert_from_report` 回写动作；真实 Dify 下 EX-05 部分请求偶发 `invalid_output`（自动回退模板，重试即可）；未做前端报告页/确认卡片、Word/PDF 模板、润色自动重试、报告定时生成。
 - M1-10 已交付：批量任务（`batch_job`/`batch_job_item`）、Excel/CSV 按行与文件按个的 `extract_source`、`evaluate_subject`、`generate_report`、后台线程执行、进度轮询、失败隔离、失败重试（`attempts` 留痕）、取消、失败清单 xlsx 导出；真实 MySQL + Dify 冒烟已通过（冒烟数据已清理）。未做前端进度/下载页、任务历史清理、跨进程调度与重启续跑、并发度配置。
-- M1-04 已交付：产品目录（代码静态）与动态推荐接口；未做 RAG 产品问答（产品目录体量小，先用代码保证确定性）；推荐接口当前未接入登录态鉴权，`external` 视角不返回内部维度权重/规则 id。
+- M1-04 已交付：产品目录（代码静态）与动态推荐接口；未做 RAG 产品问答（产品目录体量小，先用代码保证确定性）；推荐接口已接入全局登录态鉴权（合流修复），`external` 视角不返回内部维度权重/规则 id。
 - M3-01/M3-02/M3-03 已交付：意向客户录入预览（文本/语音 + Dify EX-02/ASR）、`crm.lead.create` 写操作（重复默认阻断、跟进人权限、录入回执、`create` 状态历史）、条件列表/详情/字段字典、自然语言查询（规则解析）、角色可见范围（admin/manager 全部、team_leader 同部门、employee 本人）、`crm.lead.update_status` 状态机与完整状态历史；真实 MySQL + Dify 联调通过（冒烟数据已清理）。未做前端客户列表/确认卡片、聊天编排层工具封装、自然语言接 LLM。
-- 单测在 SQLite 上验证；`sql/zenan_ddl.sql`、规则同步与写操作/审计冒烟已在本地真实 MySQL 8.0（`education_service_demo`）执行；多进程并发压测未做。
+- 单测在 SQLite 上验证；旧版本曾对部分 DDL/规则同步做过本地 MySQL 冒烟，不代表本分支新增审计/鉴权/SQL 修复已通过真实 MySQL 或多进程压测；本轮只有 SQLite 自动化验证与模拟俊杰客户端测试。
 - 聊天意图识别、确认回合处理器、前端确认卡片不在本服务；LLM 只能调 `preview`，`confirm`/`cancel`/`compensate` 由编排层或管理员调用。
 - 补偿不是无限制回滚：仅支持 Action 声明可逆的更新，要求窗口内、当前状态未漂移；insert/delete 等不在默认可逆范围。
 - 敏感词表、注入模式、状态映射在 `services/audit_service.py`；Dify 侧提示词与规范化代码在 `dify/zenan/EX-01_audit_review.yml`，两处需保持一致。
 - 审计载荷先脱敏再送 Dify，日志也不要记录未脱敏原文。
-- 本地 `.env`、根 `.env` 示例默认 `MOCK_BASE_SERVICES=true`；真实联调环境配 `false` + Dify key。未配 Dify 时真实模式会返回 `pending + code 5000`（不自动放行）。
+- 本地 `.env`、根 `.env` 示例默认 `MOCK_BASE_SERVICES=true`；真实联调环境配 `false` + 俊杰 M0-04 地址/模型（旧 Dify 审计仅为兼容回归）。俊杰接口当前未实现；真实模式请求失败会返回 `pending + code 5000`（不自动放行）。
 - 测试在 SQLite 上覆盖了顺序、权限、状态冲突、审计门禁与补偿；未在真实 MySQL 上执行 DDL 与多进程并发压测。
 - Python 3.10 已跑通（指南写 3.11+，语法未用 3.11 特性）。
