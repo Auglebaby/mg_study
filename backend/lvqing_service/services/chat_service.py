@@ -24,6 +24,14 @@ from .recommend_service import recommend
 from .slot_service import clarify_question, extract_slots, missing_for_event
 
 logger = logging.getLogger("lvqing.chat")
+
+
+def _strip_think_blocks(text: str) -> str:
+    """Remove model reasoning blocks before replies are stored or returned."""
+    cleaned = re.sub(r"<think\b[^>]*>.*?</think\s*>", "", text or "", flags=re.I | re.S)
+    return re.sub(r"</?think\b[^>]*>", "", cleaned, flags=re.I).strip()
+
+
 FOLLOW_UP_INTENTS = {
     "company_inquiry",
     "business_query",
@@ -77,6 +85,9 @@ PROFILE_SKIP_RE = re.compile(r"^(不想说|不方便说|暂时不说|先不说|�
 PROFILE_TRIGGER_RE = re.compile(r"(想留学|想出国|准备留学|打算留学|计划留学|想申请|准备申请|打算申请|留学规划|升学规划)")
 PROFILE_STUDY_RE = re.compile(r"(留学|出国|升学|读研|读本科|硕士申请|本科申请|院校申请|申请条件|项目推荐)")
 PROFILE_NEW_QUESTION_RE = re.compile(r"[?？]|(请问|怎么|如何|哪些|什么|介绍|推荐|条件|要求|政策|材料|费用|学费|流程|报名|服务)")
+PROFILE_CONFIRM_RE = re.compile(r"^(确认|确认保存|保存|同意保存|确认并保存)[。！! ]*$")
+PROFILE_DECLINE_RE = re.compile(r"^(不保存|暂不保存|取消保存|不同意|不用保存)[。！! ]*$")
+PROFILE_EDIT_RE = re.compile(r"^(修改|改|更正|更新|调整|补充)(一下|资料|信息)?")
 PERSONA_UNSAFE_PATTERNS = (
     re.compile(r"(?:(?:保证|承诺|确保|包办).{0,10}(?:录取|签证|退费|退款)|包录取|保签证)"),
     re.compile(r"(?:私下|单独).{0,8}(?:见面|约会)"),
@@ -309,15 +320,74 @@ class ChatService:
         return {"content": mask_text(CASUAL_REPLIES[idx]), "tokens": tokens, "from_llm": False}
 
     @staticmethod
-    def _next_profile_question(state: Dict[str, Any]) -> str:
+    def _next_profile_question(
+        state: Dict[str, Any], assessment: Optional[Dict[str, Any]] = None
+    ) -> str:
         slots = state.get("slots", {})
         skipped = set(state.get("context", {}).get("profile_skipped", []))
+        engine_questions: Dict[str, str] = {}
+        for product in (assessment or {}).get("products", []):
+            for item in product.get("next_questions", []):
+                if isinstance(item, dict) and item.get("field_key") and item.get("question"):
+                    engine_questions[str(item["field_key"])] = str(item["question"])
+        aliases = {"intended_country": "country", "intended_major": "major"}
         for field in PROFILE_QUESTIONS:
             if not slots.get(field) and field not in skipped:
                 state.setdefault("context", {})["pending_profile_field"] = field
+                for engine_field, question in engine_questions.items():
+                    if aliases.get(engine_field, engine_field) == field:
+                        return question
                 return PROFILE_QUESTIONS[field]
         state.setdefault("context", {}).pop("pending_profile_field", None)
         return ""
+
+    def _evaluate_profile(self, state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        slots = state.get("slots", {})
+        fields = {
+            key: slots[source]
+            for key, source in {
+                "education": "education",
+                "intended_country": "country",
+                "intended_major": "major",
+                "timeline": "timeline",
+                "budget": "budget",
+            }.items()
+            if slots.get(source) not in (None, "")
+        }
+        if not fields:
+            return None
+        return self.external.profile_evaluate(fields)
+
+    @staticmethod
+    def _profile_fields_for_save(state: Dict[str, Any]) -> Dict[str, Any]:
+        slots = state.get("slots", {})
+        return {
+            key: slots[source]
+            for key, source in {
+                "学历": "education",
+                "意向国家": "country",
+                "意向专业": "major",
+                "计划时间": "timeline",
+                "留学预算": "budget",
+            }.items()
+            if slots.get(source) not in (None, "")
+        }
+
+    def _profile_confirmation_prompt(
+        self, state: Dict[str, Any], revised: bool = False
+    ) -> str:
+        fields = self._profile_fields_for_save(state)
+        if not fields:
+            return ""
+        context = state.setdefault("context", {})
+        context["pending_profile_confirmation"] = True
+        context["pending_profile_snapshot"] = dict(fields)
+        summary = "；".join(f"{name}：{value}" for name, value in fields.items())
+        intro = "资料已按您的修改更新。当前摘要" if revised else "我整理了您刚才提供的资料"
+        return (
+            f"{intro}：{summary}。是否确认保存到留学服务画像中，"
+            "用于后续咨询和项目研判？请回复“确认保存”或“不保存”。"
+        )
 
     @staticmethod
     def _profile_answer_only(message: str) -> bool:
@@ -687,6 +757,61 @@ class ChatService:
             resolved = classification["resolved"]
             self._push_history(state, "user", message)
 
+            if state.get("context", {}).get("pending_profile_confirmation"):
+                if PROFILE_CONFIRM_RE.fullmatch(message):
+                    fields = self._profile_fields_for_save(state)
+                    content = "\n".join(f"{name}：{value}" for name, value in fields.items())
+                    saved = self.external.profile_source_ingest(
+                        content,
+                        visitor_session_id=session_id,
+                        source_channel=state.get("source_channel", channel),
+                    )
+                    state["context"].pop("pending_profile_confirmation", None)
+                    if saved.get("status") == "saved":
+                        state["context"].pop("pending_profile_snapshot", None)
+                        reply = "已按您的确认保存这些资料，可用于后续咨询和项目研判。"
+                    elif saved.get("status") == "mock":
+                        state["context"].pop("pending_profile_snapshot", None)
+                        reply = "当前服务处于联调模拟模式，已记录确认流程，但资料没有写入真实画像库。"
+                    else:
+                        reply = "画像资料暂时没有保存成功，您可以稍后再次确认保存。"
+                        state["context"]["pending_profile_confirmation"] = True
+                    result = {
+                        "reply": reply, "handoff": None, "citations": [],
+                        "recommendations": [], "clarify": False,
+                        "pending_intents": [], "tokens": 0,
+                    }
+                    return self._finish(db, state, message, result, "slots", classification, started)
+                if PROFILE_DECLINE_RE.fullmatch(message):
+                    state["context"].pop("pending_profile_confirmation", None)
+                    state["context"].pop("pending_profile_snapshot", None)
+                    result = {
+                        "reply": "好的，这些资料不会保存到画像中；您仍可继续咨询。",
+                        "handoff": None, "citations": [], "recommendations": [],
+                        "clarify": False, "pending_intents": [], "tokens": 0,
+                    }
+                    return self._finish(db, state, message, result, "slots", classification, started)
+                current_fields = self._profile_fields_for_save(state)
+                previous_fields = state["context"].get("pending_profile_snapshot", {})
+                if current_fields != previous_fields:
+                    prompt = self._profile_confirmation_prompt(state, revised=True)
+                    result = {
+                        "reply": prompt or "资料已更新。请核对后回复“确认保存”或“不保存”。",
+                        "handoff": None, "citations": [], "recommendations": [],
+                        "clarify": True, "pending_intents": [], "tokens": 0,
+                    }
+                    return self._finish(db, state, message, result, "slots", classification, started)
+                if PROFILE_EDIT_RE.match(message):
+                    result = {
+                        "reply": "请直接说要修改的项目和新内容，例如“学历改成硕士”或“预算改成40万”。",
+                        "handoff": None, "citations": [], "recommendations": [],
+                        "clarify": True, "pending_intents": [], "tokens": 0,
+                    }
+                    return self._finish(db, state, message, result, "slots", classification, started)
+                # 用户提出其他问题时，继续正常处理，不代替用户确认。
+                state["context"].pop("pending_profile_confirmation", None)
+                state["context"].pop("pending_profile_snapshot", None)
+
             # 正在回答画像补充问题时，接收一个字段即可；允许用户明确跳过。
             pending_profile = state.get("context", {}).get("pending_profile_field")
             profile_answer_with_question = False
@@ -695,12 +820,16 @@ class ChatService:
                 if pending_profile not in skipped:
                     skipped.append(pending_profile)
                 state["context"].pop("pending_profile_field", None)
+                next_question = self._next_profile_question(state)
+                confirmation = "" if next_question else self._profile_confirmation_prompt(state)
                 result = {
-                    "reply": "好的，这项先跳过。您可以继续咨询；需要推荐项目时也可以再补充。",
+                    "reply": "好的，这项先跳过。您可以继续咨询；需要推荐项目时也可以再补充。"
+                    + (" " + next_question if next_question else "")
+                    + ("\n\n" + confirmation if confirmation else ""),
                     "handoff": None,
                     "citations": [],
                     "recommendations": [],
-                    "clarify": False,
+                    "clarify": bool(next_question or confirmation),
                     "pending_intents": [],
                     "tokens": 0,
                 }
@@ -721,10 +850,16 @@ class ChatService:
                         "pending_intents": [],
                         "tokens": 0,
                     }
-                    next_question = self._next_profile_question(state)
+                    assessment = self._evaluate_profile(state)
+                    next_question = self._next_profile_question(state, assessment)
                     if next_question:
                         result["reply"] += " " + next_question
                         result["clarify"] = True
+                    else:
+                        confirmation = self._profile_confirmation_prompt(state)
+                        if confirmation:
+                            result["reply"] += " " + confirmation
+                            result["clarify"] = True
                     return self._finish(db, state, message, result, "slots", classification, started)
                 profile_answer_with_question = True
             if pending_profile:
@@ -945,10 +1080,16 @@ class ChatService:
                 )
             ):
                 state["context"]["profile_capture_active"] = True
-                followup = self._next_profile_question(state)
+                assessment = self._evaluate_profile(state)
+                followup = self._next_profile_question(state, assessment)
                 if followup:
                     result["reply"] += "\n\n" + followup
                     result["clarify"] = True
+                else:
+                    confirmation = self._profile_confirmation_prompt(state)
+                    if confirmation:
+                        result["reply"] += "\n\n" + confirmation
+                        result["clarify"] = True
             result["citations"] = all_citations
             result["recommendations"] = all_recs
             state["context"]["last_intent"] = primary
@@ -978,7 +1119,7 @@ class ChatService:
         classification: Dict[str, Any],
         started: float,
     ) -> Dict[str, Any]:
-        reply = mask_text(result.get("reply") or "")
+        reply = mask_text(_strip_think_blocks(result.get("reply") or ""))
         self._push_history(state, "assistant", reply)
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         llm_available = self.llm.is_available(db)
