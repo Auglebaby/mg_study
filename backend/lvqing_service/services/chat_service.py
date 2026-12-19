@@ -955,6 +955,7 @@ class ChatService:
 
             # 5) 活动报名（含待补信息的续答）
             pending_event = state.get("pending_event")
+            continue_event = False
             if pending_event and primary not in ("course_recommend", "policy_query", "company_inquiry", "business_query", "faq"):
                 chosen_id = pending_event.get("event_id")
                 # 处理"第2个"等选择
@@ -964,15 +965,17 @@ class ChatService:
                     if m and 1 <= int(m.group(1)) <= len(ids):
                         chosen_id = ids[int(m.group(1)) - 1]
                 if chosen_id is not None and not missing_for_event(state["slots"]):
-                    pass  # 落到下方 event_register 处理
+                    continue_event = True  # 选中了活动，继续走下方 event_register 处理
                 elif primary in ("event_register", "slots", "unknown") or contact or name:
                     # 继续走活动处理
-                    pass
+                    continue_event = True
                 else:
                     state["pending_event"] = None
                     pending_event = None
 
-            if primary == "event_register":
+            if primary == "event_register" or continue_event:
+                if continue_event and primary != "event_register":
+                    primary = "event_register"
                 ev_res = self._handle_event(db, state, resolved, primary)
                 result["reply"] = ev_res.get("reply", "")
                 result["handoff"] = ev_res.get("handoff")

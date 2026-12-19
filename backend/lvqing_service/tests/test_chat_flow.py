@@ -246,6 +246,58 @@ def test_chat_event_clarify_and_register(client, app):
     assert data["reply"]
 
 
+def test_chat_event_select_by_number_and_collect_contact(client, app):
+    seed_business_data(app)
+    # 夹具只有一个活动时会自动选中；补第二个活动以进入"列出活动 -> 选序号"流程
+    from datetime import datetime, timedelta
+
+    from backend.lvqing_service.models import EventLecture
+
+    db = app.state.database.session()
+    try:
+        db.add(
+            EventLecture(
+                event_name="德国硕士申请线下讲座",
+                event_type="offline",
+                description="德国硕士申请与签证说明。",
+                start_time=datetime.now() + timedelta(days=10),
+                end_time=datetime.now() + timedelta(days=10, hours=1),
+                location="广州校区",
+                max_participants=30,
+                current_participants=0,
+                status="upcoming",
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+    sid = "s-event-number"
+    r = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": sid, "message": "最近有什么活动可以参加？"},
+    )
+    data = r.json()["data"]
+    assert "请告诉我您想参加哪一场" in data["reply"]
+
+    # 按列表序号选择活动
+    r = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": sid, "message": "1"},
+    )
+    data = r.json()["data"]
+    assert "新加坡留学政策线上说明会" in data["reply"]
+    assert "姓名" in data["reply"] and "手机号" in data["reply"]
+
+    # 补充姓名与联系方式后应真正完成报名，而不是变成普通留资
+    r = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": sid, "message": "我叫张三 13812345678"},
+    )
+    data = r.json()["data"]
+    assert "报名成功" in data["reply"]
+    assert data["handoff"] is None
+
+
 def test_chat_phone_is_masked(client, app):
     seed_business_data(app)
     sid = "s-mask"
