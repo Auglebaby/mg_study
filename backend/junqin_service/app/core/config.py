@@ -27,6 +27,7 @@ class Settings(BaseSettings):
         "", repr=False, validation_alias=AliasChoices("MYSQL_PASSWORD", "DB_PASSWORD")
     )
     demo_enabled: bool = False
+    demo_quick_login: bool = False
     demo_password: str = Field(default="", repr=False)
     sms_test_code: str = Field(default="", repr=False)
     session_hours: int = Field(default=8, ge=1)
@@ -40,6 +41,8 @@ class Settings(BaseSettings):
     audit_mock_use_dify: bool = False
     integration_dependency_mode: Literal["LOCAL_MOCK", "REMOTE_HTTP"] = "LOCAL_MOCK"
     mock_base_services: bool | None = None
+    lvqing_port: int = 8003
+    lvqing_base_url: str = ""
     junjie_port: int = 8005
     wenhao_port: int = 8004
     primary_model: str = "qwen-plus"
@@ -89,6 +92,9 @@ class Settings(BaseSettings):
     def defaults(self):
         if self.mock_base_services is None:
             self.mock_base_services = self.integration_dependency_mode == "LOCAL_MOCK"
+        self.lvqing_base_url = (
+            self.lvqing_base_url or f"http://127.0.0.1:{self.lvqing_port}"
+        )
         self.audit_url = (
             self.audit_url
             or f"http://127.0.0.1:{self.junjie_port}/api/junjie/audit/check"

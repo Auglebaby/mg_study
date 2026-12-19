@@ -1,8 +1,11 @@
 """官网注册、签约转正与按身份分流的对话入口。"""
 
 import secrets
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from itertools import zip_longest
 
+import httpx
 from fastapi import HTTPException
 
 from app.clients import dify
@@ -19,6 +22,38 @@ from app.services import assistant, auth, wecom_portal
 from app.services.business import now
 
 M2 = "m2_customer_service"
+LIVE_KEYWORDS = (
+    "项目",
+    "课程",
+    "费用",
+    "价格",
+    "活动",
+    "讲座",
+    "报名",
+    "激活",
+    "签约",
+    "学籍",
+    "常见问题",
+)
+ACTIVATION_FAQ = (
+    "官网注册后是潜客。签约后，工作人员可在工作台签发 7 天有效的绑定码。"
+    "在个人中心用绑定码，或用学号和注册手机号核验，预览并确认激活学籍后，"
+    "手动点击「进入正式学生中心」。"
+)
+CUSTOMER_ROUTES = {
+    "event_signup": ("活动报名", "events", ("活动", "报名", "讲座")),
+    "contact_advisor": ("联系顾问", "account", ("联系顾问",)),
+    "course_recommend": ("课程推荐", "projects", ("课程", "项目")),
+    "faq": ("常见问题", "faq", ("常见问题",)),
+    "business_query": ("激活学籍", "account/activate", ("激活", "学籍", "绑定")),
+}
+STUDENT_ROUTES = {
+    "leave": ("请假", "student/leave", ("请假",)),
+    "feedback": ("反馈与投诉", "student/feedback", ("反馈", "投诉", "工单")),
+    "scores": ("我的成绩", "student/scores", ("成绩",)),
+    "academic": ("学业与考务", "student/academic", ("学业", "考务")),
+    "progress": ("申请进度", "student/progress", ("进度",)),
+}
 
 
 def register(db, data):
@@ -122,36 +157,113 @@ def activate(db, user, data):
     return auth.issue(db, updated, "web")
 
 
-def _context(data):
+def _cards(data, routes) -> list[dict]:
+    cards = []
+    for intent, (label, fragment, keywords) in routes.items():
+        if data.entry_intent == intent or (
+            data.entry_intent is None and any(word in data.query for word in keywords)
+        ):
+            cards.append(
+                {"type": "navigate", "label": label, "target": f"/portal/#{fragment}"}
+            )
+    return cards[:2]
+
+
+def _context(query, history):
     def compact(text):
         return " ".join(clean(dify.strip_think(text)).split())[:160]
 
     lines = []
-    for entry in data.client_history:
+    for entry in history:
         if isinstance(entry, Message):
             lines.append(f"{entry.role}: {compact(entry.content)}")
         else:
             lines.append(f"问：{compact(entry.query)} 答：{compact(entry.answer)}")
-    query = clean(data.query)
+    query = clean(query)
     if not lines:
         return query
     return "历史对话（仅作参考）\n" + "\n".join(lines) + "\n本次问题：" + query
+
+
+def _live_facts(entry_intent, query):
+    if entry_intent not in CUSTOMER_ROUTES and not any(
+        word in query for word in LIVE_KEYWORDS
+    ):
+        return ""
+
+    def fetch(resource):
+        url = f"{settings.lvqing_base_url.rstrip('/')}/api/lvqing/{resource}"
+        if resource == "events":
+            url += "?include_ended=false"
+        try:
+            response = httpx.get(url, timeout=1.5, trust_env=False)
+            response.raise_for_status()
+            payload = response.json()
+            if isinstance(payload, dict) and payload.get("code") == 0:
+                data = payload.get("data")
+                if isinstance(data, dict) and isinstance(data.get(resource), list):
+                    return [row for row in data[resource] if isinstance(row, dict)]
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+            pass
+        return []
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        projects, events = pool.map(fetch, ("projects", "events"))
+
+    facts = (
+        "站内实时数据与 FAQ（回答涉及项目、费用、活动场次/时间/名额、注册激活时请严格以本数据为准，"
+        "不得编造或改写场次名称；未列出的信息说明需人工核实）\n"
+        f"{ACTIVATION_FAQ}\n"
+        "项目报价包含哪些费用以书面清单为准。活动在官网选择场次并核对后确认报名，满员可申请候补。\n"
+    )
+
+    def lines(rows, fields, label):
+        name = fields[0]
+        rows = [row for row in rows if isinstance(row.get(name), str) and row[name]]
+        rows.sort(key=lambda row: row[name] not in query)
+        for row in rows:
+            values = []
+            for key in fields:
+                value = row.get(key)
+                if isinstance(value, (str, float, int)) and value != "":
+                    values.append(clean(str(value)).replace("\n", " "))
+                else:
+                    values.append("待核实")
+            yield label.format(*values) + "\n"
+
+    courses = lines(
+        projects,
+        ("project_name", "category", "price", "duration"),
+        "项目 {}｜{}｜¥{}｜{}",
+    )
+    sessions = lines(
+        events,
+        ("event_name", "start_time", "location", "remaining"),
+        "活动 {}｜{}｜{}｜余{}席",
+    )
+    # 交替放入完整条目，避免一个目录挤掉另一个，或截断场次名称。
+    for pair in zip_longest(courses, sessions, fillvalue=""):
+        for line in pair:
+            if len(facts) + len(line) <= 1400:
+                facts += line
+    return facts
 
 
 def _local_answer(text):
     topics = []
     if any(word in text for word in ("学费", "费用", "价格")):
         topics.append(
-            "费用因院校和专业而异，请提供目标院校和入学年份，顾问可帮您核对收费清单。"
+            "项目报价请查看官网项目目录，住宿、保险等费用是否包含在内，请与顾问核对书面费用清单。"
         )
     if any(word in text for word in ("讲座", "报名", "活动")):
         topics.append(
-            "如需活动报名，请告诉顾问活动名称和期望日期，收到确认后再安排行程。"
+            "活动报名请在官网「活动与讲座」选择场次，填写姓名与联系方式，核对后确认报名。满员可申请候补。"
         )
-    if any(word in text for word in ("激活", "学籍", "绑定")):
-        topics.append(
-            "签约后可在个人中心输入教职工签发的绑定码，或用学号与注册手机号激活学籍。"
-        )
+    if any(
+        word in text
+        for word in ("常见问题", "激活", "签约", "学籍", "绑定", "注册", "学号")
+    ):
+        topics.append(ACTIVATION_FAQ)
     return (
         "\n".join(topics)
         or "您好！可咨询留学课程、费用和讲座报名。您想去哪个国家，计划何时入学？"
@@ -162,9 +274,15 @@ def _customer_chat(data, visitor):
     flow = wecom_portal.get_portal()["flows"].get(M2, {})
     key = settings.wecom_flow_keys.get(M2)
     conversation = data.conversation_id
-    text = _context(data)
+    cards = _cards(data, CUSTOMER_ROUTES)
+    query = data.query
+    if data.entry_intent:
+        label = cards[0]["label"] if cards else "日常咨询"
+        query = f"【{label}】{query}"
+    text = _context(query, data.client_history)
     answer = ""
     if flow.get("enabled") and "prospect" in flow.get("allowed_roles", []) and key:
+        text = _live_facts(data.entry_intent, data.query) + text
         if flow.get("kind") == "dify_workflow":
             outputs = dify.workflow(
                 key, visitor, {flow.get("input_field", "text"): text}
@@ -182,9 +300,10 @@ def _customer_chat(data, visitor):
     return {
         "route": "customer_service",
         "memory_mode": "browser",
-        "answer": answer or _local_answer(text),
+        "answer": answer or _local_answer(query),
         "conversation_id": conversation or "local-" + secrets.token_hex(16),
         "source": "dify" if answer else "local_rule",
+        "cards": cards,
     }
 
 
@@ -205,4 +324,5 @@ def chat(db, token, data, visitor):
         "conversation_id": result.get("conversation_id"),
         "source": result["source"],
         "followups": result.get("followups", []),
+        "cards": _cards(data, STUDENT_ROUTES),
     }

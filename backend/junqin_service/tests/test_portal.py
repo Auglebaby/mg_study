@@ -5,6 +5,7 @@ import secrets
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock
 
+import httpx
 import pytest
 
 from app.clients import dify
@@ -151,6 +152,8 @@ def test_scope_and_staff_chat(client, username):
         response = client.post(CHAT, headers=auth(profile), json={"query": "你好"})
         assert response.status_code == 403
         assert response.json()["message"] == "教职工请前往内部员工工作台使用企业助手"
+        body = {"query": "你好", "entry_intent": "leave"}
+        assert client.post(CHAT, headers=auth(profile), json=body).status_code == 403
 
 
 def test_direct_enrollment_replaces_all_sessions(client, headers):
@@ -325,13 +328,59 @@ def m2(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(settings, "wecom_portal_overrides_path", str(path))
     monkeypatch.setattr(settings, "wecom_flow_keys", {M2: secrets.token_hex()})
+    monkeypatch.setattr(httpx, "get", Mock(side_effect=httpx.ReadTimeout("timeout")))
     return path
+
+
+@pytest.mark.parametrize("role", ["guest", "prospect", "student"])
+def test_chat_entry_cards_by_role(client, headers, m2, role):
+    if role == "student":
+        identity = headers("student")
+        routes = {
+            "leave": "student/leave",
+            "feedback": "student/feedback",
+            "scores": "student/scores",
+            "academic": "student/academic",
+            "progress": "student/progress",
+        }
+        other = "event_signup"
+    else:
+        identity = auth(register(client, "18800007018")) if role == "prospect" else {}
+        routes = {
+            "event_signup": "events",
+            "contact_advisor": "account",
+            "course_recommend": "projects",
+            "faq": "faq",
+            "business_query": "account/activate",
+        }
+        other = "leave"
+
+    for intent, fragment in routes.items():
+        body = {"query": "咨询 /workbench/ 18800007018", "entry_intent": intent}
+        reply = ok(client.post(CHAT, headers=identity, json=body))
+        (card,) = reply["cards"]
+        assert set(card) == {"type", "label", "target"}
+        assert card["type"] == "navigate" and card["label"]
+        assert card["target"] == f"/portal/#{fragment}"
+        assert "/workbench/" not in str(card) and "18800007018" not in str(card)
+        if intent == "event_signup":
+            assert "活动报名" in reply["answer"]
+
+    for intent in ("general_chat", other):
+        body = {"query": "活动和请假", "entry_intent": intent}
+        assert ok(client.post(CHAT, headers=identity, json=body))["cards"] == []
+
+
+def test_chat_unknown_intent(client):
+    body = {"query": "你好", "entry_intent": "/workbench/"}
+    assert client.post(CHAT, json=body).status_code == 422
 
 
 def test_chat_routes_and_memory(client, headers, m2, monkeypatch):
     request = {"query": "我想咨询课程"}
     visitor = ok(client.post(CHAT, json=request))
     assert visitor["source"] == "local_rule" and visitor["answer"]
+    assert visitor["cards"][0]["target"] == "/portal/#projects"
     assert (
         visitor["route"] == "customer_service" and visitor["memory_mode"] == "browser"
     )
@@ -355,8 +404,107 @@ def test_chat_routes_and_memory(client, headers, m2, monkeypatch):
     result = ok(client.post(CHAT, headers=student, json={"query": "我的请假和成绩"}))
     assert result["route"] == "student_service" and result["memory_mode"] == "server"
     assert result["followups"] == ["成绩"]
+    assert [card["target"] for card in result["cards"]] == [
+        "/portal/#student/leave",
+        "/portal/#student/scores",
+    ]
     next_turn = ok(client.post(CHAT, headers=student, json={"query": "继续"}))
+    assert next_turn["cards"] == []
     assert not next_turn["followups"] and "暂无待继续" not in next_turn["answer"]
+
+
+def test_chat_live_facts(client, m2, monkeypatch):
+    m2.write_text(json.dumps({"flows": {M2: {"enabled": True}}}), encoding="utf-8")
+    monkeypatch.setattr(settings, "lvqing_base_url", "https://catalog.invalid/")
+    project = {
+        "project_name": "示例学院预科",
+        "category": "国际预科",
+        "price": 12345,
+        "duration": "9 个月",
+        "description": "不应发送的详情",
+    }
+    event = {
+        "event_name": "留学讲座（冬季专场）",
+        "start_time": "2027-01-02 09:30",
+        "location": "西厅 18800007019",
+        "remaining": 0,
+    }
+
+    def catalog(url, *, timeout, trust_env):
+        assert timeout == 1.5 and trust_env is False
+        data = {
+            "https://catalog.invalid/api/lvqing/projects": {"projects": [project] * 80},
+            "https://catalog.invalid/api/lvqing/events?include_ended=false": {
+                "events": [event]
+            },
+        }[url]
+        return httpx.Response(
+            200, request=httpx.Request("GET", url), json={"code": 0, "data": data}
+        )
+
+    get = Mock(side_effect=catalog)
+    send = Mock(return_value={"answer": "已查询"})
+    monkeypatch.setattr(httpx, "get", get)
+    monkeypatch.setattr(dify, "invoke", send)
+    ok(client.post(CHAT, json={"query": "你好"}))
+    get.assert_not_called()
+    assert send.call_args.args[2]["query"] == "你好"
+    for request in (
+        {"query": "请介绍一下", "entry_intent": "faq"},
+        {"query": "项目价格"},
+    ):
+        ok(client.post(CHAT, json=request))
+        params = send.call_args.args[2]
+        assert params["inputs"] == {}
+        query = params["query"]
+        assert query.startswith("站内实时数据与 FAQ") and query.endswith(
+            request["query"]
+        )
+        assert (
+            len(query.removesuffix(request["query"]).removesuffix("【常见问题】"))
+            <= 1400
+        )
+        for fact in (
+            "示例学院预科",
+            "国际预科",
+            "12345",
+            "9 个月",
+            "留学讲座（冬季专场）",
+            "2027-01-02 09:30",
+            "西厅 188****7019",
+            "余0席",
+            "7 天",
+            "学号",
+            "注册手机号",
+            "预览",
+            "手动点击「进入正式学生中心」",
+        ):
+            assert fact in query
+        assert "不应发送的详情" not in query and "18800007019" not in query
+
+
+def test_chat_catalog_timeout_and_local_activation(client, m2, monkeypatch):
+    m2.write_text(json.dumps({"flows": {M2: {"enabled": True}}}), encoding="utf-8")
+    send = Mock(side_effect=[{"answer": "请核实"}, {}, {}])
+    monkeypatch.setattr(dify, "invoke", send)
+    reply = ok(client.post(CHAT, json={"query": "近期活动"}))
+    assert httpx.get.call_count == 2
+    assert reply["answer"] == "请核实" and reply["source"] == "dify"
+    assert send.call_args.args[2]["query"].endswith("近期活动")
+    for body in ({"query": "帮助", "entry_intent": "faq"}, {"query": "签约后怎么办"}):
+        reply = ok(client.post(CHAT, json=body))
+        assert reply["source"] == "local_rule"
+        for fact in (
+            "潜客",
+            "7 天",
+            "绑定码",
+            "学号",
+            "注册手机号",
+            "预览",
+            "手动点击「进入正式学生中心」",
+        ):
+            assert fact in reply["answer"]
+        assert "活动报名" not in reply["answer"]
 
 
 def test_customer_chat_limits_history_and_cleans_output(client, m2, monkeypatch):
@@ -371,13 +519,17 @@ def test_customer_chat_limits_history_and_cleans_output(client, m2, monkeypatch)
     history = [{"query": f"第{n}问", "answer": "邮箱 a@example.org"} for n in range(11)]
     body = {
         "query": "18800007013 咨询",
+        "entry_intent": "event_signup",
         "client_history": history,
         "conversation_id": "prior",
     }
     reply = ok(client.post(CHAT, json=body))
     assert reply["source"] == "dify" and reply["conversation_id"] == "new"
     assert reply["answer"] == "联系 188****7013"
+    assert reply["cards"][0]["target"] == "/portal/#events"
     outgoing = send.call_args.kwargs["json"]
+    assert outgoing["inputs"] == {}
+    assert outgoing["query"].endswith("本次问题：【活动报名】188****7013 咨询")
     assert outgoing["conversation_id"] == "prior"
     assert (
         "第0问" not in outgoing["query"]

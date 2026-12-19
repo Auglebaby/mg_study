@@ -86,6 +86,22 @@ class Turn(BaseModel):
 class PortalChat(Chat):
     model_config = ConfigDict(str_strip_whitespace=True)
     client_history: list[Message | Turn] = Field(default_factory=list)
+    entry_intent: (
+        Literal[
+            "general_chat",
+            "event_signup",
+            "contact_advisor",
+            "business_query",
+            "faq",
+            "course_recommend",
+            "leave",
+            "feedback",
+            "scores",
+            "academic",
+            "progress",
+        ]
+        | None
+    ) = None
 
     @field_validator("client_history", mode="before")
     @classmethod
