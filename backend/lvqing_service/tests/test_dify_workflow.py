@@ -86,3 +86,15 @@ def test_policy_answer_uses_cleaned_primary_question(graph):
         assert "sys.query" in prompt
         assert "1798010000006.output" in prompt
         assert "1798010000004.text" not in prompt
+
+
+def test_policy_retrieval_covers_all_knowledge_datasets(graph):
+    nodes = _nodes(graph)
+
+    faq_datasets = set(nodes["1711528770201"].get("dataset_ids") or [])
+    policy_datasets = set(nodes["1711528768556"].get("dataset_ids") or [])
+
+    # 公司业务/政策检索必须包含 FAQ 检索用到的全部数据集（政策、业务文档都在其中），
+    # 否则单问新加坡/德国政策会因检索不到政策文档而回答“未找到资料”。
+    assert faq_datasets.issubset(policy_datasets)
+    assert policy_datasets

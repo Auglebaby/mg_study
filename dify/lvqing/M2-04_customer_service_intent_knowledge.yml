@@ -511,6 +511,8 @@ workflow:
         - fjJIV/Zwo1YNCJsKpQOJS0uepDFAGZWrC807VTBhAGiQjs9dFAe5t3mMdP7hXRiH
         - slo525CavaV/YVRRby7X1daCF0PGv7BmTUQvUR3Ct1CUur4VaNrSMBJXSmcJuCcl
         - VsuFjgEukkjH83ccO5nyA9LVooSN5Dk1MEi+i+bmo19t9Po3YLrX8soHYKpZ8Wht
+        - aEhnRC+dbeLJv38DySAYQsRWFam6pRi46VnoCZbCpzAv2azJwBtMeVuI9RqZjSgL
+        - 0Z1xXIsQ/jzgE1o8d7rG2MKBOw/2MhDO1mcZepgrs3j5dnWP4TG3oKLs3e2hWW38
         desc: 公司业务与政策回答使用，导入后核对公开资料来源
         multiple_retrieval_config:
           reranking_enable: true
