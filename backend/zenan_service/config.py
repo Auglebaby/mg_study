@@ -102,6 +102,26 @@ class Settings:
     report_polish_api_key: str = ""
     report_polish_timeout_seconds: float = 30.0
 
+    # M1-06 报告叙述生成（Dify 工作流：基于规则结论生成自然语言叙述，不改变规则裁决）
+    report_generate_app_name: str = "EX-06_report_generate"
+    report_generate_api_key: str = ""
+    report_generate_timeout_seconds: float = 30.0
+
+    # M3-02 自然语言查询解析（Dify 工作流：规则打底 + LLM 补漏，权限服务端强制）
+    lead_query_app_name: str = "EX-07_lead_query_parse"
+    lead_query_api_key: str = ""
+    lead_query_timeout_seconds: float = 30.0
+
+    # M3-01 口语化录入解析（Dify 工作流：字段补充、置信度与追问）
+    lead_intake_app_name: str = "EX-08_lead_intake"
+    lead_intake_api_key: str = ""
+    lead_intake_timeout_seconds: float = 30.0
+
+    # M1-03 画像维度 LLM 判断（Dify 工作流：只给脱敏画像与维度问题）
+    profile_dimension_app_name: str = "EX-09_profile_dimension_judge"
+    profile_dimension_api_key: str = ""
+    profile_dimension_timeout_seconds: float = 30.0
+
     # M1-08 数据脱敏与合规：额外敏感字段名（逗号分隔，兼容其他服务/团队字段）
     pii_extra_fields: str = ""
 
@@ -167,6 +187,30 @@ class Settings:
             report_polish_api_key=_env_str("DIFY_API_KEY_ZENAN_REPORT_POLISH"),
             report_polish_timeout_seconds=max(
                 _env_float("ZENAN_REPORT_POLISH_TIMEOUT_SECONDS", 30.0), 1.0
+            ),
+            report_generate_app_name=_env_str(
+                "ZENAN_REPORT_GENERATE_APP_NAME", "EX-06_report_generate"
+            ),
+            report_generate_api_key=_env_str("DIFY_API_KEY_ZENAN_REPORT_GENERATE"),
+            report_generate_timeout_seconds=max(
+                _env_float("ZENAN_REPORT_GENERATE_TIMEOUT_SECONDS", 30.0), 1.0
+            ),
+            lead_query_app_name=_env_str("ZENAN_LEAD_QUERY_APP_NAME", "EX-07_lead_query_parse"),
+            lead_query_api_key=_env_str("DIFY_API_KEY_ZENAN_LEAD_QUERY"),
+            lead_query_timeout_seconds=max(
+                _env_float("ZENAN_LEAD_QUERY_TIMEOUT_SECONDS", 30.0), 1.0
+            ),
+            lead_intake_app_name=_env_str("ZENAN_LEAD_INTAKE_APP_NAME", "EX-08_lead_intake"),
+            lead_intake_api_key=_env_str("DIFY_API_KEY_ZENAN_LEAD_INTAKE"),
+            lead_intake_timeout_seconds=max(
+                _env_float("ZENAN_LEAD_INTAKE_TIMEOUT_SECONDS", 30.0), 1.0
+            ),
+            profile_dimension_app_name=_env_str(
+                "ZENAN_PROFILE_DIMENSION_APP_NAME", "EX-09_profile_dimension_judge"
+            ),
+            profile_dimension_api_key=_env_str("DIFY_API_KEY_ZENAN_PROFILE_DIMENSION"),
+            profile_dimension_timeout_seconds=max(
+                _env_float("ZENAN_PROFILE_DIMENSION_TIMEOUT_SECONDS", 30.0), 1.0
             ),
             pii_extra_fields=_env_str("ZENAN_PII_EXTRA_FIELDS", ""),
         )

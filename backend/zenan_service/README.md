@@ -207,6 +207,7 @@
 | --- | --- | --- |
 | `/profile/dimensions` | GET | 14 维目录、9 类渠道先验、易变字段/半衰期、默认产品权重、版本号 |
 | `/profile/dimensions/preview` | POST | 仅计算字段置信度 + 14 维画像分（`fields`/`evidence`/`llm_dimensions`/`source_type`），不落库、不依赖规则表 |
+| `/profile/dimensions/judge` | POST | 调 EX-09 对脱敏画像字段做 LLM 维度判断（`fields`/`evidence`/`operator_id`），返回 `mode`/`ok`/`model`/`llm_dimensions`/`dimensions`/`warnings`，不落库；Dify 未配或失败回退模板（`ok=false`） |
 | `/profile/engine/evaluate` | POST | 核心接口：画像 + 每条启用规则的产品判定/适配分/层级/下一问；带 `subject_type`+`subject_id` 时读 `profile_evidence` 重算并默认落快照（`record_snapshot=false` 可关），无主体为纯函数试算 |
 | `/profile/engine/evidence` | GET | 查询主体证据（`subject_type`/`subject_id` 必填，`include_inactive` 含 superseded/merged）；不存在 404/4040 |
 | `/profile/engine/snapshots` | GET | 查询主体评估快照（倒序，`limit` 1–100 默认 20） |
@@ -266,7 +267,7 @@
 | `` | GET | 报告列表（`subject_type`/`subject_id`/`product_line`/`limit`/`offset`） |
 | `/{report_id}` | GET | 报告详情（生成时快照） |
 
-- 报告 JSON 不含 `dimensions`/`score_model`/`fit_confidence`/`coverage` 等内部口径；推荐理由润色走 EX-05（`dify/zenan/EX-05_report_polish.yml`），失败自动回退规则级模板理由（`llm.mode=template`），不阻断报告。
+- 报告 JSON 不含 `dimensions`/`score_model`/`fit_confidence`/`coverage` 等内部口径；推荐理由润色走 EX-05（`dify/zenan/EX-05_report_polish.yml`），失败自动回退规则级模板理由（`llm.mode=template`），不阻断报告。报告整体叙述由 EX-06（`dify/zenan/EX-06_report_generate.yml`）生成 `report.narrative`（`summary`+`sections`，不改规则结论、不编造、过滤内部口径词），`polish=true` 时调用，失败自动回退模板叙述（`narrative_llm.mode=template`）。
 - CRM 回写动作 `crm.lead.upsert_from_report`（走 M3-12 网关 `preview → confirm`）：只接受 `subject_type=formal` 且 `eligibility=matched` 的报告；客户已有未合并线索只更新跟进人，无线索则新建 `status=new` 线索；权限角色 `admin/manager/employee`（employee 只能分配给自己，`team_leader` 不可）；`primary_model` 不能与审计模型相同。
 - 错误：参数/未知产品线/回写条件不满足 → 400/`4001`；主体/报告/跟进人不存在 → 404/`4040`；权限不足 → 403/`4030`。
 - `M1-06` 配置：`DIFY_API_KEY_ZENAN_REPORT_POLISH`、`ZENAN_REPORT_POLISH_APP_NAME=EX-05_report_polish`、`ZENAN_REPORT_POLISH_TIMEOUT_SECONDS=30`；Excel 导出依赖 `openpyxl`。
@@ -334,13 +335,14 @@
 | --- | --- | --- |
 | `/intake/preview` | POST | 文本录入预览（只读）：抽取+字段映射+必填/重复校验，输出 `write_op.params`（`crm.lead.create`） |
 | `/intake/voice/preview` | POST | 语音录入预览（multipart `file`）：Dify ASR 转写后同上，不持久化 |
-| `/search` | GET / POST | 自然语言查询（手机号/姓名/状态/国家/mine/最近排序；规则解析，不调 LLM） |
+| `/search` | GET / POST | 自然语言查询（手机号/姓名/状态/国家/mine/最近排序；规则解析打底，EX-07 只补缺失条件，权限服务端强制） |
 | `` | GET | 条件列表查询（name/phone/owner_employee_id/status/intended_country/时间/keyword/mine/include_merged/分页） |
 | `/{lead_id}` | GET | 线索详情（含 owner、profile 摘要、latest_report、follow_ups、status_history） |
 | `/{lead_id}/history` | GET / POST | 状态历史（`crm.lead.create` 与 `crm.lead.update_status` 的已执行记录） |
 | `/meta/fields` | GET | 画像字段顺序与学段字典 |
 
 - 写操作（走 M3-12 网关）：录入用 `crm.lead.create`（params 见使用说明；姓名+手机号命中重复默认阻断，需显式 `allow_duplicate=true`；employee 只能把跟进人设为自己；risk=medium）；状态更新用 `crm.lead.update_status`（`new→contacting→qualified→signed`、任意非终态→lost；lost 必填 `lost_reason`；`qualified→signed`/`→lost` 为高风险必填业务理由；employee 只能操作本人线索）。
+- 录入预览（`/intake/preview`、`/intake/voice/preview`）的抽取由规则 + EX-02 + EX-08（口语化/语音转写文本 → crm_lead 字段 + 置信度 + 缺失字段 + 追问问题）合并，字段优先级 显式 > EX-08 > EX-02；返回 `intake_llm`（mode/ok/model/error）、`intake_confidence`、`follow_up_questions`，EX-08 失败自动回退规则解析，仍只读、不写库。
 - 可见范围服务端强制：admin/manager 全部；team_leader 同部门员工名下线索（无部门 4030）；employee 仅本人；student 不可查。
 - 新建线索后网关会回填 `write_operation_log.target_id`，因此 `status_history` 中包含 `action=create`（`from_status=null→new`）。
 - 详情/历史/列表响应中的手机号等仍经全局脱敏中间件；生成写操作预案时需使用原始明文，不要用响应中的掩码值。
@@ -384,6 +386,18 @@
 | `DIFY_API_KEY_ZENAN_REPORT_POLISH` | 空 | 调 `EX-05_report_polish` 的 API Key（M1-06 报告润色；未配时回退模板理由） |
 | `ZENAN_REPORT_POLISH_APP_NAME` | `EX-05_report_polish` | 报告润色工作流名（展示/对照） |
 | `ZENAN_REPORT_POLISH_TIMEOUT_SECONDS` | 30 | 报告润色 LLM 超时（秒，最小 1） |
+| `DIFY_API_KEY_ZENAN_REPORT_GENERATE` | 空 | 调 `EX-06_report_generate` 的 API Key（M1-06 报告叙述；未配/失败回退模板叙述） |
+| `ZENAN_REPORT_GENERATE_APP_NAME` | `EX-06_report_generate` | 报告叙述工作流名 |
+| `ZENAN_REPORT_GENERATE_TIMEOUT_SECONDS` | 30 | 报告叙述 LLM 超时（秒，最小 1） |
+| `DIFY_API_KEY_ZENAN_LEAD_QUERY` | 空 | 调 `EX-07_lead_query_parse` 的 API Key（M3-02 查询补漏；未配/失败回退规则解析） |
+| `ZENAN_LEAD_QUERY_APP_NAME` | `EX-07_lead_query_parse` | 查询解析工作流名 |
+| `ZENAN_LEAD_QUERY_TIMEOUT_SECONDS` | 30 | 查询解析 LLM 超时（秒，最小 1） |
+| `DIFY_API_KEY_ZENAN_LEAD_INTAKE` | 空 | 调 `EX-08_lead_intake` 的 API Key（M3-01 录入解析；未配/失败回退规则解析） |
+| `ZENAN_LEAD_INTAKE_APP_NAME` | `EX-08_lead_intake` | 录入解析工作流名 |
+| `ZENAN_LEAD_INTAKE_TIMEOUT_SECONDS` | 30 | 录入解析 LLM 超时（秒，最小 1） |
+| `DIFY_API_KEY_ZENAN_PROFILE_DIMENSION` | 空 | 调 `EX-09_profile_dimension_judge` 的 API Key（M1-03 维度判断；未配/失败回退模板） |
+| `ZENAN_PROFILE_DIMENSION_APP_NAME` | `EX-09_profile_dimension_judge` | 维度判断工作流名 |
+| `ZENAN_PROFILE_DIMENSION_TIMEOUT_SECONDS` | 30 | 维度判断 LLM 超时（秒，最小 1） |
 
 `backend/zenan_service/.env.example` 已列出完整模板。
 
@@ -399,7 +413,7 @@ cd backend\zenan_service; python main.py
 ## 验证
 
 ```powershell
-# 1. 单测（165 项：EX-01 审计 + M3-12 写操作安全 + M1-01/M1-02 输入抽取 + M1-03 画像规则引擎与证据账本 + M1-04 推荐 + M1-05 人工复核 + M1-06 报告导出与回写 + M1-07 查重归并 + M1-08 脱敏合规 + M1-09 效果统计与回测 + M1-10 批量任务与失败处理 + M3-01/M3-02/M3-03 意向客户服务）
+# 1. 单测（180 项：EX-01 审计 + M3-12 写操作安全 + M1-01/M1-02 输入抽取 + M1-03 画像规则引擎与证据账本 + M1-04 推荐 + M1-05 人工复核 + M1-06 报告导出与回写 + M1-07 查重归并 + M1-08 脱敏合规 + M1-09 效果统计与回测 + M1-10 批量任务与失败处理 + M3-01/M3-02/M3-03 意向客户服务 + EX-06~EX-09 LLM 增强通道）
 python -m pytest backend\zenan_service\tests -q
 
 # 2. 健康检查（Mock 模式下 audit_mode=mock）

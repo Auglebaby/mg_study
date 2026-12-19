@@ -39,6 +39,10 @@ from backend.zenan_service.services.compliance_service import ComplianceService 
 from backend.zenan_service.services.extraction_service import ExtractionService  # noqa: E402
 from backend.zenan_service.services.lead_service import LeadService  # noqa: E402
 from backend.zenan_service.services.pii_mask import mask_output  # noqa: E402
+from backend.zenan_service.services.profile_dimension_client import (  # noqa: E402
+    DifyProfileDimensionClient,
+    MockProfileDimensionClient,
+)
 from backend.zenan_service.services.profile_rule_service import ProfileRuleService  # noqa: E402
 from backend.zenan_service.services.profile_evidence_service import ProfileEvidenceService  # noqa: E402
 from backend.zenan_service.services.profile_review_service import ProfileReviewService  # noqa: E402
@@ -76,6 +80,7 @@ def create_app(
     stats_service: Optional[StatsService] = None,
     batch_service: Optional[BatchService] = None,
     lead_service: Optional[LeadService] = None,
+    profile_dimension_client=None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     app = FastAPI(title="zenan_service", version=settings.service_version)
@@ -117,7 +122,10 @@ def create_app(
         )
     if report_service is None:
         report_service = ReportService(
-            db, settings, evidence_service=profile_evidence_service
+            db,
+            settings,
+            evidence_service=profile_evidence_service,
+            recommendation_service=recommendation_service,
         )
     if compliance_service is None:
         compliance_service = ComplianceService(db)
@@ -134,6 +142,11 @@ def create_app(
         )
     if lead_service is None:
         lead_service = LeadService(settings, db, extraction_service)
+    if profile_dimension_client is None:
+        if settings.mock_base_services:
+            profile_dimension_client = MockProfileDimensionClient(settings)
+        else:
+            profile_dimension_client = DifyProfileDimensionClient(settings)
     app.state.settings = settings
     app.state.audit_service = audit_service
     app.state.db = db
@@ -149,6 +162,7 @@ def create_app(
     app.state.stats_service = stats_service
     app.state.batch_service = batch_service
     app.state.lead_service = lead_service
+    app.state.profile_dimension_client = profile_dimension_client
     app.include_router(audit_router)
     app.include_router(write_ops_router)
     app.include_router(sources_router)
