@@ -451,7 +451,11 @@ def entries(public, dify):
         "团队",
         "Web",
         "",
-        "账密由团队内部私发，禁止入表/入库",
+        (
+            "内网 https://192.168.2.137 与公网 https://<CVM>:8080 均使用自签名 TLS 证书。"
+            "首次访问请核对证书指纹，再点浏览器「高级 → 继续前往」。"
+            "误用 http://...:8080 会自动跳转到 HTTPS。"
+        ),
         "待测",
     )
     for group, title, owner, mode, app_id in APPS:
@@ -586,7 +590,7 @@ def origin(value):
     if parts.port == 0 or parts.netloc.endswith(":"):
         raise ValueError
     server = f"{parts.scheme}://{host}"
-    return server + (f":{parts.port}" if parts.port else ""), server
+    return server + (f":{parts.port}" if parts.port else ""), host
 
 
 def public_ip(url):
@@ -621,15 +625,15 @@ def main():
         "--public-url", help="现场版网关根地址，默认取 WECOM_PUBLIC_URL"
     )
     parser.add_argument(
-        "--dify-url", help="现场版 Dify 根地址，默认使用网关主机的 8080 端口"
+        "--dify-url", help="现场版 Dify 根地址，默认为 https://<网关主机>:8080"
     )
     args = parser.parse_args()
     live = args.mode == "live"
     public, dify = "<CVM_PUBLIC_URL>", "<CVM_DIFY_URL>"
     if live:
         try:
-            public, server = origin(args.public_url or os.getenv("WECOM_PUBLIC_URL"))
-            dify = origin(args.dify_url)[0] if args.dify_url else server + ":8080"
+            public, host = origin(args.public_url or os.getenv("WECOM_PUBLIC_URL"))
+            dify = origin(args.dify_url)[0] if args.dify_url else f"https://{host}:8080"
         except ValueError:
             parser.error(
                 "请提供有效的 HTTP(S) 根地址，不得包含凭据、路径、查询参数或片段。"

@@ -2,7 +2,7 @@ import {apps, groups, resources, difyLanes, difyEdges, nodes, lanes, edges, chai
 
 const $ = id => document.getElementById(id);
 const local = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(location.hostname);
-const difyOrigin = local ? 'http://192.168.2.137' : location.protocol + '//' + location.hostname + ':8080';
+const difyOrigin = local ? 'https://192.168.2.137' : 'https://' + location.hostname + ':8080';
 $('console').href = difyOrigin;
 
 const icons = {
@@ -51,7 +51,7 @@ function card(key, lane) {
       ${glyph ? icon(glyph) : ''}
       <span><strong>${caption}</strong><small>${sub}</small>
         ${extra ? `<small>${extra}</small>` : ''}
-        ${key === 'gateway' ? '<small>CVM :80 / Dify :8080</small>' : ''}
+        ${key === 'gateway' ? '<small>CVM :80 / Dify HTTPS :8080</small>' : ''}
       </span>
       ${tag ? `<code>${tag}</code>` : ''}
     </button>
