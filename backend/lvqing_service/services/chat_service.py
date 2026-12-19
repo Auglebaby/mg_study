@@ -1074,10 +1074,11 @@ class ChatService:
             if (
                 not result.get("handoff")
                 and not result.get("clarify")
-                and primary_normal in ("course_recommend", "business_query", "policy_query")
+                and primary_normal in ("course_recommend", "business_query", "policy_query", "company_inquiry", "faq")
                 and (
                     primary_normal == "course_recommend"
                     or profile_answer_with_question
+                    or state.get("context", {}).get("profile_capture_active")
                     or PROFILE_TRIGGER_RE.search(message)
                     or PROFILE_STUDY_RE.search(message)
                 )

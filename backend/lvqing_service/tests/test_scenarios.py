@@ -109,3 +109,27 @@ def test_scenario_event_list_shows_choices(client, app):
     assert "请告诉我您想参加哪一场" in data["reply"]
     assert "新加坡留学政策线上说明会" in data["reply"]
     assert "德国硕士申请线下讲座" in data["reply"]
+
+
+def test_scenario_profile_guidance_flows_in_normal_chat(client, app):
+    """画像引导融进普通咨询：留学类 FAQ 会顺手追问，收集中途换话题也能接着问。"""
+    seed_business_data(app)
+    _ingest(client)
+    sid = "sc-profile-natural"
+
+    # 1) 推荐项目触发画像收集，先问学历
+    first = _say(client, sid, "推荐一下项目")
+    assert "目前的学历" in first["reply"], first["reply"]
+
+    # 2) 答完学历，接着问国家
+    second = _say(client, sid, "本科")
+    assert "国家或地区" in second["reply"], second["reply"]
+
+    # 3) 中途换话题问费用（FAQ），先正常回答，再自然续上没问完的画像追问（国家）
+    third = _say(client, sid, "费用怎么收的？")
+    assert "faq" in third["intent_codes"], third["intent_codes"]
+    assert "国家或地区" in third["reply"], third["reply"]
+
+    # 4) 与留学无关的 FAQ（工作时间）不再硬塞画像问题
+    other = _say(client, "sc-profile-unrelated", "客服工作时间是几点？")
+    assert "目前的学历" not in other["reply"], other["reply"]
