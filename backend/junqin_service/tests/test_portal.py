@@ -11,7 +11,7 @@ import pytest
 from app.clients import dify
 from app.core.config import BASE, settings
 from app.core.db import transaction
-from app.services import assistant
+from app.services import assistant, portal
 from app.services import auth as auth_service
 
 API = "/api/junqin"
@@ -19,6 +19,7 @@ REGISTER = API + "/portal/register"
 ACTIVATE = API + "/portal/activate-student"
 ENROLL = API + "/workbench/students/enroll"
 CHAT = API + "/portal/chat"
+FAQS = API + "/portal/faqs"
 SMS = API + "/auth/sms/send"
 LOGIN = API + "/auth/login"
 ME = API + "/auth/me"
@@ -320,6 +321,43 @@ def test_activate_own_preassigned_record(client):
     assert active["student_id"] == student_id
 
 
+def test_public_faqs_filter_deduplicate_and_mask(client):
+    initial = ok(client.get(FAQS))
+    with transaction() as db:
+        db.executemany(
+            """INSERT INTO faq_item(category, question, answer, status)
+            VALUES ('测试分类', %s, %s, %s)""",
+            [
+                ("  测试咨询 18800007019？", "  a@example.org  ", 1),
+                ("测试 咨询18800007019!。", "重复", 1),
+                ("测试咨询（常见问题变体 42）", "压测", 1),
+                ("停用咨询", "停用", 0),
+            ],
+        )
+        db.execute("SELECT MIN(id) AS id FROM faq_item WHERE category='测试分类'")
+        first_id = db.fetchone()["id"]
+    result = ok(client.get(FAQS))
+    assert result["total"] == initial["total"] + 1
+    assert result["categories"] == [*initial["categories"], "测试分类"]
+    filtered = ok(client.get(FAQS, params={"category": "测试分类"}))
+    assert filtered["categories"] == result["categories"]
+    assert filtered["total"] == 1
+    assert (
+        filtered["faqs"]
+        == result["faqs"][-1:]
+        == [
+            {
+                "id": first_id,
+                "category": "测试分类",
+                "question": "测试咨询 188****7019？",
+                "answer": "***@***",
+                "hit_count": 0,
+            }
+        ]
+    )
+    assert ok(client.get(FAQS, params={"category": "未找到"}))["total"] == 0
+
+
 @pytest.fixture
 def m2(monkeypatch, tmp_path):
     path = tmp_path / "flows.json"
@@ -392,7 +430,7 @@ def test_chat_routes_and_memory(client, headers, m2, monkeypatch):
             CHAT, headers=prospect, json={**request, "conversation_id": "browser-id"}
         )
     )
-    assert reply["source"] == "local_rule" and reply["conversation_id"] == "browser-id"
+    assert reply["source"] == "local_rule" and reply["conversation_id"] == ""
     assert reply["route"] == "customer_service" and reply["memory_mode"] == "browser"
     assert (
         client.post(
@@ -462,7 +500,7 @@ def test_chat_live_facts(client, m2, monkeypatch):
         )
         assert (
             len(query.removesuffix(request["query"]).removesuffix("【常见问题】"))
-            <= 1400
+            <= 2000
         )
         for fact in (
             "示例学院预科",
@@ -473,11 +511,7 @@ def test_chat_live_facts(client, m2, monkeypatch):
             "2027-01-02 09:30",
             "西厅 188****7019",
             "余0席",
-            "7 天",
-            "学号",
-            "注册手机号",
-            "预览",
-            "手动点击「进入正式学生中心」",
+            "注册潜客签约后可在个人中心用绑定码或学号+注册手机激活学籍",
         ):
             assert fact in query
         assert "不应发送的详情" not in query and "18800007019" not in query
@@ -494,20 +528,14 @@ def test_chat_catalog_timeout_and_local_activation(client, m2, monkeypatch):
     for body in ({"query": "帮助", "entry_intent": "faq"}, {"query": "签约后怎么办"}):
         reply = ok(client.post(CHAT, json=body))
         assert reply["source"] == "local_rule"
-        for fact in (
-            "潜客",
-            "7 天",
-            "绑定码",
-            "学号",
-            "注册手机号",
-            "预览",
-            "手动点击「进入正式学生中心」",
-        ):
-            assert fact in reply["answer"]
+        assert "绑定码或学号+注册手机激活学籍" in reply["answer"]
         assert "活动报名" not in reply["answer"]
 
 
-def test_customer_chat_limits_history_and_cleans_output(client, m2, monkeypatch):
+@pytest.mark.parametrize("prospect", [False, True])
+def test_customer_chat_limits_history_and_cleans_output(
+    client, m2, monkeypatch, prospect
+):
     m2.write_text(json.dumps({"flows": {M2: {"enabled": True}}}), encoding="utf-8")
     remote = Mock()
     remote.json.return_value = {
@@ -523,14 +551,19 @@ def test_customer_chat_limits_history_and_cleans_output(client, m2, monkeypatch)
         "client_history": history,
         "conversation_id": "prior",
     }
-    reply = ok(client.post(CHAT, json=body))
-    assert reply["source"] == "dify" and reply["conversation_id"] == "new"
+    identity = auth(register(client, "18800007013")) if prospect else {}
+    reply = ok(client.post(CHAT, json=body, headers=identity))
+    assert reply["source"] == "dify" and reply["conversation_id"] == ""
+    assert reply["memory_mode"] == "browser"
     assert reply["answer"] == "联系 188****7013"
     assert reply["cards"][0]["target"] == "/portal/#events"
     outgoing = send.call_args.kwargs["json"]
     assert outgoing["inputs"] == {}
     assert outgoing["query"].endswith("本次问题：【活动报名】188****7013 咨询")
-    assert outgoing["conversation_id"] == "prior"
+    assert "conversation_id" not in outgoing
+    faq = ok(client.get(FAQS))["faqs"][0]
+    assert faq["question"] in outgoing["query"] and faq["answer"] in outgoing["query"]
+    assert "常见问题变体" not in outgoing["query"]
     assert (
         "第0问" not in outgoing["query"]
         and "第1问" in outgoing["query"]
@@ -538,6 +571,16 @@ def test_customer_chat_limits_history_and_cleans_output(client, m2, monkeypatch)
     )
     assert "a@example.org" not in str(outgoing) and "18800007013" not in str(outgoing)
     assert "session_token" not in str(outgoing)
+
+
+def test_live_facts_prioritize_matches_and_tolerate_missing_cursor(m2, monkeypatch):
+    assert "系统指引" in portal._live_facts(object(), "faq", "申请")
+    rows = [{"question": f"其他问题{i}", "answer": "长" * 3000} for i in range(8)]
+    rows.append({"question": "目标院校？", "answer": "请查看招生简章"})
+    monkeypatch.setattr(portal, "list_faqs", lambda db: {"faqs": rows})
+    facts = portal._live_facts(None, None, "请问目标院校")
+    assert len(facts) <= 2000
+    assert facts.index("请查看招生简章") < facts.index("其他问题")
 
 
 def test_competing_registrations_and_enrollments(client, headers):

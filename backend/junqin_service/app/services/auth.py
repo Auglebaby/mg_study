@@ -63,7 +63,7 @@ def demo_options():
     }
 
 
-def _demo_prospect(db):
+def demo_prospect(db):
     user = accounts.find_account(db, username="demo_prospect")
     if user and user["role_code"] == "prospect":
         return user
@@ -124,7 +124,7 @@ def demo_login(db, role_code, portal_scope):
         raise HTTPException(403, "非内部员工账号，请前往官网入口登录")
 
     if role_code == "prospect":
-        user = _demo_prospect(db)
+        user = demo_prospect(db)
     else:
         user = accounts.find_account(db, username=ACCOUNTS[role_code])
     if not user or user["role_code"] != role_code:

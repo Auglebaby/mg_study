@@ -111,7 +111,7 @@ h2 svg { width: 27px; height: 27px; color: var(--brick) }
 .courses { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 18px }
 .courses article { border: 1px solid var(--line); padding: clamp(18px,2vw,30px); display: flex; flex-direction: column }
 .meta { font-size: 14px; margin-bottom: 14px; color: var(--muted) }
-.meta strong, .course-end button, #faq button, .error, #status { color: var(--brick) }
+.meta strong, .course-end button, #faq details button, .error, #status { color: var(--brick) }
 h3 { font-size: clamp(21px,1.65vw,25px); line-height: 1.45; overflow-wrap: anywhere }
 article p, #faq p, #account p, #student p { color: var(--muted); margin: 12px 0; overflow-wrap: anywhere }
 article p { font-size: 15px; line-height: 1.8 }
@@ -119,19 +119,23 @@ article p { font-size: 15px; line-height: 1.8 }
 small { font-size: 14px; color: var(--muted) }
 .course-end { border-top: 1px solid var(--line); margin-top: 22px; padding-top: 12px }
 .course-end b { font: 600 21px Georgia,serif }
-.course-end button, #faq button { font-size: 15px; font-weight: 600 }
-.course-end button:hover, #faq button:hover, nav a:hover, .error a { text-decoration: underline }
+.course-end button, #faq details button { font-size: 15px; font-weight: 600 }
+.course-end button:hover, #faq details button:hover, nav a:hover, .error a { text-decoration: underline }
 .more { display: flex; margin: 30px auto 0 }
 .event { display: grid; grid-template-columns: 18% 1fr auto; gap: 24px; padding: 26px 0; border-top: 1px solid var(--line) }
 .event time { font: bold 24px/1.5 Georgia,serif; color: var(--brick) }
 .event small { display: block; font: 14px/1.8 "Microsoft YaHei",sans-serif }
 .book { text-align: center }
 .book button { margin-top: 12px }
+#faq-filters:not(:empty) { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px }
+#faq-filters button { padding: 0 15px; border-radius: 24px; border: 1px solid var(--line); font-size: 15px; overflow-wrap: anywhere }
+#faq-filters button:hover { border-color: currentColor }
+#faq-filters [aria-pressed=true] { color: var(--paper); background: var(--ink); border-color: var(--ink) }
 #faq details { border-top: 1px solid var(--line); padding: 10px 0 }
-#faq summary { width: 100%; justify-content: space-between; font-size: 18px; font-weight: 600 }
+#faq summary { width: 100%; justify-content: space-between; font-size: 18px; font-weight: 600; overflow-wrap: anywhere }
 #faq summary::after { content: '+'; font-size: 24px; font-weight: 400 }
 #faq [open] summary::after { content: '−' }
-#faq p { max-width: 44em }
+#faq p { max-width: 44em; white-space: pre-line }
 footer { border-top: 1px solid var(--ink); padding: 24px 0 100px }
 #status:not(:empty) { padding: 16px 0 }
 dialog {
@@ -317,6 +321,7 @@ dd { margin: 0; overflow-wrap: anywhere }
   .event { display: block }
   .book { display: flex; justify-content: space-between; align-items: center; margin-top: 14px }
   .book button { margin: 0 }
+  #faq-filters button { font-size: 14px; padding-inline: 10px }
   #faq summary { font-size: 16px }
   dialog { padding: 24px 19px }
 }

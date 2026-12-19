@@ -1,6 +1,5 @@
 import { api } from './api.js'
 import { safeText, sessionToken, setSession, clearSession } from './storage.js'
-import { questions } from './faq-data.js'
 import { createCompanion } from './companion.js'
 import { createIdentity } from './identity.js'
 import { renderStudent } from './student.js'
@@ -387,13 +386,38 @@ async function load(kind) {
   }
 }
 
-for (const [question, answer] of questions) {
-  const item = node('details')
-  item.append(node('summary', question), node('p', answer),
-    button('追问镁学助手', () => companion.ask(question, 'faq')))
-  $('#faq').append(item)
+async function loadFaqs() {
+  const filters = $('#faq-filters')
+  const list = $('#faq-list')
+  filters.replaceChildren()
+  list.textContent = '正在读取常见问题…'
+  function retry(message) {
+    list.replaceChildren(node('p', message), button('重新加载', loadFaqs, 'secondary'))
+  }
+  try {
+    const { faqs, categories } = await api('/api/junqin/portal/faqs', { signal: AbortSignal.timeout(8000) })
+    if (!faqs.length) return retry('暂无常见问题。')
+    const options = [null, ...categories]
+    function filter(category) {
+      for (const [i, tab] of Array.from(filters.children).entries()) {
+        tab.setAttribute('aria-pressed', String(category === options[i]))
+      }
+      list.replaceChildren()
+      for (const item of faqs) {
+        if (category !== null && item.category !== category) continue
+        const row = node('details')
+        row.append(node('summary', item.question), node('p', item.answer),
+          button('追问镁学助手', () => companion.ask(item.question, 'faq')))
+        list.append(row)
+      }
+    }
+    filters.append(...options.map(name => button(name ?? '全部', () => filter(name))))
+    filter(null)
+  } catch {
+    retry('暂时无法读取常见问题。')
+  }
 }
 
-Promise.all([restore(), load('project'), load('event')]).then(() => {
+Promise.all([restore(), load('project'), load('event'), loadFaqs()]).then(() => {
   if (['#projects', '#events', '#faq'].includes(location.hash)) $(location.hash).scrollIntoView()
 })

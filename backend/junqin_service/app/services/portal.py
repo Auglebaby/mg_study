@@ -7,6 +7,7 @@ from itertools import zip_longest
 
 import httpx
 from fastapi import HTTPException
+from pymysql import MySQLError
 
 from app.clients import dify
 from app.core.auth import STAFF_ROLES, profile, require
@@ -22,24 +23,7 @@ from app.services import assistant, auth, wecom_portal
 from app.services.business import now
 
 M2 = "m2_customer_service"
-LIVE_KEYWORDS = (
-    "项目",
-    "课程",
-    "费用",
-    "价格",
-    "活动",
-    "讲座",
-    "报名",
-    "激活",
-    "签约",
-    "学籍",
-    "常见问题",
-)
-ACTIVATION_FAQ = (
-    "官网注册后是潜客。签约后，工作人员可在工作台签发 7 天有效的绑定码。"
-    "在个人中心用绑定码，或用学号和注册手机号核验，预览并确认激活学籍后，"
-    "手动点击「进入正式学生中心」。"
-)
+ACTIVATION_GUIDE = "注册潜客签约后可在个人中心用绑定码或学号+注册手机激活学籍"
 CUSTOMER_ROUTES = {
     "event_signup": ("活动报名", "events", ("活动", "报名", "讲座")),
     "contact_advisor": ("联系顾问", "account", ("联系顾问",)),
@@ -185,10 +169,13 @@ def _context(query, history):
     return "历史对话（仅作参考）\n" + "\n".join(lines) + "\n本次问题：" + query
 
 
-def _live_facts(entry_intent, query):
-    if entry_intent not in CUSTOMER_ROUTES and not any(
-        word in query for word in LIVE_KEYWORDS
-    ):
+def list_faqs(db, category: str | None = None):
+    return repo.list_faqs(db, category)
+
+
+def _live_facts(db, entry_intent, query):
+    stem = repo.question_stem(clean(query))
+    if not entry_intent and stem in {"你好", "您好", "嗨"}:
         return ""
 
     def fetch(resource):
@@ -208,19 +195,29 @@ def _live_facts(entry_intent, query):
         return []
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        projects, events = pool.map(fetch, ("projects", "events"))
+        catalogs = pool.map(fetch, ("projects", "events"))
+        # 请求游标留在当前线程。FAQ 暂不可用时仍可独立使用两个目录。
+        try:
+            faqs = list_faqs(db)["faqs"]
+        except (MySQLError, AttributeError, TypeError):
+            faqs = []
+        projects, events = catalogs
 
     facts = (
         "站内实时数据与 FAQ（回答涉及项目、费用、活动场次/时间/名额、注册激活时请严格以本数据为准，"
         "不得编造或改写场次名称；未列出的信息说明需人工核实）\n"
-        f"{ACTIVATION_FAQ}\n"
-        "项目报价包含哪些费用以书面清单为准。活动在官网选择场次并核对后确认报名，满员可申请候补。\n"
+        f"系统指引：{ACTIVATION_GUIDE}。\n"
     )
 
     def lines(rows, fields, label):
         name = fields[0]
         rows = [row for row in rows if isinstance(row.get(name), str) and row[name]]
-        rows.sort(key=lambda row: row[name] not in query)
+
+        def priority(row):
+            title = repo.question_stem(clean(row[name]))
+            return not (title in stem or (stem and stem in title))
+
+        rows.sort(key=priority)
         for row in rows:
             values = []
             for key in fields:
@@ -229,7 +226,10 @@ def _live_facts(entry_intent, query):
                     values.append(clean(str(value)).replace("\n", " "))
                 else:
                     values.append("待核实")
-            yield label.format(*values) + "\n"
+            line = label.format(*values)
+            yield (
+                line if len(line) <= 580 else line[:560] + "…（节选，请核实全文）"
+            ) + "\n"
 
     courses = lines(
         projects,
@@ -241,10 +241,11 @@ def _live_facts(entry_intent, query):
         ("event_name", "start_time", "location", "remaining"),
         "活动 {}｜{}｜{}｜余{}席",
     )
-    # 交替放入完整条目，避免一个目录挤掉另一个，或截断场次名称。
-    for pair in zip_longest(courses, sessions, fillvalue=""):
-        for line in pair:
-            if len(facts) + len(line) <= 1400:
+    questions = lines(faqs, ("question", "answer"), "FAQ 问：{}｜答：{}")
+    # 限制单条长度并轮流取数，长答案也给另外两个目录保留首条空间。
+    for group in zip_longest(courses, sessions, questions, fillvalue=""):
+        for line in group:
+            if len(facts) + len(line) <= 2000:
                 facts += line
     return facts
 
@@ -263,17 +264,16 @@ def _local_answer(text):
         word in text
         for word in ("常见问题", "激活", "签约", "学籍", "绑定", "注册", "学号")
     ):
-        topics.append(ACTIVATION_FAQ)
+        topics.append(ACTIVATION_GUIDE)
     return (
         "\n".join(topics)
         or "您好！可咨询留学课程、费用和讲座报名。您想去哪个国家，计划何时入学？"
     )
 
 
-def _customer_chat(data, visitor):
+def _customer_chat(db, data, visitor):
     flow = wecom_portal.get_portal()["flows"].get(M2, {})
     key = settings.wecom_flow_keys.get(M2)
-    conversation = data.conversation_id
     cards = _cards(data, CUSTOMER_ROUTES)
     query = data.query
     if data.entry_intent:
@@ -282,7 +282,7 @@ def _customer_chat(data, visitor):
     text = _context(query, data.client_history)
     answer = ""
     if flow.get("enabled") and "prospect" in flow.get("allowed_roles", []) and key:
-        text = _live_facts(data.entry_intent, data.query) + text
+        text = _live_facts(db, data.entry_intent, data.query) + text
         if flow.get("kind") == "dify_workflow":
             outputs = dify.workflow(
                 key, visitor, {flow.get("input_field", "text"): text}
@@ -290,18 +290,14 @@ def _customer_chat(data, visitor):
             answer = dify.workflow_answer(outputs)
         else:
             params = {"inputs": {}, "user": visitor, "query": text}
-            if conversation and not conversation.startswith("local-"):
-                params["conversation_id"] = conversation
             result = dify.invoke("chat-messages", key, params)
             if isinstance(result.get("answer"), str):
                 answer = clean(dify.strip_think(result["answer"]))
-                if answer:
-                    conversation = result.get("conversation_id") or conversation
     return {
         "route": "customer_service",
         "memory_mode": "browser",
         "answer": answer or _local_answer(query),
-        "conversation_id": conversation or "local-" + secrets.token_hex(16),
+        "conversation_id": "",
         "source": "dify" if answer else "local_rule",
         "cards": cards,
     }
@@ -309,10 +305,10 @@ def _customer_chat(data, visitor):
 
 def chat(db, token, data, visitor):
     if not token:
-        return _customer_chat(data, visitor)
+        return _customer_chat(db, data, visitor)
     user = profile(accounts.session_user(db, token))
     if user["role_code"] == "prospect":
-        return _customer_chat(data, f"prospect_{user['user_id']}")
+        return _customer_chat(db, data, f"prospect_{user['user_id']}")
     if user["role_code"] != "student":
         raise HTTPException(403, "教职工请前往内部员工工作台使用企业助手")
     body = Chat(query=data.query, conversation_id=data.conversation_id)

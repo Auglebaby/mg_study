@@ -1,13 +1,21 @@
-// 会话凭证与客服历史分开。只有位置和关怀时间可跨标签页。
+// 凭证和学生会话 ID 仅限本标签页。客服只持久化脱敏问答。
+const chatRoles = ['visitor', 'prospect']
+const chatTTL = 24 * 60 * 60 * 1000
 export const sessionToken = () => sessionStorage.getItem('portal:session')
 export const setSession = token => sessionStorage.setItem('portal:session', token)
 export const readLocal = key => JSON.parse(localStorage.getItem('portal:' + key))
 export const saveLocal = (key, value) => localStorage.setItem('portal:' + key, JSON.stringify(value))
 
+export function clearChat(role) {
+  if (role === 'prospect') sessionStorage.removeItem('portal:prospectUpdatedAt')
+  sessionStorage.removeItem('portal:' + role)
+  sessionStorage.removeItem('portal:chat:' + role)
+  if (chatRoles.includes(role)) localStorage.removeItem('portal:chat:' + role)
+}
+
 export function clearSession() {
-  for (const key of ['session', 'visitor', 'prospect', 'student']) {
-    sessionStorage.removeItem('portal:' + key)
-  }
+  sessionStorage.removeItem('portal:session')
+  for (const role of [...chatRoles, 'student']) clearChat(role)
 }
 
 export function safeText(value) {
@@ -27,17 +35,43 @@ export function safeText(value) {
     .replace(/\b0\d{2,3}[- ]?\d{7,8}\b/g, '***')
 }
 
+function recent(history) {
+  return history.slice(-10).map(({ query, answer }) => ({
+    query: safeText(query), answer: safeText(answer)
+  }))
+}
+
 export function readChat(role) {
-  const data = JSON.parse(sessionStorage.getItem('portal:' + role))
-  return { history: data?.history ?? [], conversation_id: data?.conversation_id ?? '' }
+  try {
+    if (role === 'student') {
+      const data = JSON.parse(sessionStorage.getItem('portal:student'))
+      return { history: [], conversation_id: data?.conversation_id || '' }
+    }
+    if (!chatRoles.includes(role)) return { history: [] }
+    const data = readLocal('chat:' + role)
+    const age = Date.now() - data?.updatedAt
+    if (Number.isFinite(data?.updatedAt) && age >= 0 && age < chatTTL &&
+        Array.isArray(data.history) && data.history.every(turn =>
+          typeof turn?.query === 'string' && typeof turn?.answer === 'string')) {
+      // 同源的两个标签页可登录不同潜客，仅恢复当前会话写过的那份记录。
+      if (role === 'prospect' && sessionStorage.getItem('portal:prospectUpdatedAt') !== String(data.updatedAt)) {
+        return { history: [] }
+      }
+      return { history: recent(data.history) }
+    }
+  } catch {
+    // 损坏的记录与过期记录统一清理。
+  }
+  clearChat(role)
+  return { history: [] }
 }
 
 export function saveChat(role, { history, conversation_id }) {
-  const data = { conversation_id }
-  if (role !== 'student') {
-    data.history = history.slice(-10).map(({ query, answer }) => ({
-      query: safeText(query), answer: safeText(answer)
-    }))
+  if (role === 'student') {
+    sessionStorage.setItem('portal:student', JSON.stringify({ conversation_id }))
+  } else if (chatRoles.includes(role)) {
+    const updatedAt = Date.now()
+    saveLocal('chat:' + role, { history: recent(history), updatedAt })
+    if (role === 'prospect') sessionStorage.setItem('portal:prospectUpdatedAt', String(updatedAt))
   }
-  sessionStorage.setItem('portal:' + role, JSON.stringify(data))
 }

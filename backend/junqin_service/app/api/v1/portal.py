@@ -14,6 +14,11 @@ User = Annotated[dict, Depends(current_user)]
 DB = Annotated[object, Depends(get_db, scope="function")]
 
 
+@router.get("/portal/faqs")
+def faqs(db: DB, category: str | None = None):
+    return portal.list_faqs(db, category)
+
+
 @router.post("/portal/register")
 def register(data: Register, db: DB):
     return portal.register(db, data)

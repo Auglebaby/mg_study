@@ -1,7 +1,14 @@
 import Mascot from './mascot-adapter.js'
 import { api } from './api.js'
-import { readChat, saveChat, readLocal, saveLocal, safeText } from './storage.js'
-import { careRules } from './faq-data.js'
+import { clearChat, readChat, saveChat, readLocal, saveLocal, safeText } from './storage.js'
+
+const careRules = [
+  { hash: '#projects', text: '想比较两个项目？告诉我你的目标和预算。' },
+  { hash: '#events', text: '想听哪一场讲座？我可以帮你找场次。' },
+  { hash: '#faq', text: '还有没找到答案的问题吗？' },
+  { hash: '#student', text: '想查成绩或了解请假流程？可以问我。' },
+  { hash: '', text: '想从哪里开始？和我聊聊你的留学计划。' }
+]
 
 const publicActions = [
   ['general_chat', '聊天', '聊聊你的留学计划'],
@@ -131,7 +138,8 @@ function createDrawer(root, actions, session, { navigate, expire }) {
   icon.mount(head)
   const title = element(head, 'div', 'chat-title')
   element(title, 'h2', '', '镁学助手').id = 'chat-title'
-  element(title, 'p', '', student ? '学生服务 · 服务端记忆' : '留学咨询 · 本标签页保留最近 10 轮')
+  element(title, 'p', '', student ? '学生服务 · 服务端记忆' : '留学咨询 · 本机暂存 24h / 最近 10 轮')
+  if (!student) button(head, '新对话', newChat, 'chat-new')
   const close = button(head, '关闭', () => dialog.close(), 'chat-close')
   close.setAttribute('aria-label', '关闭聊天')
   const list = element(dialog, 'div', 'chat-list')
@@ -156,17 +164,41 @@ function createDrawer(root, actions, session, { navigate, expire }) {
   input.autocomplete = 'off'
   const send = element(form, 'button', 'primary', '发送')
   element(dialog, 'p', 'chat-note', '请勿发送密码、绑定码或联系方式。AI 回答仅供参考。')
-  const chat = readChat(role)
+  let chat = readChat(role)
   for (const { query, answer } of chat.history) {
     element(list, 'p', 'chat-question', safeText(query))
     element(list, 'p', 'chat-reply', safeText(answer))
   }
   let nextIntent
   let busy = false
+  let conversation = new AbortController()
+  function resetChat() {
+    conversation.abort()
+    conversation = new AbortController()
+    icon.stopTalk()
+    busy = send.disabled = false
+    nextIntent = undefined
+    input.value = ''
+    chat = { history: [] }
+    list.replaceChildren()
+    element(list, 'p', 'chat-reply', welcome)
+  }
+  function newChat() {
+    clearChat(role)
+    resetChat()
+    element(list, 'p', 'chat-source', '已开始新对话。')
+    open()
+  }
+  if (!student) {
+    window.addEventListener('storage', event => {
+      if (event.key === 'portal:chat:' + role && !event.newValue) resetChat()
+    }, { signal })
+  }
   function scrollEnd() {
     list.scrollTop = list.scrollHeight
   }
   function open(intent) {
+    if (!student && chat.history.length && !readChat(role).history.length) resetChat()
     tools.open = false
     nextIntent = intent
     if (!dialog.open) dialog.showModal()
@@ -202,21 +234,22 @@ function createDrawer(root, actions, session, { navigate, expire }) {
     scrollEnd()
     icon.setMood('thinking')
     const body = { query, entry_intent: intent }
-    if (chat.conversation_id) body.conversation_id = chat.conversation_id
+    if (student && chat.conversation_id) body.conversation_id = chat.conversation_id
     if (!student) body.client_history = chat.history.slice(-10).map(({ query, answer }) => ({
       query: safeText(query).slice(0, 160), answer: safeText(answer).slice(0, 160)
     }))
+    const active = AbortSignal.any([signal, conversation.signal])
     try {
-      const data = await api('/api/junqin/portal/chat', { body, token, signal })
-      if (signal.aborted) return
+      const data = await api('/api/junqin/portal/chat', { body, token, signal: active })
+      if (active.aborted) return
       const answer = safeText(data.answer || '').trim()
       if (!answer || data.memory_mode !== (student ? 'server' : 'browser')) throw new Error()
-      chat.conversation_id = data.conversation_id || ''
-      if (!student) chat.history = [...chat.history, { query, answer }].slice(-10)
+      if (student) chat.conversation_id = data.conversation_id || ''
+      else chat.history = [...chat.history, { query, answer }].slice(-10)
       saveChat(role, chat)
       icon.startTalk()
-      await typeText(reply, answer, signal, scrollEnd)
-      if (signal.aborted) return
+      await typeText(reply, answer, active, scrollEnd)
+      if (active.aborted) return
       const source = safeText(data.source || '')
       const label = source === 'local_rule' ? '本地规则回复' : '回答来源'
       element(list, 'p', 'chat-source', label + ' · ' + source)
@@ -225,7 +258,7 @@ function createDrawer(root, actions, session, { navigate, expire }) {
       }
       displayCards(data.cards || [])
     } catch (error) {
-      if (signal.aborted) return
+      if (active.aborted) return
       if (error.status === 401) return expire()
       reply.textContent = '暂时未能获取回答，请稍后重试。'
       if (!input.value) {
@@ -233,7 +266,7 @@ function createDrawer(root, actions, session, { navigate, expire }) {
         nextIntent = intent
       }
     } finally {
-      if (!signal.aborted) {
+      if (!active.aborted) {
         icon.stopTalk()
         busy = send.disabled = false
         scrollEnd()
