@@ -321,9 +321,21 @@ workflow:
         isInIteration: false
         isInLoop: false
         sourceType: llm
-        targetType: knowledge-retrieval
-      id: 1798010000004-source-1711528768556-target
+        targetType: template-transform
+      id: 1798010000004-source-1798010000006-target
       source: '1798010000004'
+      sourceHandle: source
+      target: '1798010000006'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: template-transform
+        targetType: knowledge-retrieval
+      id: 1798010000006-source-1711528768556-target
+      source: '1798010000006'
       sourceHandle: source
       target: '1711528768556'
       targetHandle: target
@@ -473,6 +485,28 @@ workflow:
       width: 241
       zIndex: 0
     - data:
+        title: 清洗主问题
+        type: template-transform
+        template: "{{ primary.split('</think>')[-1] | trim }}"
+        variables:
+        - variable: primary
+          value_selector:
+          - '1798010000004'
+          - text
+          value_type: string
+      id: '1798010000006'
+      position:
+        x: 1607
+        y: 190
+      positionAbsolute:
+        x: 1607
+        y: 190
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 241
+      height: 82
+    - data:
         dataset_ids:
         - fjJIV/Zwo1YNCJsKpQOJS0uepDFAGZWrC807VTBhAGiQjs9dFAe5t3mMdP7hXRiH
         - slo525CavaV/YVRRby7X1daCF0PGv7BmTUQvUR3Ct1CUur4VaNrSMBJXSmcJuCcl
@@ -487,8 +521,8 @@ workflow:
           top_k: 8
         query_attachment_selector: []
         query_variable_selector:
-        - '1798010000004'
-        - text
+        - '1798010000006'
+        - output
         retrieval_mode: multiple
         selected: false
         single_retrieval_config:
@@ -645,7 +679,7 @@ workflow:
           role: user
           text: |-
             用户原话：{{#sys.query#}}
-            本轮只回答的问题：{{#1798010000004.text#}}。只回答这个问题；如原话还包含其他问题，回答后请用户再单独提出下一个问题。
+            本轮只回答的问题：{{#1798010000006.output#}}。只回答这个问题；如原话还包含其他问题，回答后请用户再单独提出下一个问题。
         selected: false
         title: LLM
         type: llm
@@ -823,7 +857,7 @@ workflow:
           role: user
           text: |-
             用户原话：{{#sys.query#}}
-            本轮只回答的问题：{{#1798010000004.text#}}。只回答这个问题；如原话还包含其他问题，回答后请用户再单独提出下一个问题。
+            本轮只回答的问题：{{#1798010000006.output#}}。只回答这个问题；如原话还包含其他问题，回答后请用户再单独提出下一个问题。
         selected: false
         title: LLM 3
         type: llm
