@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -144,10 +145,18 @@ def test_policy_answer_prompt_bans_stale_score_lines(graph):
     assert nodes["1711528802931"]["model"]["completion_params"]["temperature"] <= 0.3
 
 
-def test_policy_answer_prompt_bans_stale_score_lines(graph):
-    """政策回答提示词必须明确禁止输出“一本线/100-150分”等旧分数线，防止原样照搬资料。"""
+def test_answer_llm_nodes_separate_reasoning(graph):
+    """所有直接输出到 answer 的 LLM 必须把思考过程分离，否则官网前端会展示思考过程与系统提示词。"""
     nodes = _nodes(graph)
-    prompt = "".join(seg.get("text", "") for seg in nodes["1711528802931"].get("prompt_template") or [])
-    assert "一本线" in prompt
-    assert "100-150" in prompt or "100—150" in prompt
-    assert nodes["1711528802931"]["model"]["completion_params"]["temperature"] <= 0.3
+    referenced_llm_ids = set()
+    for node in nodes.values():
+        if node.get("type") != "answer":
+            continue
+        answer_text = node.get("answer") or ""
+        for match in re.finditer(r"#([0-9A-Za-z_-]+)\.text#", answer_text):
+            referenced_llm_ids.add(match.group(1))
+
+    assert referenced_llm_ids, "未找到 answer 节点引用的 LLM"
+    for llm_id in referenced_llm_ids:
+        assert nodes[llm_id].get("type") == "llm", llm_id
+        assert nodes[llm_id].get("reasoning_format") == "separated", llm_id

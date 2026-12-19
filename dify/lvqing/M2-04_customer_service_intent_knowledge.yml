@@ -641,6 +641,7 @@ workflow:
           - '1711528768556'
           - result
         desc: ''
+        reasoning_format: separated
         error_strategy: fail-branch
         memory:
           role_prefix:
@@ -710,6 +711,7 @@ workflow:
           - '1711528770201'
           - result
         desc: ''
+        reasoning_format: separated
         error_strategy: fail-branch
         memory:
           role_prefix:
@@ -841,6 +843,7 @@ workflow:
           variable_selector:
           - '1711528768556'
           - result
+        reasoning_format: separated
         error_strategy: fail-branch
         model:
           completion_params:
@@ -925,6 +928,7 @@ workflow:
           variable_selector:
           - '1711528770201'
           - result
+        reasoning_format: separated
         error_strategy: fail-branch
         model:
           completion_params:
@@ -1248,6 +1252,7 @@ workflow:
           enabled: false
           variable_selector: []
         desc: '仅处理问候和轻松闲聊，不收集联系方式，不承诺录取、签证或退款。'
+        reasoning_format: separated
         error_strategy: fail-branch
         memory:
           role_prefix:
