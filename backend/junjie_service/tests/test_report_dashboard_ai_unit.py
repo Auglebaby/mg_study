@@ -304,9 +304,61 @@ class GenerateSummaryTests(unittest.TestCase):
         self.assertEqual(result["workflow_run_id"], "run-unit-001")
         self.assertEqual(result["total_tokens"], 321)
         self.assertEqual(result["elapsed_time"], 1.25)
+        self.assertEqual(result["number_guard"], {"passed": True, "basis": "server_metric_values"})
         triggered = datetime.fromisoformat(result["triggered_at"])
         self.assertIsNotNone(triggered.tzinfo)
         self.assertEqual(triggered.utcoffset().total_seconds(), 8 * 3600)
+
+    def test_success_accepts_only_numbers_grounded_in_authorized_evaluation(self):
+        evaluation = sample_evaluation()
+        grounded = summary_json(
+            summary="2026年11月线索环比增速为133.33%，收入12.5万元。",
+            highlights=["收入保持稳定。"],
+            risks=["线索增速变化需结合上月基数判断。"],
+            suggestions=["继续核对线索渠道质量。"],
+        )
+        payload = dify_payload(outputs={"summary_report": grounded})
+        with patch.object(dashboard_ai, "evaluate_dashboard", return_value=evaluation), patch.object(
+            dashboard_ai, "_call_dify", return_value=payload
+        ) as upstream:
+            result = dashboard_ai.generate_dashboard_summary(make_settings(), admin(), 9, "2026-11-18")
+        self.assertEqual(upstream.call_count, 1)
+        self.assertEqual(json.loads(result["summary"])["summary"], "2026年11月线索环比增速为133.33%，收入12.5万元。")
+        self.assertTrue(result["number_guard"]["passed"])
+
+    def test_untrusted_number_retries_once_then_succeeds(self):
+        first = dify_payload(outputs={"summary_report": summary_json(summary="收入为99.99万元。")})
+        second = dify_payload(outputs={"summary_report": summary_json(summary="收入为12.50万元。")})
+        with patch.object(dashboard_ai, "evaluate_dashboard", return_value=sample_evaluation()), patch.object(
+            dashboard_ai, "_call_dify", side_effect=[first, second]
+        ) as upstream:
+            result = dashboard_ai.generate_dashboard_summary(make_settings(), admin(), 9, "2026-11-18")
+        self.assertEqual(upstream.call_count, 2)
+        self.assertEqual(json.loads(result["summary"])["summary"], "收入为12.50万元。")
+        self.assertTrue(result["number_guard"]["passed"])
+
+    def test_untrusted_number_twice_fails_closed_without_returning_model_text(self):
+        cases = {
+            "invented": "收入为99.99万元。",
+            "rounded": "收入为12.5万元，线索增速为133.3%。",
+            "wrong-unit": "线索环比增速为133.33万元。",
+            "chinese-numeral": "线索环比增速百分之五十。",
+            "outside-date": "2025年11月线索保持增长。",
+        }
+        for label, text in cases.items():
+            with self.subTest(label=label):
+                bad = dify_payload(outputs={"summary_report": summary_json(summary=text)})
+                with patch.object(dashboard_ai, "evaluate_dashboard", return_value=sample_evaluation()), patch.object(
+                    dashboard_ai, "_call_dify", return_value=bad
+                ) as upstream:
+                    with self.assertRaises(ReportServiceError) as caught:
+                        dashboard_ai.generate_dashboard_summary(make_settings(), admin(), 9, "2026-11-18")
+                self.assertEqual(upstream.call_count, 2)
+                self.assertEqual(caught.exception.code, 5020)
+                self.assertEqual(caught.exception.message, "AI 解读服务调用失败，请稍后重试")
+                self.assertEqual(caught.exception.data, {"available": True, "reason": "SummaryNumberError"})
+                self.assertNotIn(text, str(caught.exception))
+                self.assertNotIn("99.99", str(caught.exception))
 
     def test_permission_error_takes_precedence_over_unconfigured_status_and_upstream(self):
         with patch.object(dashboard_ai, "evaluate_dashboard", side_effect=ReportServiceError(4003, "无权访问该看板")) as evaluate, patch.object(

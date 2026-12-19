@@ -2,8 +2,8 @@
 
 本服务不模拟模型输出。只有同时配置 DIFY_M5_08_API_URL 与 DIFY_M5_08_API_KEY
 才发起请求；未配置时返回明确业务错误。M5-08 通用工作流不由本模块创建/发布。
-模型输出必须通过严格的结构护栏；不合格的响应只重跑一次，仍不合格则整体失败，
-不会向调用方返回原始推理、截断文本或缺少字段的半成品。
+模型输出必须通过严格的结构护栏和数值护栏；不合格的响应只重跑一次，仍不合格
+则整体失败，不会向调用方返回原始推理、截断文本、缺少字段或数字不可信的半成品。
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 from config import Settings
 from services.dashboard_service import evaluate_dashboard
+from services.numeric_guard import assert_summary_numbers_grounded
 from services.report_permissions import Actor
 from services.report_service import ReportServiceError
 
@@ -208,6 +209,9 @@ def generate_dashboard_summary(
             payload = _call_dify(settings, inputs, actor)
             try:
                 summary, meta = _extract_summary(payload)
+                # 只信任本次服务端评估的指标原值与区间；模型文字里的每个数字
+                # 都必须回指这些事实，改写、四舍五入或换单位均按不合格输出处理。
+                assert_summary_numbers_grounded(json.loads(summary), evaluation)
                 break
             except (ValueError, TypeError):
                 # 只有“调用已成功但输出不合格”才重跑一次；传输/HTTP/业务码错误
@@ -233,6 +237,7 @@ def generate_dashboard_summary(
         "report_date": evaluation.get("report_date"),
         "period": evaluation.get("period"),
         "triggered_at": datetime.now(ZoneInfo(settings.report_timezone)).isoformat(timespec="seconds"),
+        "number_guard": {"passed": True, "basis": "server_metric_values"},
         **meta,
     }
 
