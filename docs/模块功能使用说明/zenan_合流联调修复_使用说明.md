@@ -7,7 +7,7 @@
 
 - 已完成：全局 `X-Session-Token` 登录保护、M0-05 身份绑定（含合规“筛选被审计人”不被误当调用人）、正式模式俊杰 M0-04 审计客户端、approved 真实留痕/独立模型校验、CORS 白名单、`sql/zenan_ddl.sql` 基础表 `create_time`/`AUTO_INCREMENT` 修正、`sql/zenan_seed.sql` 幂等 seed 抽离、相关旧测试适配及新回归测试、EX-01/M3-12 等使用说明更新。
 - 现在能跑：默认 `MOCK_BASE_SERVICES=true` 且 `ZENAN_AUTH_REQUIRED=true` 下用 `mock_admin` 等演示 token 走 Mock 单测/SQLite；正式模式已接入俊勤 M0-05 会话契约与俊杰 M0-04 客户端，但真实对端未联调。
-- 还没做：本轮没有真实俊杰 M0-04、真实 M0-05 或真实 MySQL 8.0 实例可联调，未声称跨服务/真库验收通过；上线前必须按 §8 实测。**另据 `origin/dev` 的 `docs/junqin/2026-12-19-merge-runbook.md` 与俊杰 M0-04 使用说明，截至 2026-12-19 俊杰 Python 服务尚未实现 `/api/junjie/audit/check`（只交付已发布 Dify 工作流）；因此真实正式审计当前只能按设计阻断为 `pending`，必须等俊杰实现接口后再联合验收。** 没有修改 `backend/shared/`、其他成员目录、`docs/db_init.sql`。
+- 还没做：本轮没有连接真实运行的俊杰 M0-04、俊勤 M0-05 或真实 MySQL 8.0 实例联调，未声称跨服务/真库验收通过；上线前必须按 §8 实测。最新 `origin/dev`（91a6490）已合入俊杰 M0-04 `/api/junjie/audit/check`，本客户端已按其实际实现核对请求 schema、`X-Audit-Token` 凭证及 403 `pending`/`rejected` 响应；仍需真实跨服务联合验证。没有修改 `backend/shared/`、其他成员目录、`docs/db_init.sql`。
 - Mock 边界：`MOCK_BASE_SERVICES=true` 固定 `approved`/`mock-audit`、无真实日志编号；`ZENAN_AUTH_REQUIRED=false` 仅供隔离演示/旧单测。二者不得用于生产。
 
 ## 1. 文件在哪
@@ -96,7 +96,7 @@ ZENAN_JUNJIE_AUDIT_TOKEN=<与俊杰服务端 AUDIT_SERVICE_TOKEN 相同的值>
 ZENAN_AUDIT_MODEL=deepseek-v4-flash
 ```
 
-`ZENAN_JUNJIE_AUDIT_URL` 最高优先；未配则 `JUNJIE_AUDIT_URL` 或 `http://127.0.0.1:8005/api/junjie/audit/check`。服务间凭证优先级 `ZENAN_JUNJIE_AUDIT_TOKEN` > `JUNJIE_AUDIT_TOKEN` > `AUDIT_SERVICE_TOKEN`，非空时发送 `X-Audit-Token`；未配时不发头，俊杰会以 403/4003 阻断，不会放行。`origin/fix/junjie-merge-hardening` 已补回 M0-04 接口（要求该凭证），zenan 客户端已按其 schema 对齐并保留 403 的 pending/rejected 语义；但该分支尚未合入 `origin/dev`，本轮未真实联调。`X-Session-Token` 来自俊勤 M0-05 登录，不是服务间凭证，也不是服务间明文共享的 `operator_id`。
+`ZENAN_JUNJIE_AUDIT_URL` 最高优先；未配则 `JUNJIE_AUDIT_URL` 或 `http://127.0.0.1:8005/api/junjie/audit/check`。服务间凭证优先级 `ZENAN_JUNJIE_AUDIT_TOKEN` > `JUNJIE_AUDIT_TOKEN` > `AUDIT_SERVICE_TOKEN`，非空时发送 `X-Audit-Token`；未配时不发头，俊杰会以 403/4003 阻断，不会放行。最新 `origin/dev`（91a6490）已包含俊杰 M0-04 `/api/junjie/audit/check`（要求该凭证，并需在俊杰服务端配置 `AUDIT_SERVICE_TOKEN` 与 `AUDIT_DIFY_*`），zenan 客户端已按其实际 schema 核对并保留 403 的 pending/rejected 语义；本轮未连接真实运行实例联调。`X-Session-Token` 来自俊勤 M0-05 登录，不是服务间凭证，也不是服务间明文共享的 `operator_id`。
 
 MySQL：使用 MySQL 8.0 客户端，在 `education_service` 库依次执行 `sql/zenan_ddl.sql`、`sql/zenan_seed.sql`。DDL 为增量 `CREATE TABLE IF NOT EXISTS` 与增量索引（无删表、无物理外键）；seed 使用 `INSERT IGNORE`，重复执行不重复。DDL 基础表已补 `create_time` 和 `AUTO_INCREMENT`，但**本轮未在真实 MySQL 实跑**，上线前必须核对输出（见 §8）。
 
@@ -139,12 +139,12 @@ def preview_as_user(token: str, payload: dict) -> dict:
 
 - 已实现：所有业务路由统一依赖登录态；身份字段在认证开启时以 identity 覆盖；错误统一 `code` 风格（4010/4030/5030）。CORS 不再 wildcard，默认只允许本地常用来源，可通过 env 精确扩展。
 - 已实现：正式审计不直连 Dify、不写 `ai_audit_log`；俊杰返回 approved 需有真实留痕与独立模型才放行。Mock 固定通过且无日志编号，仅本地。
-- 未实现/未验证：真实 M0-05、真实 M0-04、真实 MySQL 8、多个实例并发压测、旧 Dify 审计作为正式路径。旧 `DifyAuditClient`/DSL 保留兼容回归，不等于生产审计路径。
+- 未实现/未验证：真实 M0-05、真实运行的 M0-04（最新 `origin/dev` 已有其代码，本轮仅核对契约与单测，未真实跨服务联调）、真实 MySQL 8、多个实例并发压测、旧 Dify 审计作为正式路径。旧 `DifyAuditClient`/DSL 保留兼容回归，不等于生产审计路径。
 - 不改公共边界：`backend/shared/`、`backend/junjie_service/`、`docs/db_init.sql` 均未修改；只改 zenan 目录与其 SQL/使用说明。`backend/zenan_service/README.md` 中可能有早期历史的 Dify/无鉴权描述，以本文件和 EX-01/M3-12 最新说明为准。
 
 ## 8. 验收清单
 
-- [ ] `python -m pytest backend/zenan_service/tests -q` 全部通过（合流修复后为 212 项，实际以运行输出为准）。
+- [ ] `python -m pytest backend/zenan_service/tests -q` 全部通过（合入最新 feat/zenan 与 origin/dev 后为 228 项，实际以运行输出为准）。
 - [ ] 无 token 调业务→401/4010；有 mock token 调只读→200；伪造 operator_id/role 被忽略。
 - [ ] `/health` 公开；其他业务（含 compliance access-logs、批量任务）全受保护；合规筛选被审计人不会被误绑定成调用人。
 - [ ] 正式模式调俊杰路径；approved 缺 log id/模型→pending，不写库；不可用/超时→pending，不写库；4003→rejected。

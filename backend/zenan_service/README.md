@@ -454,13 +454,13 @@ Invoke-RestMethod "http://127.0.0.1:8002/api/zenan/profile/rules?status=1"
 # 机制与返回字段详解见 docs/模块功能使用说明/M1-03_画像证据与研判机制_详细说明.md
 ```
 
-切正式环境：`MOCK_BASE_SERVICES=false` + 配好 `ZENAN_JUNJIE_AUDIT_URL`（或 `JUNJIE_AUDIT_URL`）和 `ZENAN_JUNJIE_AUDIT_TOKEN`（与俊杰服务端 `AUDIT_SERVICE_TOKEN` 相同），重启后 `/health` 应显示 `audit_mode=junjie`、`auth_required=true`。真实会话 token 来自俊勤 M0-05；不要用 Mock token 联调真实环境。**截至 2026-12-19，`origin/dev` 尚未合入俊杰 M0-04 `/api/junjie/audit/check`（dev 文档明确当前只交付已发布的 Dify 工作流）；远端 `origin/fix/junjie-merge-hardening` 已有补回的接口，要求 `X-Audit-Token`，本客户端已按该接口 schema 对齐（不发送 `audit_model` 等额外字段，并转发可选审计参数）。该分支未合入前，本分支只能验证客户端契约与失败阻断，不能声称真实跨服务联调通过。**
+切正式环境：`MOCK_BASE_SERVICES=false` + 配好 `ZENAN_JUNJIE_AUDIT_URL`（或 `JUNJIE_AUDIT_URL`）和 `ZENAN_JUNJIE_AUDIT_TOKEN`（与俊杰服务端 `AUDIT_SERVICE_TOKEN` 相同），重启后 `/health` 应显示 `audit_mode=junjie`、`auth_required=true`。真实会话 token 来自俊勤 M0-05；不要用 Mock token 联调真实环境。**截至 2026-12-19，最新 `origin/dev`（91a6490）已合入俊杰 M0-04 `/api/junjie/audit/check`（`X-Audit-Token`，先写 pending 再写最终结论，仅 approved 放行）；本客户端已按实际实现核对并对齐其 schema 与响应。但本轮只做客户端契约与失败阻断测试，未连接真实运行的俊杰服务、真实 MySQL 或 Dify 做跨服务联调，不能声称真实跨服务验收通过。**
 
 真实 MySQL：先在 `education_service` 执行 `sql/zenan_ddl.sql`，再执行 `sql/zenan_seed.sql`（幂等）；设置 `ZENAN_DB_FALLBACK=false`。DDL 只含增量建表/加索引，不含删表。修复已补基础表 `create_time` 与 `AUTO_INCREMENT`，但本轮未在真实 MySQL 实际验证；上线前必须实测/联合验收。
 
 ## 已知边界
 
-- `audit_log_id` 由俊杰 M0-04 落库 `ai_audit_log` 后返回；本服务不直写该表。正式模式 approved 缺真实正整数 `audit_log_id`/非空 `audit_model` 或与请求模型同名，会强制 `pending` 阻断写库；写操作事务只回填自己的 `write_operation_log.audit_log_id`。Mock 不产生真实日志。本轮未测真实俊杰，上线前必须核对 `/api/junjie/audit/check` 契约并联合验收。
+- `audit_log_id` 由俊杰 M0-04 落库 `ai_audit_log` 后返回；本服务不直写该表。正式模式 approved 缺真实正整数 `audit_log_id`/非空 `audit_model` 或与请求模型同名，会强制 `pending` 阻断写库；写操作事务只回填自己的 `write_operation_log.audit_log_id`。Mock 不产生真实日志。本轮未连接真实俊杰服务做跨服务联调；已按合入最新 `origin/dev` 的实现核对契约，上线前仍须联合验收。
 - 写操作网关已内置 Action：`crm_lead` 状态流转（`crm.lead.update_status`）、新建线索（`crm.lead.create`）、报告回写（`crm.lead.upsert_from_report`）、查重合并（`crm.lead.merge`）、`profile.field.update`、`profile.merge`、`profile.review.decide`、`profile.rule.update`；其他改库动作按 `services/write_actions.py` 的 `WriteAction` 协议新增并注册到 `ActionRegistry`（只写 Owner 自己的表）。plan 的 `scope` 字段会进指纹和审计 payload，新增动作必须如实声明受影响表。
 - M1 阶段输入的文件/音频不落盘（不留 `file_url`），需要留档/回放后续再补；Excel/CSV 导入暂未做行级必填列校验与失败清单；PDF 仅支持文字版（不做 OCR）；LLM 抽取走 Dify EX-02 工作流（`dify/zenan/EX-02_profile_extract.yml`），已在本地真实 Dify 实例联调（模型 `deepseek-v4-flash`）；语音转写走 Dify 内置 `/audio-to-text`，依赖 Dify 工作空间已配置默认 STT 模型。
 - M1-03 二期已交付：证据账本 `profile_evidence`、评估快照 `profile_eval_snapshot`、M1-02 自动写证据与缓存回写、`profile.field.update` / `profile.merge` 两个写操作、只读查询接口；M1-04 推荐已交付；历史快照/证据自动清理未做。
@@ -474,6 +474,6 @@ Invoke-RestMethod "http://127.0.0.1:8002/api/zenan/profile/rules?status=1"
 - 补偿不是无限制回滚：仅支持 Action 声明可逆的更新，要求窗口内、当前状态未漂移；insert/delete 等不在默认可逆范围。
 - 敏感词表、注入模式、状态映射在 `services/audit_service.py`；Dify 侧提示词与规范化代码在 `dify/zenan/EX-01_audit_review.yml`，两处需保持一致。
 - 审计载荷先脱敏再送 Dify，日志也不要记录未脱敏原文。
-- 本地 `.env`、根 `.env` 示例默认 `MOCK_BASE_SERVICES=true`；真实联调环境配 `false` + 俊杰 M0-04 地址/模型（旧 Dify 审计仅为兼容回归）。俊杰接口当前未实现；真实模式请求失败会返回 `pending + code 5000`（不自动放行）。
+- 本地 `.env`、根 `.env` 示例默认 `MOCK_BASE_SERVICES=true`；真实联调环境配 `false` + 俊杰 M0-04 地址/模型（旧 Dify 审计仅为兼容回归）。俊杰 M0-04 接口已合入最新 `origin/dev`；正式模式请求失败、超时或凭证/配置不正确仍返回 `pending + code 5000`（不自动放行）。
 - 测试在 SQLite 上覆盖了顺序、权限、状态冲突、审计门禁与补偿；未在真实 MySQL 上执行 DDL 与多进程并发压测。
 - Python 3.10 已跑通（指南写 3.11+，语法未用 3.11 特性）。

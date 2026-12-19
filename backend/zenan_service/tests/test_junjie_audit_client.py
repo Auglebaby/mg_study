@@ -98,6 +98,33 @@ def test_successful_approval_sends_documented_event_and_returns_real_log_id():
     assert result.confidence == 0.97
 
 
+def test_actual_junjie_public_success_shape_without_confidence_is_accepted():
+    """Lock the response emitted by backend/junjie_service' _public_data on origin/dev."""
+    body = {
+        "code": 0,
+        "message": "独立审计通过",
+        "data": {
+            "audit_log_id": 901,
+            "audit_status": "approved",
+            "audit_model": "deepseek-v4-flash",
+            "audit_reason": "独立审计通过",
+            "risk_level": "low",
+            "workflow_run_id": "wf-actual-001",
+        },
+    }
+    result = _client(lambda _request: httpx.Response(200, json=body)).evaluate(
+        _inputs(), timeout=1
+    )
+    assert result.error is None
+    assert result.audit_status == "approved"
+    assert result.decision == "approved"
+    assert result.audit_log_id == 901
+    assert result.audit_model == "deepseek-v4-flash"
+    assert result.reason == "独立审计通过"
+    assert result.risk_level == "low"
+    assert result.confidence == 1.0
+
+
 @pytest.mark.parametrize("audit_log_id", [None, 0, -1, True, "abc"])
 def test_approved_without_real_positive_log_id_is_an_error(audit_log_id):
     result = _client(
