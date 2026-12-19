@@ -50,7 +50,7 @@
 ## 4. 验证与环境
 
 - 分支 `feat/zenan`，最新提交见 `git log -1`（EX-06~09 增强与 M1-04/M1-06 统一推荐入口之后）；之前依次为 `af083b3`（M3-01/02/03 客户服务）、`5c54b60`（M1-10）、`3877293`（M1-09）、M1-08/M1-07/M1-06/M1-04+M1-05、M1-03 二期 `3f0232f` 等。
-- 全量单测：`python -m pytest backend/zenan_service/tests -q` → **180 passed**。
+- 全量单测：`python -m pytest backend/zenan_service/tests -q` → **181 passed**。
 - 真实环境：本地后端运行在 `127.0.0.1:8002`（`--env-file backend/zenan_service/.env`），`/health` 显示 `audit_mode=dify`、`llm_extract_mode=dify`、`leads=enabled`，各模块开关均 enabled。
 - 真实 MySQL 冒烟数据已清理；数据库基线：线索 80 条、写操作日志 0 条。
 

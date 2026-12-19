@@ -29,6 +29,11 @@ QUERY_FILTER_KEYS = (
     "sort",
 )
 QUERY_STATUSES = ("new", "contacting", "qualified", "signed", "lost")
+# 英文状态词等常见非姓名 token：不能作为 name 过滤条件（「德国 contacting 的线索」）。
+NON_NAME_TOKENS = (
+    "new", "contacting", "qualified", "signed", "lost",
+    "pending", "rejected", "approved", "lead", "leads", "crm",
+)
 
 
 def sanitize_query_parse(raw: Any) -> dict[str, Any] | None:
@@ -52,6 +57,8 @@ def sanitize_query_parse(raw: Any) -> dict[str, Any] | None:
                 filters[key] = value
         elif isinstance(value, str):
             value = value.strip()
+            if key == "name" and value.lower() in NON_NAME_TOKENS:
+                continue
             if value:
                 filters[key] = value[:200]
     confidence = raw.get("confidence")

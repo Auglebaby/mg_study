@@ -29,6 +29,10 @@ from backend.zenan_service.db import Database
 from backend.zenan_service.errors import ConflictError, NotFoundError, ValidationFailed
 from backend.zenan_service.models import BatchJob, BatchJobItem
 from backend.zenan_service.services.pii_mask import mask_text
+from backend.zenan_service.services.profile_fields import (
+    RECORD_KEY_TO_FIELD,
+    TEMPLATE_REQUIRED_HINT,
+)
 
 JOB_TYPES = ("extract_source", "evaluate_subject", "generate_report")
 TERMINAL_STATUSES = ("completed", "partial_success", "failed", "cancelled")
@@ -48,6 +52,21 @@ def _iso(value: Any) -> str | None:
 
 def _now() -> datetime:
     return datetime.now()
+
+
+def _validate_import_record(record: dict[str, Any]) -> None:
+    """导入行必填校验：姓名必填，手机号/邮箱至少填一个（按标准字段口径映射列名）。"""
+    fields: dict[str, str] = {}
+    for col, val in record.items():
+        if val is None or not str(val).strip():
+            continue
+        key = RECORD_KEY_TO_FIELD.get(str(col).strip().lower())
+        if key:
+            fields.setdefault(key, str(val).strip())
+    has_name = bool(fields.get("name"))
+    has_contact = bool(fields.get("phone") or fields.get("email"))
+    if not has_name or not has_contact:
+        raise ValidationFailed(f"缺少必填字段：{TEMPLATE_REQUIRED_HINT}")
 
 
 class BatchService:
@@ -431,8 +450,10 @@ class BatchService:
             source_id = str(data["source_id"])
             _, text, segments, record = self.source_service.get_source_row_data(source_id)
         elif isinstance(data.get("record"), dict) and data["record"]:
+            record = dict(data["record"])
+            _validate_import_record(record)
             created = self.source_service.ingest_import_row(
-                dict(data["record"]), operator_id=operator_id, extra_meta=extra_meta
+                record, operator_id=operator_id, extra_meta=extra_meta
             )
             source_id = str(created["id"])
             _, text, segments, record = self.source_service.get_source_row_data(source_id)

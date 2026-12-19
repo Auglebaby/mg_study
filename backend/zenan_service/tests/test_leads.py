@@ -391,6 +391,20 @@ def test_search_leads_natural_language(env):
     assert data3["parsed"]["filters"]["name"] == "张三"
     assert data3["result"]["total"] == 1
 
+    # ZN-05：英文状态词不能被当成姓名关键词（规则解析 + LLM 清洗两层都要挡住）
+    from backend.zenan_service.services.lead_query_client import sanitize_query_parse
+
+    assert sanitize_query_parse({"filters": {"name": "contacting"}})["filters"] == {}
+    assert sanitize_query_parse({"filters": {"name": "张三"}})["filters"] == {"name": "张三"}
+    r4 = client.get(
+        "/api/zenan/leads/search",
+        params={"query": "德国 contacting 的线索", "operator_id": 7, "operator_role": "employee"},
+    )
+    data4 = r4.json()["data"]
+    assert "name" not in data4["parsed"]["filters"]
+    assert data4["result"]["total"] == 1
+    assert data4["result"]["items"][0]["customer_name"] == "李四"
+
 
 def test_get_lead_detail_with_followups_and_history(env):
     e = env()
