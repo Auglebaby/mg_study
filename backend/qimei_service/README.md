@@ -20,7 +20,7 @@ backend/qimei_service/
 ├─ scripts/test_fee_access.py  学生账单与质量指标的数据隔离回归（内存 SQLite，不依赖运行中的服务）
 ├─ scripts/smoke_test.py   端到端冒烟测试（61 项，覆盖权限/越权/六大模块/老带新）
 ├─ scripts/smoke_test_five_pains.py  五大痛点扩展冒烟测试（58 项，覆盖 workspace/doc-ai/lifecycle/fees/guardian/资产）
-├─ dify/qimei_assistant.yml  Dify Chatflow 工作流 DSL（0.1.5，advanced-chat，转发后端对话接口并经第二模型二次审核）
+├─ dify/qimei_assistant.yml  Dify Chatflow 工作流 DSL（0.1.5，advanced-chat，输入后先检索 Dify 公开知识库，转发后端对话接口并经第二模型二次审核）
 └─ .env.example            本地演示配置示例
 frontend/qimei_web/
 ├─ index.html              登录 + 单页应用入口（学生/教师/顾问/经理/管理员 + 后台管理中心页签）
@@ -280,7 +280,7 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 
 - 格式：Dify DSL 0.1.5，`advanced-chat`（Chatflow）；导入方式与说明见 `dify/README.md`。
 - 学生登录后使用 `POST /api/qimei/chat/messages`，首轮只传 content，续聊传前一轮返回的 session_id。会话关闭后不能继续发送。历史和反馈要求消息、会话、学生三者一致。
-- Dify 仅用于显式开启的隔离演示。学生通过 `POST /api/qimei/chat/dify/bindings` 获取短时绑定码，工作流用服务密钥调用 `POST /api/qimei/chat/dify/messages`，并可将开始表单的 `language`（auto/zh/en/de/fr/ja/ko/es/it/pt/ru，auto/zh 默认中文）透传后端实现多语言输入与回复。解析后端回复后，由第二个模型节点结合学生本轮问题和 Dify 最近对话上下文做二次审核，再经“清理审核输出”代码节点去掉 `<think>` 推理标记与 HTML 注释后展示最终回复；审核模型默认 `langgenius/deepseek/deepseek` / `deepseek-v4-flash`，可在导入后按工作区模型重选。审核节点不接收绑定码或登录令牌，不写业务数据。不得保存固定学生登录凭证。绑定依赖单进程内存，配置、有效期和限制见同目录的 Dify 说明。
+- Dify 仅用于显式开启的隔离演示。用户输入后，工作流先执行“检索公开知识库”节点：用 `sys.query` 同时检索“粤教服务-业务政策RAG库-v1”和“粤教服务-客服FAQ库-v1”（top_k=4，混合检索+重排），严禁接入“粤教服务-内部制度库-仅员工”。学生通过 `POST /api/qimei/chat/dify/bindings` 获取短时绑定码，工作流用服务密钥调用 `POST /api/qimei/chat/dify/messages`，并可将开始表单的 `language`（auto/zh/en/de/fr/ja/ko/es/it/pt/ru，auto/zh 默认中文）透传后端实现多语言输入与回复。解析后端回复后，由第二个模型节点结合公开知识库检索结果、学生本轮问题和 Dify 最近对话上下文做二次审核（检索结果为空或无关时忽略），再经“清理审核输出”代码节点去掉 `<think>` 推理标记与 HTML 注释后展示最终回复；审核模型默认 `langgenius/deepseek/deepseek` / `deepseek-v4-flash`，可在导入后按工作区模型重选。审核节点不接收绑定码或登录令牌，不写业务数据。不得保存固定学生登录凭证。绑定依赖单进程内存，配置、有效期和限制见同目录的 Dify 说明。
 - 从仓库根目录运行 `python -B -X utf8 backend/qimei_service/scripts/test_chat_isolation.py`。核对两名学生各三轮问答、本人历史、反馈范围、过期与停用账号。
 
 ## 9. 测试与验收
@@ -297,7 +297,7 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 1. 泽南 CRM 线索接口尚未提供：线索保留本地 `student_upsell_lead` 台账，状态 `waiting_api`，接口提供后配置 `ZENAN_BASE_URL` 与 `MOCK_BASE_SERVICES=false` 即可真实推送。
 2. 真实统一认证网关头模式需按部署网关联调（默认演示登录）；演示库暂无监护人与顾问兜底测试账号，需按 `sys_user` 角色创建。
 3. 真实 LLM/审计/通知地址需在联调环境配置并回归（默认 Mock 降级可完整演示）。
-4. Dify YAML 为 DSL 0.1.5：导入后请在目标 Dify 版本核对环境变量/HTTP 节点/LLM 节点字段，按实际部署端口修改 `QIMEI_API_BASE`，并确认“二次审核模型”节点选择的 provider/模型在工作区可用；模型不可用时工作流不会回退展示未审核回复。
+4. Dify YAML 为 DSL 0.1.5：导入后请在目标 Dify 版本核对环境变量/HTTP 节点/知识检索节点/LLM 节点字段，按实际部署端口修改 `QIMEI_API_BASE`；确认“检索公开知识库”节点已选中公开业务政策库与客服 FAQ 库（不选内部员工制度库）且重排模型在工作区可用，并确认“二次审核模型”节点选择的 provider/模型在工作区可用；模型不可用时工作流不会回退展示未审核回复。
 5. 生活知识/政策/视频/网络热梗为演示内容，正式使用前请按国家/学校更新并补充权威来源。
 6. 五大痛点扩展中的 AI 能力（竞争力分析/选校策略/文书生成润色审查/沟通纪要/档案 AI 汇总/真实性 AI 核查）默认走本地结构化生成 + 吕清 `llm_invoke`（Mock 降级），接入真实 LLM 后需回归并保留人工确认流程；AI 生成不自动生效，必须经过 `confirm`/`review`/`publish` 才进入学生可见状态，所有 AI 调用写 `ai_audit_log`。
 7. 申请邮箱协作（`/workspace/email-digests` 等）当前为人工登记 + LLM/AI 摘要，不直接接入邮箱 IMAP；真实邮箱授权接入时可在既有授权记录上扩展。
