@@ -562,24 +562,42 @@ def upcoming_summary(db: Session, user: AuthUser) -> dict[str, Any]:
 # ============================================================
 # 成绩查询与建议（只读 student_score）
 # ============================================================
+def score_rows(db: Session, student_id: int) -> list[dict[str, Any]]:
+    from sqlalchemy import column, inspect
+    from sqlalchemy.exc import SQLAlchemyError
+
+    # 教务表只读。旧库无状态列时不推断缺考，也不把创建时间当作同步时间。
+    try:
+        names = {c["name"] for c in inspect(db.connection()).get_columns("student_score")}
+        optional = [column(name) for name in ("publication_status","synced_at") if name in names]
+        records = db.execute(select(StudentScore, *optional).where(StudentScore.student_id == student_id)
+                             .order_by(StudentScore.semester.desc(), StudentScore.id.desc())).all()
+    except SQLAlchemyError as exc:
+        raise ApiError("成绩来源暂不可用，请稍后重试", code=5000, http_status=503) from exc
+    scores = []
+    labels = {"published":"已发布", "unknown":"待核实", "absent":"缺考",
+              "unpublished":"未发布", "source_error":"同步异常"}
+    for record in records:
+        r = record[0]
+        flag = record._mapping.get("publication_status")
+        state = flag if flag in labels else "unknown"
+        if "publication_status" not in names and r.score is not None:
+            state = "published"
+        if state == "published" and r.score is None:
+            state = "unknown"
+        synced = record._mapping.get("synced_at")
+        scores.append({
+            "id":r.id, "course_name":r.course_name, "publication":state, "publication_label":labels[state],
+            "score":float(r.score) if state == "published" else None,
+            "semester":r.semester, "credit":float(r.credit) if r.credit is not None else None,
+            "create_time":r.create_time.isoformat(sep=" ") if r.create_time else None,
+            "synced_at":str(synced) if synced else None,
+        })
+    return scores
+
+
 def list_scores(db: Session, student: StudentInfo, *, with_advice: bool = True) -> dict[str, Any]:
-    rows = db.scalars(
-        select(StudentScore)
-        .where(StudentScore.student_id == student.id)
-        .order_by(StudentScore.semester.desc(), StudentScore.id.desc())
-    ).all()
-    scores = [
-        {
-            "id": r.id,
-            "course_name": r.course_name,
-            "publication": "published" if r.score is not None else "unknown",
-            "score": float(r.score) if r.score is not None else None,
-            "semester": r.semester,
-            "credit": float(r.credit) if r.credit is not None else None,
-            "create_time": r.create_time.isoformat(sep=" ") if r.create_time else None,
-        }
-        for r in rows
-    ]
+    scores = score_rows(db, student.id)
     scored = [s["score"] for s in scores if s["score"] is not None]
     avg = round(sum(scored) / len(scored), 2) if scored else None
     low = [s for s in scores if s["score"] is not None and s["score"] < 60]
@@ -588,8 +606,10 @@ def list_scores(db: Session, student: StudentInfo, *, with_advice: bool = True) 
         advice = _score_advice_text(scores, avg, low) if scored else "当前暂无可核实的成绩，请向教务确认发布或缺考情况。"
     return {
         "student_id": student.id,
-        "source": "student_score", "read_only": True, "synced_at": None,
-        "state": "available" if scored else "unknown" if rows else "empty",
+        "source": "student_score", "read_only": True,
+        "synced_at": max((r["synced_at"] for r in scores if r["synced_at"]), default=None),
+        "state": "available" if scored else ("source_error" if any(
+            r["publication"]=="source_error" for r in scores) else "unknown" if scores else "empty"),
         "advice_source": "local_rules",
         "scores": scores,
         "average": avg,
@@ -1046,9 +1066,17 @@ def _create_countdown(db, app_row):
 
 
 def change_exam(db, user, key, new_date):
-    row = db.get(StudentExamApplication, key, with_for_update=True, populate_existing=True)
-    if not row or not user.is_student or db.get(StudentInfo,row.student_id).user_id != user.id:
+    if not user.is_student:
         raise ApiError("仅本人可修改登记", http_status=403)
+    # 与新建登记保持同一锁顺序，防止同一学生同时新建和改期。
+    from deps import require_own_student
+    student = require_own_student(db, user)
+    db.scalar(select(StudentInfo.id).where(StudentInfo.id == student.id).with_for_update())
+    row = db.get(StudentExamApplication, key, with_for_update=True, populate_existing=True)
+    if not row or row.student_id != student.id:
+        raise ApiError("仅本人可修改登记", http_status=403)
+    if new_date is None and row.status == "cancelled":
+        return exam_application_to_dict(db, row)
     day = _parse_date(new_date)
     if new_date is not None and (not day or day < now().date()):
         raise ApiError("请提供新的有效考试日期", http_status=400)
@@ -1056,6 +1084,12 @@ def change_exam(db, user, key, new_date):
         raise ApiError("登记已处理，需联系负责人核实", http_status=409)
     if day is not None and day == row.exam_date:
         return exam_application_to_dict(db,row)
+    if day and db.scalar(select(StudentExamApplication.id).filter_by(
+            student_id=row.student_id, country=row.country, exam_name=row.exam_name,
+            exam_location=row.exam_location, exam_date=day).where(
+                StudentExamApplication.id != key,
+                StudentExamApplication.status.notin_(("cancelled", "rejected"))).with_for_update()):
+        raise ApiError("目标日期已有同一考试登记，原登记及提醒未变动", http_status=409)
     audit_write_or_raise(user.id, "student_exam_application","StudentExamApplication",
                          {"application_id":key, "new_date":str(day) if day else None})
     for r in _exam_reminders(db,row):

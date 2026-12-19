@@ -23,8 +23,8 @@ from models import (
     StudentInfo,
     StudentMaterial,
     StudentProfileDetail,
-    StudentScore,
 )
+from services.academic_service import score_rows
 from services.workspace_service import (
     _access,
     _extract_json_obj,
@@ -65,8 +65,8 @@ def _profile_dict(db: Session, student_id: int) -> dict:
 
 
 def _scores_text(db: Session, student_id: int, limit: int = 20) -> list[str]:
-    rows = db.scalars(select(StudentScore).where(StudentScore.student_id == student_id).order_by(StudentScore.id.desc()).limit(limit)).all()
-    return [f"{r.course_name}:{float(r.score) if r.score is not None else '无成绩'}" for r in rows]
+    rows = sorted(score_rows(db, student_id), key=lambda r: r["id"], reverse=True)
+    return [f"{r['course_name']}:{r['score']}" for r in rows if r["score"] is not None][:limit]
 
 
 def _materials_text(db: Session, student_id: int, limit: int = 12) -> list[str]:
@@ -86,7 +86,7 @@ def _basis_for(db: Session, student: StudentInfo, profile: dict) -> list[str]:
     basis = []
     if profile:
         basis.append("已确认/已填写的学生数字档案（GPA、语言成绩、学术背景、经历、目标）")
-    if db.scalar(select(StudentScore.id).where(StudentScore.student_id == student.id).limit(1)):
+    if any(r["score"] is not None for r in score_rows(db, student.id)):
         basis.append("学生成绩数据（只读 student_score）")
     if db.scalar(select(StudentMaterial.id).where(StudentMaterial.student_id == student.id, StudentMaterial.is_current == 1).limit(1)):
         basis.append("当前版本申请材料库")
@@ -123,9 +123,14 @@ def _evidence(db, sid):
     from hashlib import sha256
     profile = db.scalar(select(StudentProfileDetail).where(StudentProfileDetail.student_id==sid))
     evidence = [_profile_dict(db,sid), profile.experiences if profile else None,
-                [tuple(x) for x in db.execute(select(StudentScore.id,StudentScore.score,StudentScore.course_name,
-                 StudentScore.semester).where(StudentScore.student_id==sid).order_by(StudentScore.id))],
-                _materials_text(db,sid)]
+                [(r["id"], r["score"], r["course_name"], r["semester"], r["publication"])
+                 for r in score_rows(db, sid)],
+                [tuple(x) for x in db.execute(select(
+                    StudentMaterial.id, StudentMaterial.application_id, StudentMaterial.material_type,
+                    StudentMaterial.version_no, StudentMaterial.title, StudentMaterial.content,
+                    StudentMaterial.file_url, StudentMaterial.verify_status, StudentMaterial.submit_status
+                ).where(StudentMaterial.student_id==sid, StudentMaterial.is_current==1)
+                 .order_by(StudentMaterial.id))]]
     return sha256(json.dumps(evidence,sort_keys=True,default=str).encode()).hexdigest()
 
 
@@ -188,6 +193,7 @@ def run_competitiveness_analysis(db: Session, user: AuthUser, data: dict) -> dic
         if app is None or app.student_id != student.id:
             raise ApiError("关联的申请项目不存在", code=4001, http_status=400)
         application_id = app.id
+    basis_version = _evidence(db,student.id)
     profile = _profile_dict(db, student.id)
     scores = _scores_text(db, student.id)
     materials = _materials_text(db, student.id)
@@ -215,7 +221,10 @@ def run_competitiveness_analysis(db: Session, user: AuthUser, data: dict) -> dic
         payload={"student_id": student.id, "application_id": application_id, "summary": summary, "result": parsed},
         action_type="ai_competitiveness_analysis",
     )
-    parsed["basis_version"] = _evidence(db,student.id)
+    parsed["basis_version"] = basis_version
+    parsed["basis_coverage"] = {"scores_in_prompt": len(scores), "materials_in_prompt": len(materials),
+                                "profile_confirmed": profile["confirmed"] if profile else False,
+                                "scope": "仅摘要提供给分析，全部当前材料与成绩用于变更复核"}
     row = StudentCompetitivenessAnalysis(
         student_id=student.id, application_id=application_id, summary=summary, result=parsed,
         basis=basis, uncertainty=uncertainty, model_used=res.get("model_used"),

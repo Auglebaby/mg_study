@@ -8,12 +8,13 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from clients import audit_write_or_raise, notify_send
 from config import settings
 from models import StudentCommunityAction
+from services import forum_chat
 from deps import AuthUser
 from exceptions import ApiError
 from models import (
@@ -567,8 +568,7 @@ def recommend_for_country(db: Session, student: StudentInfo, interest_id: int | 
 # ============================================================
 # 新需求：生活支持学生社区（贴吧式帖子 + 回复）
 # ============================================================
-FORUM_VISIBILITIES = ("public", "private")
-FORUM_VISIBILITY_LABELS = {"public": "所有人可见", "private": "仅自己可见"}
+FORUM_VISIBILITY_LABELS = {"public": "开放", "private": "历史私密帖（仅本人可见）"}
 FORUM_TITLE_MAX = 100
 FORUM_CONTENT_MAX = 5000
 FORUM_REPLY_MAX = 1000
@@ -579,7 +579,7 @@ def resolve_ip_country(ip: str | None, fallback: str | None = None) -> str:
 
 def _publishing(visibility):
     if visibility=="public" and not settings.forum_moderation_ready:
-        raise ApiError("公开内容审核渠道尚未启用，请先保存为私密帖",http_status=409)
+        raise ApiError("公开内容审核渠道尚未启用，暂时无法发布",http_status=409)
 
 
 def _blocked(db,sid):
@@ -609,23 +609,35 @@ def community_action(db,student,data):
             raise ApiError("无法操作该内容",http_status=400)
     else:
         raise ApiError("不支持的操作",http_status=400)
-    if action!="block" and not reason:
+    if action == "block":
+        result = forum_chat.block(db, student.id, peer, True, kind=kind, key=key)
+        result.pop("student_id")
+        return result
+    if not reason:
         raise ApiError("请填写原因",http_status=400)
+    db.scalar(select(StudentInfo.id).where(StudentInfo.id == student.id).with_for_update())
+    existing = db.scalar(select(StudentCommunityAction).filter_by(
+        student_id=student.id, action=action, target_type=kind, target_id=key, status="pending"
+    ).with_for_update())
+    if existing:
+        return {"id":existing.id,"status":"pending","notice":"已登记，尚待人工处理"}
     row=StudentCommunityAction(student_id=student.id,action=action,target_type=kind,target_id=key,
-            status="active" if action=="block" else "pending",peer_id=peer,reason=reason[:300])
+            status="pending",peer_id=peer,reason=reason[:300])
     db.add(row)
     db.commit()
-    return {"id":row.id,"status":row.status,"notice":"已屏蔽" if action=="block" else "已登记，尚待人工处理"}
+    return {"id":row.id,"status":row.status,"notice":"已登记，尚待人工处理"}
 
 
 def _forum_visibility(visibility: str | None) -> str:
-    v = str(visibility or "private").strip()
-    if v not in FORUM_VISIBILITIES:
-        raise ApiError("visibility 不合法，应为 public/private", code=4001, http_status=400)
+    v = "public" if visibility is None else str(visibility).strip()
+    if v != "public":
+        raise ApiError("新帖只支持开放，删除请使用删除接口", code=4001, http_status=400)
     return v
 
 
 def _forum_validate(data: dict[str, Any], *, partial: bool = False) -> dict[str, str]:
+    if data.get("status") not in (None, "open"):
+        raise ApiError("帖子状态只能为开放或删除，请使用删除接口删除", http_status=400)
     out: dict[str, str] = {}
     if not partial or data.get("country") is not None:
         country = str(data.get("country") or "").strip()
@@ -683,10 +695,11 @@ def forum_post_to_dict(
         "title": post.title,
         "content": post.content,
         "visibility": post.visibility,
+        **({"status": "open"} if post.visibility == "public" else {}),
         "visibility_label": FORUM_VISIBILITY_LABELS.get(post.visibility, post.visibility),
         "nickname": "社区同学",
         "is_mine": is_mine,
-        "can_edit": is_mine,
+        "can_edit": is_mine and post.visibility == "public",
         "can_delete": is_mine,
         "reply_count": reply_count,
         "create_time": _forum_dt(post.create_time),
@@ -833,6 +846,8 @@ def update_forum_post(
     post = _forum_post_or_404(db, post_id)
     if post.student_id != student.id:
         raise ApiError("只能修改自己的帖子", code=4001, http_status=403)
+    if post.visibility != "public":
+        raise ApiError("历史私密帖仅本人可查看和删除", http_status=409)
     payload = _forum_validate(data, partial=True)
     _publishing(payload.get("visibility",post.visibility))
     audit_write_or_raise(
@@ -871,7 +886,7 @@ def delete_forum_post(db: Session, student: StudentInfo, post_id: int) -> dict[s
         r.status = 0
         db.add(r)
     db.commit()
-    return {"id": post.id, "status": False}
+    return {"id": post.id, "status": "deleted"}
 
 
 def create_forum_reply(
@@ -957,7 +972,7 @@ def _forum_user_row(db: Session, target_student_id: int) -> tuple[StudentInfo, S
     if target is None:
         raise ApiError("用户不存在或无权查看", code=4001, http_status=404)
     user = db.get(SysUser, target.user_id)
-    if user is None:
+    if user is None or target.status != "active" or user.status != "normal" or user.user_type != "student":
         raise ApiError("用户不存在或无权查看", code=4001, http_status=404)
     return target, user
 
@@ -969,7 +984,9 @@ def forum_public_profile(db: Session, student: StudentInfo, target_student_id: i
         student_id=target_student_id,visibility="public",status=1))
     if not count:
         raise ApiError("资料不可用",http_status=404)
-    return {"nickname":"社区同学","post_count":count}
+    _forum_user_row(db, target_student_id)
+    return {"nickname":"社区同学","post_count":count,
+            "chat": forum_chat.status(db, student.id, target_student_id) if student.id != target_student_id else None}
 
 
 def _private_peer(db: Session, student: StudentInfo, peer_student_id: int) -> tuple[StudentInfo, SysUser]:
@@ -1016,7 +1033,7 @@ def _private_message_to_dict(row: StudentForumPrivateMessage, viewer_student_id:
         "id": row.id,
         "sender_student_id": row.sender_student_id,
         "receiver_student_id": row.receiver_student_id,
-        "sender_username": row.sender_username,
+        "sender_username": row.sender_username if row.sender_student_id == viewer_student_id else "社区同学",
         "content": row.content,
         "is_mine": row.sender_student_id == viewer_student_id,
         "create_time": _forum_dt(row.create_time),
@@ -1032,43 +1049,56 @@ def _private_message_to_dict(row: StudentForumPrivateMessage, viewer_student_id:
 
 
 def list_private_conversations(db: Session, student: StudentInfo) -> list[dict[str, Any]]:
-    rows = db.scalars(
-        select(StudentForumPrivateMessage)
-        .where(
-            or_(
-                StudentForumPrivateMessage.sender_student_id == student.id,
-                StudentForumPrivateMessage.receiver_student_id == student.id,
-            )
-        )
-        .order_by(StudentForumPrivateMessage.id.desc())
-    ).all()
-    blocked=_blocked(db,student.id)
-    peers: dict[int, dict[str, Any]] = {}
-    for row in rows:
-        peer_id = row.receiver_student_id if row.sender_student_id == student.id else row.sender_student_id
-        if peer_id in blocked:
-            continue
-        item = peers.get(peer_id)
-        if item is None:
-            peer_student = db.get(StudentInfo, peer_id)
-            peer_user = db.get(SysUser, peer_student.user_id) if peer_student else None
-            if peer_student is None or peer_user is None:
-                continue
-            item = {
-                "student_id": peer_id,
-                "username": peer_user.username,
-                "last_content": row.content[:80],
-                "last_time": _forum_dt(row.create_time),
-                "last_from_me": row.sender_student_id == student.id,
-                "sensitive_count": 0,
-            }
-            peers[peer_id] = item
-        if row.receiver_student_id == student.id and row.sensitive_terms:
-            item["sensitive_count"] += 1
-    return list(peers.values())
+    # 按对方聚合，只读取每段会话最新正文，避免加载所有历史消息。
+    message = StudentForumPrivateMessage
+    cursor, setting = forum_chat.Cursor, forum_chat.Setting
+    sid = student.id
+    inbound = message.receiver_student_id == sid
+    outbound = message.sender_student_id == sid
+    peer = case((inbound, message.sender_student_id), else_=message.receiver_student_id)
+    counts = (select(
+        peer.label("peer_id"), func.max(message.id).label("last_id"),
+        func.sum(case((inbound & message.sensitive_terms.is_not(None), 1), else_=0)).label("sensitive"),
+        func.sum(case((inbound & (message.id > func.coalesce(cursor.read_through_id, 0)), 1), else_=0)).label("unread"),
+        func.max(case((outbound, 1), else_=0)).label("sent"),
+        func.max(case((inbound, 1), else_=0)).label("received"),
+    ).select_from(message).outerjoin(cursor, (cursor.student_id == sid) & (cursor.peer_id == peer))
+        .where(or_(inbound, outbound)).group_by(peer).subquery())
+    stmt = (select(message, setting, counts.c.peer_id, counts.c.sensitive,
+                   counts.c.unread, counts.c.sent, counts.c.received)
+            .select_from(counts).join(message, message.id == counts.c.last_id)
+            .join(StudentInfo, StudentInfo.id == counts.c.peer_id)
+            .join(SysUser, SysUser.id == StudentInfo.user_id)
+            .outerjoin(setting, setting.student_id == counts.c.peer_id)
+            .where(StudentInfo.status == "active", SysUser.status == "normal", SysUser.user_type == "student",
+                   counts.c.peer_id.notin_(_blocked(db, sid))).order_by(message.id.desc()))
+    mine = db.get(setting, sid)
+    return [{
+        "student_id": peer_id, "username": "社区同学", "last_content": row.content[:80],
+        "last_time": _forum_dt(row.create_time), "last_from_me": row.sender_student_id == sid,
+        "sensitive_count": int(sensitive), "unread_count": int(unread),
+        **forum_chat.availability(mine, prefs, bool(sent), bool(received)),
+    } for row, prefs, peer_id, sensitive, unread, sent, received in db.execute(stmt)]
 
 
-def get_private_messages(db: Session, student: StudentInfo, peer_student_id: int) -> dict[str, Any]:
+def contact_author(db, student, kind, key):
+    if kind == "reply":
+        reply = db.get(StudentLifeForumReply, key)
+        if not reply or reply.status != 1:
+            raise ApiError("回复不可用", http_status=404)
+        post = _forum_post_or_404(db, reply.post_id)
+        peer_id = reply.student_id
+    else:
+        post = _forum_post_or_404(db, key)
+        peer_id = post.student_id
+    if post.visibility != "public" or post.student_id in _blocked(db, student.id):
+        raise ApiError("帖子不可用", http_status=404)
+    _private_peer(db, student, peer_id)
+    return peer_id
+
+
+def get_private_messages(db: Session, student: StudentInfo, peer_student_id: int, *,
+                         before_id: int | None = None, limit: int = 500) -> dict[str, Any]:
     peer, peer_user = _private_peer(db, student, peer_student_id)
     rows = db.scalars(
         select(StudentForumPrivateMessage)
@@ -1080,10 +1110,11 @@ def get_private_messages(db: Session, student: StudentInfo, peer_student_id: int
                 & (StudentForumPrivateMessage.receiver_student_id == student.id),
             )
         )
-        .order_by(StudentForumPrivateMessage.id.asc())
-        .limit(500)
+        .where(StudentForumPrivateMessage.id < before_id if before_id is not None else True)
+        .order_by(StudentForumPrivateMessage.id.desc())
+        .limit(limit + 1)
     ).all()
-    items = [_private_message_to_dict(row, student.id) for row in rows]
+    items = [_private_message_to_dict(row, student.id) for row in reversed(rows[:limit])]
     alerts = [
         {"message_id": it["id"], "terms": it.get("sensitive_terms") or []}
         for it in items
@@ -1092,8 +1123,11 @@ def get_private_messages(db: Session, student: StudentInfo, peer_student_id: int
     return {
         "peer": {
             "student_id": peer.id,
-            "username": peer_user.username,
+            "username": "社区同学",
+            **forum_chat.status(db, student.id, peer.id),
         },
+        "has_more": len(rows) > limit,
+        "next_before_id": items[0]["id"] if len(rows) > limit else None,
         "items": items,
         "sensitive_alerts": alerts,
     }
@@ -1112,6 +1146,9 @@ def send_private_message(
         raise ApiError("私信内容不能为空", code=4001, http_status=400)
     if len(text) > PRIVATE_MESSAGE_MAX:
         raise ApiError(f"私信不能超过 {PRIVATE_MESSAGE_MAX} 字", code=4001, http_status=400)
+    if student.user_id != user.id or student.status != "active":
+        raise ApiError("当前账号不可发送私信", http_status=403)
+    forum_chat.check_send(db, student.id, peer.id)
     terms = detect_sensitive_terms(text)
     row = StudentForumPrivateMessage(
         sender_student_id=student.id,
@@ -1123,10 +1160,14 @@ def send_private_message(
     db.add(row)
     db.commit()
     db.refresh(row)
-    _archive_private_message(row)
+    try:
+        _archive_private_message(row)
+    except OSError:
+        logger.error("私信已入库，本地归档失败，消息编号 %s", row.id)
     return {
         "message": _private_message_to_dict(row, student.id),
-        "peer": {"student_id": peer.id, "username": _peer_user.username},
+        "peer": {"student_id": peer.id, "username": "社区同学",
+                 **forum_chat.status(db, student.id, peer.id)},
         "sender_notice": (
             "消息已发送。提醒：内容包含资金/转账相关敏感词，请勿向陌生同学转账或泄露验证码，谨防诈骗。"
             if terms
@@ -1163,3 +1204,58 @@ def recommend_forum_posts(
         d.pop("content", None)
         result.append(d)
     return result
+
+
+def _action_result(row):
+    return {"id":row.id, "action":row.action, "target_type":row.target_type, "target_id":row.target_id,
+            "status":row.status, "result":row.result,
+            "reviewed_at":row.reviewed_at.isoformat() if row.reviewed_at else None}
+
+
+def action_history(db,user):
+    from deps import require_own_student
+    query = select(StudentCommunityAction)
+    if user.is_manager:
+        query = query.filter_by(status="pending").order_by(StudentCommunityAction.id)
+    else:
+        query = query.filter_by(student_id=require_own_student(db,user).id).order_by(StudentCommunityAction.id.desc())
+    return [dict(_action_result(r), reason=r.reason) if user.is_manager else _action_result(r)
+            for r in db.scalars(query.limit(100))]
+
+
+def review_action(db,user,key,data):
+    from deps import require_own_student
+    from utils import now
+    row = db.get(StudentCommunityAction, key, with_for_update=True, populate_existing=True)
+    outcome = data.get("outcome")
+    if not row:
+        raise ApiError("记录不可用", http_status=404)
+    if outcome == "withdrawn":
+        if not user.is_student or row.student_id != require_own_student(db,user).id:
+            raise ApiError("仅提交人可撤回", http_status=403)
+    elif not user.is_manager:
+        raise ApiError("仅负责人可处理", http_status=403)
+    if row.status != "pending":
+        raise ApiError("该记录已处理", http_status=409)
+    if outcome != "withdrawn":
+        permitted = ("corrected", "dismissed") if row.action == "correct" else ("hidden", "dismissed")
+        result = data.get("result")
+        if outcome not in permitted or not isinstance(result,str) or not 1 <= len(result.strip()) <= 300:
+            raise ApiError("需选择有效结果并填写可供学生查看的说明", http_status=400)
+        from services.memory_service import _contains_pii
+        if _contains_pii(result):
+            raise ApiError("请移除处理说明中的个人联系方式或证件信息", http_status=400)
+        model = {"post":StudentLifeForumPost,"reply":StudentLifeForumReply,"guide":OverseasLifeKnowledge}[row.target_type]
+        target = db.get(model, row.target_id, with_for_update=True, populate_existing=True)
+        if outcome == "corrected" and (not target or not target.update_time or target.update_time <= row.create_time):
+            raise ApiError("指南尚未更新，无法确认已纠正", http_status=409)
+        audit_write_or_raise(user.id,"student_community_action","StudentCommunityAction",
+                             {"id":key,"outcome":outcome})
+        if outcome == "hidden" and target:
+            target.status = 0
+        row.reviewed_by = user.id
+        row.result = result.strip()
+    row.status = outcome
+    row.reviewed_at = now()
+    db.commit()
+    return _action_result(row)

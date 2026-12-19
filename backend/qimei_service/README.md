@@ -169,7 +169,10 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 - **兴趣列表**：`GET /life/interests`（学生本人 / 工作人员筛选）。
 - **政策/视频维护**：`GET /life/policies`、`GET /life/videos`；后台 `GET/POST/PUT/DELETE /admin/policies`、`/admin/videos`。
 - **教师维护知识**：`POST /life/knowledge`、`PUT /life/knowledge/{id}`、`DELETE /life/knowledge/{id}`；顾问只读。
-- **同学社区** `GET/POST /life/forum/posts` 默认私密。公开内容使用昵称，隐藏账号和 IP 属地。`POST /life/community-actions` 提交举报、屏蔽或纠错。
+- **同学社区** `GET/POST /life/forum/posts` 新帖仅开放，删除返回 deleted。拒绝新建私密帖和修改可见性。历史私密帖仅本人可看、可删除，不自动公开。发帖仍须通过审核。公开内容使用昵称，隐藏账号和 IP 属地。`POST /life/community-actions` 提交举报、屏蔽或纠错。
+- **私聊设置** 以下路径均以 `/api/qimei/life/forum/private` 开头。GET 和 PATCH `/settings` 读取及局部更新 enabled（默认 true）、anti_harassment（默认 false）、show_online（默认 true）。关闭私聊时双方不能发送，保留历史。防骚扰开启后，陌生人只能发一条，等对方回复才能继续。已读或解除拉黑不重置该限制。
+- **私聊联系** GET 和 POST `/contact/{post或reply}/{编号}` 用于从开放帖子或回复查询联系权限、发送首条消息。消息体为 content。GET 和 POST `/{学生编号}/messages` 查询和发送，查询支持 limit 和 before_id。GET `/conversations` 返回未读数等信息。POST `/{学生编号}/read` 提交本人收到的 message_id，已读进度只前进。
+- **在线与拉黑** POST `/presence` 传 online 布尔值，建议前台每 30 秒一次，90 秒无心跳视为离线。对方曾发消息给本人且允许展示时才显示在线状态。GET `/blocks` 查询自己的黑名单，PUT 和 DELETE `/blocks/{学生编号}` 拉黑或解除，任一方拉黑后双方不能私聊。复用社区屏蔽，解除只作用于本人的记录。仅提供后端接口。
 - **资料与私信** 公开资料和已登录的私信接口分开处理。私信保留既有持久化机制，访问需要校验当事人。
 - **所在地区** 不向公网发送 IP 进行定位。紧急求助须以学生当下所在地为依据。
 
@@ -246,7 +249,12 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 
 **对公共表的唯一结构改动**（幂等补列，不改他人代码/文件）：`student_psych_alert` 增加 `is_false_positive`、`emotion_degree`、`handover_user_id`、`handover_role`、`handover_at`；`student_psych_profile` 增加 `emotion_degree` 与定时推送去重时间列；`academic_deadline` 增加 `country`、`exam_name`；`student_psych_record` 增加 `emotion_degree`、`source`、`session_id`、`message_id`；`student_notify_outbox` 增加 `is_read`、`read_at`。
 
-**跨组依赖（不直接写别人库表，全部走约定接口 + Mock 降级）**：
+**跨组依赖**
+
+正式联调前先核实各服务地址和接口，再通过进程环境设置 `MOCK_BASE_SERVICES=false`。将 `QIMEI_AUDIT_SYSTEM_OPERATOR_ID` 设为获批的定时任务专用 sys_user 正整数编号。未配置或非法时拦截需要系统审计的召回、提醒等操作，人工操作仍使用本人编号。禁止填入任意学生、顾问或管理员编号。
+
+正式请求遇到对端模拟或降级回执时，审计阻断写入，通知和 CRM 保留待核实状态，模型按调用约定回退或报错。只有确认对端真实受理并核实最终结果才能完成验收。
+
 | 依赖方 | 用途 | 约定接口 | 当前状态 |
 |---|---|---|---|
 | 俊钦（审计） | 写操作审计校验 | `POST /api/junjie/audit/check` | 默认 Mock 通过 |
@@ -272,7 +280,7 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 
 - 格式：Dify DSL 0.1.5，`advanced-chat`（Chatflow）；导入方式与说明见 `dify/README.md`。
 - 学生登录后使用 `POST /api/qimei/chat/messages`，首轮只传 content，续聊传前一轮返回的 session_id。会话关闭后不能继续发送。历史和反馈要求消息、会话、学生三者一致。
-- Dify 仅用于显式开启的隔离演示。学生通过 `POST /api/qimei/chat/dify/bindings` 获取短时绑定码，工作流用服务密钥调用 `POST /api/qimei/chat/dify/messages`，并可将开始表单的 `language`（auto/zh/en/de/fr/ja/ko/es/it/pt/ru）透传后端实现多语言输入与回复。解析后端回复后，由第二个模型节点结合学生本轮问题和 Dify 最近对话上下文做二次审核，再展示最终回复；审核模型默认 `langgenius/deepseek/deepseek` / `deepseek-v4-flash`，可在导入后按工作区模型重选。审核节点不接收绑定码或登录令牌，不写业务数据。不得保存固定学生登录凭证。绑定依赖单进程内存，配置、有效期和限制见同目录的 Dify 说明。
+- Dify 仅用于显式开启的隔离演示。学生通过 `POST /api/qimei/chat/dify/bindings` 获取短时绑定码，工作流用服务密钥调用 `POST /api/qimei/chat/dify/messages`，并可将开始表单的 `language`（auto/zh/en/de/fr/ja/ko/es/it/pt/ru，auto/zh 默认中文）透传后端实现多语言输入与回复。解析后端回复后，由第二个模型节点结合学生本轮问题和 Dify 最近对话上下文做二次审核，再经“清理审核输出”代码节点去掉 `<think>` 推理标记与 HTML 注释后展示最终回复；审核模型默认 `langgenius/deepseek/deepseek` / `deepseek-v4-flash`，可在导入后按工作区模型重选。审核节点不接收绑定码或登录令牌，不写业务数据。不得保存固定学生登录凭证。绑定依赖单进程内存，配置、有效期和限制见同目录的 Dify 说明。
 - 从仓库根目录运行 `python -B -X utf8 backend/qimei_service/scripts/test_chat_isolation.py`。核对两名学生各三轮问答、本人历史、反馈范围、过期与停用账号。
 
 ## 9. 测试与验收
@@ -314,11 +322,38 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 ### 2026-12-18 记忆与业务流程联调说明
 
 - 版本依赖包括 student_chat_session.memory_after_id 和 student_chat_message.memory_excluded 两个可空字段。前者只保留遗忘边界，后者让关怀及关闭记忆期间的消息跳过后续整理。已有消息未标记时继续检查归属、类型和敏感信息。部署前须在授权副本按 migrations.py 演练补列，单独确认备份及旧版本回滚兼容性。
-- DELETE /api/qimei/chat/memories 清空本人长期记忆与摘要，保留聊天原文。拒绝、替换或删除单项时，清除包含原文或来源消息的会话摘要及近期上下文，其他独立长期记忆继续有效。重新整理从清除时的最新消息之后开始。仅以原文匹配无法辨认所有改写形式。
+- DELETE /api/qimei/chat/memories 清空本人长期记忆与摘要，保留聊天原文。拒绝、替换或删除单项时，将来源消息和直接引用标记为不参与记忆，重建相关摘要，保留其他可用对话。仅全量清空推进整个会话的遗忘水位。仅以原文匹配无法辨认所有改写形式。
 - 本地可保留的个人事实和业务流程槽位不等于允许传给外部模型的信息。通用问答过滤受控业务、求助与健康内容，避免发送原始槽位。规则不能替代人工隐私评估，真实数据联调前核对 QIMEI_PUBLIC_MODEL_ENABLED 与 QIMEI_MEMORY_EXTERNAL_ENABLED。关闭外部记忆时只走公开问法。
-- 报考要素齐全后一次确认即可登记。多请求可按编号选择一项，进入预览或补全，其他事项须重新提出。只改关怀频率时保留原有免打扰设置，未设时段时起止同为 0 表示关闭免打扰。
+- 报考要素齐全后一次确认即可登记。多请求可按编号选择一项，进入预览或补全，其他事项在同一会话的有效期内可用“继续下一项”预览。“放弃全部”清除未办事项，不撤回已提交记录。只改关怀频率时保留原有免打扰设置，未设时段时起止同为 0 表示关闭免打扰。
 - 邮件已读只接受学生本人，重复操作沿用第一次回执。本人补件任务已完成后被退回会重新打开，保留旧版与原因。收件通知仅提示登录查看，不带邮件正文。
 - 在独立测试环境从服务目录执行 python -B -X utf8 scripts/test_context_memory.py 和 python -B -X utf8 scripts/eval_memory.py --json。评测使用合成数据，未调用真实外部模型，不加 --usage-log。实际通过数以最新运行结果为准。
 
 - 交接接收时先核验接收人、获取审计回执，再同步原顾问的有效顾问角色、在办任务与相关申请。原角色保留为 inactive，其他独立角色不受影响。沉默召回按更新后的服务团队选人。
 - 生活指南列表与详情采用同一复核规则。复核资料来自 student_knowledge_evidence，topic 采用 guide:<指南编号>，country 和 excerpt 须匹配指南地区和正文，school、project、intake 留空。只展示有效且同版一致的来源。无证据为 pending_review，证据冲突为 conflict。资料更新日期不能用作复核日期。
+
+### 2026-12-19 学生后端补齐与联调
+
+以下接口均以 /api/qimei 为前缀。上线前在授权副本验证 NEW_TABLES 中的 student_offer_change 和 student_community_action 的 result、reviewed_by、reviewed_at 三列。旧实例未升级前不能使用新接口。若需回退，先停止新写入，保留待处理记录和新增列，再切回兼容版本。不得对共享库直接运行测试或自动迁移。
+
+- GET /workspace/guardians 返回 scope_options 和 student_entries。通知解析的 destination 包含集合路径和 object_id，读取时仍检查当前权限与版本。文书 comparison 仅比较同学生同类型的上版正文，纯附件和过长正文需人工比对。分析摘要的计算方式变化后旧分析需复核。
+- POST /lifecycle/offers/{offer_id}/changes 接收 decision（accept 或 decline）、revision。先预览，再加 confirmed=true 登记。GET /lifecycle/offer-changes 查看本人历史，POST /lifecycle/offer-changes/{key}/withdraw 撤回。负责人 GET /admin/offer-changes 查看待审，POST /admin/offer-changes/{key}/review 提交 action（approve 或 reject）及 reference。只更新内部决定及关联行前待办。
+- GET /life/community-actions 查看本人记录，POST /life/community-actions/{key}/withdraw 撤回。负责人 GET /admin/community-actions 查看待审，POST /admin/community-actions/{key}/review 传 outcome（帖子与回复可 hidden，指南更新后可 corrected，两类均可 dismissed）与学生可见 result。列表最多 100 条。公开发布开关保持原配置。
+- 成绩只读。检测到 publication_status 时识别 published、unpublished、absent、source_error、unknown，其余值按待核实处理。旧表无该列时保留原数值含零分。无 synced_at 时不推算同步时间。升学规划查询增加 ielts、major、intake，课程 tags 可选约定示例为“最低雅思:6.5”“本科专业:计算机”“入学季:2027秋”，只作预筛。
+- POST /chat/memories/{memory_id}/correct 先提交 content 预览，再提交相同正文及布尔 confirmed=true。仅更正本人有效记忆，返回 supersedes_id，保留原有效期。待确认候选所在会话的摘要与最近对话停止注入外部模型，仍可本地使用。多意图只在同一会话保存待办，不主动执行。reply_language 表明回复正文语言，英德日仅对已配置的固定结果本地化，其他情况保留中文。
+- 独立验证命令为 python -B -X utf8 -m unittest discover -s scripts -p "test_*.py" 和 python -B -X utf8 scripts/eval_memory.py --json。脚本使用合成数据，不能据此确认真实回执。
+
+### 2026-12-19 待联调项与记忆边界
+
+- 负责人 GET /api/qimei/admin/recall-receipts 查看当前轮未知回执，最多 100 条。POST /api/qimei/admin/recall-receipts/{event_id}/reconcile 提交核对凭据 reference 和 outcome。已发送使用 sent 并带正整数 log_id，明确未受理使用 not_accepted 且不带 log_id。只有中心受理或结果未知时不可认定送达。单次核对不发送通知，重复、改派、学生已回复、凭据冲突均拒绝。前两次学生召回补登成功后从核对时间重新计算一天。未受理按原轮次重试间隔重新扫描，不会直接升级。
+- 工作人员的营销线索列表、手动推送受学生归属和有效同意限制。退订后旧待处理记录不因重新授权而恢复。此规则仅约束 qimei 端，不能替代 CRM 端撤回。已转交内容的下游处理仍须核实。报考改期冲突返回 409，同一登记重复撤销返回原结果。
+- 知识与指南先定位已复核的最新版本，再判断有效期，不回退到被替代的旧版本。跨多个入学季的单次问法需补充范围。公开网页仅用于隔离验证，生产证据需正式复核。
+- “先别记”等明确要求排除本轮记忆、候选、摘要和通用模型兜底，保留业务聊天记录。明确“记住我的目标院校改为…”且旧目标唯一时替换旧值。自然陈述产生候选，确认后才替换。目标专业、国家、入学季同理。多校并申不依靠此规则自动删除。异步收尾校验来源、归属与正文一致性，去重分页覆盖长历史。
+- 本次不新增数据库字段或调整外部服务配置。隔离环境通过不等于已部署，正式联调前确认服务版本、测试账号、外部回执与资料审批。用 python -B -X utf8 -m unittest discover -s scripts -p "test_*.py" -v 和 python -B -X utf8 scripts/eval_memory.py --json 复测。
+
+#### 统一认证和模型适配联调
+
+正式登录路径复用 backend/shared/auth_client.py。在服务的隔离 Python 环境中确认 httpx 和 python-dotenv 可用。此次仅在临时测试目录验证了 httpx 0.29.0、python-dotenv 1.2.4。部署前核对实际运行环境，不要把临时依赖目录作为线上路径。身份不一致、未授权或返回演示身份均拒绝，认证服务失联返回 503。模型调用继续遵循原有开关，补充英德日常见成绩、申请、付款等本地限制。响应正文须为非空文本，异常用量字段不应中断聊天。上述验证使用合成身份和回环 HTTP，对端正式服务未验收。
+
+#### 本人转人工进度
+
+学生 GET /api/qimei/chat/handovers 查看本人主动发起的最近 50 条转人工请求。按 handover_id 关联聊天返回的转接编号。dispatch_status 为通知状态，is_mock 为真时仅在模拟环境留痕。status 为办理状态，pending 表示尚未接单，accepted 与 closed 分别对应实际接单、关闭。无接收人显示 unassigned，缺少送达证据显示 unknown。此查询不暴露内部预警、接收人、求助原文或通知正文。

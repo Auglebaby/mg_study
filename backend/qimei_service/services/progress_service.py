@@ -659,6 +659,29 @@ def scan_guardian_pending(db: Session, current=None) -> dict:
     return {"reopened": reopened}
 
 
+def _comparison(db, row):
+    from difflib import SequenceMatcher
+    result = {"changes": [], "available": False}
+    if not row.previous_id or row.status == "ai_draft":
+        return result
+    previous = db.get(StudentDocument, row.previous_id)
+    if (not previous or previous.student_id != row.student_id or previous.doc_type != row.doc_type
+            or previous.status == "ai_draft" or previous.version_no >= row.version_no):
+        return result
+    result.update(previous_version=previous.version_no, attachment_changed=previous.file_url != row.file_url)
+    left, right = previous.content or "", row.content or ""
+    if not (left or right) or len(left) + len(right) > 100000:
+        result["reason"] = "仅附件或正文过长，请核对原件"
+        return result
+    a, b = left.splitlines(), right.splitlines()
+    result["available"] = True
+    for action, i, j, k, end in SequenceMatcher(None, a, b).get_opcodes():
+        if action != "equal":
+            result["changes"].append({"action":action, "old_line":i+1, "new_line":k+1,
+                                      "before":a[i:j], "after":b[k:end]})
+    return result
+
+
 def doc_to_dict(db: Session, row: StudentDocument) -> dict[str, Any]:
     uploader = db.get(SysUser, row.uploaded_by) if row.uploaded_by else None
     confs = db.scalars(
@@ -677,6 +700,9 @@ def doc_to_dict(db: Session, row: StudentDocument) -> dict[str, Any]:
         "content": row.content,
         "file_url": row.file_url,
         "change_note": row.change_note,
+        "generation_source": "ai" if row.ai_generated else "manual",
+        "published": row.status != "ai_draft",
+        "comparison": _comparison(db, row),
         "previous_id": row.previous_id,
         "is_current": bool(row.is_current),
         "status": row.status,
@@ -741,6 +767,8 @@ def list_documents(
         .where(StudentDocument.student_id.in_(ids), StudentDocument.is_current == 1)
         .order_by(StudentDocument.id.desc())
     )
+    if user.is_student or user.is_guardian:
+        stmt = stmt.where(StudentDocument.status != "ai_draft")
     if status:
         stmt = stmt.where(StudentDocument.status == status)
     rows = db.scalars(stmt).all()

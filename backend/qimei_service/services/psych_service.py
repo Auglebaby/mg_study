@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from clients import audit_write_or_raise, llm_invoke, notify_send
 from config import settings
-from deps import AuthUser, can_access_student
+from deps import AuthUser, can_access_student, require_own_student
 from exceptions import ApiError
 from models import (
     ApplicationProgress,
@@ -18,11 +18,11 @@ from models import (
     StudentGuardianAuthorization,
     StudentHighRiskAlert,
     StudentHumanHandover,
+    StudentNotifyOutbox,
     StudentInfo,
     StudentPsychAlert,
     StudentPsychProfile,
     StudentPsychRecord,
-    StudentScore,
     SysRole,
     SysUser,
     WellbeingContent,
@@ -689,30 +689,27 @@ def student_overviews(db: Session, user: AuthUser) -> list[dict[str, Any]]:
 # 新需求：情绪关键词追问（先查最近成绩）、情绪记录后台、7 天沉默召回
 # ============================================================
 def recent_score_check(db: Session, student: StudentInfo) -> dict[str, Any]:
-    rows = db.scalars(
-        select(StudentScore)
-        .where(StudentScore.student_id == student.id)
-        .order_by(StudentScore.create_time.desc(), StudentScore.id.desc())
-    ).all()
-    scored = [r for r in rows if r.score is not None]
+    from services.academic_service import score_rows
+    scored = sorted((r for r in score_rows(db, student.id) if r["score"] is not None),
+                    key=lambda r: (r["create_time"] or "", r["id"]), reverse=True)
     latest = scored[0] if scored else None
     previous = scored[1] if len(scored) > 1 else None
-    latest_score = float(latest.score) if latest else None
-    previous_score = float(previous.score) if previous else None
+    latest_score = float(latest["score"]) if latest else None
+    previous_score = float(previous["score"]) if previous else None
     return {
         "has_scores": bool(scored),
         "count": len(scored),
         "latest": {
-            "course_name": latest.course_name,
+            "course_name": latest["course_name"],
             "score": latest_score,
-            "semester": latest.semester,
+            "semester": latest["semester"],
         }
         if latest
         else None,
         "previous": {
-            "course_name": previous.course_name,
+            "course_name": previous["course_name"],
             "score": previous_score,
-            "semester": previous.semester,
+            "semester": previous["semester"],
         }
         if previous
         else None,
@@ -1129,11 +1126,18 @@ TARGET_VIEW = {
 }
 
 
+def _staff_recipient(db: Session, user: SysUser | None) -> bool:
+    if not user or user.user_type not in ("employee", "admin") or user.status not in ("normal", "active"):
+        return False
+    role = db.get(SysRole, user.role_id) if user.role_id else None
+    return not role or role.role_code not in ("student", "parent", "guardian", "guardian_parent")
+
+
 def resolve_handover_target(db: Session, student: StudentInfo) -> tuple[SysUser | None, str | None]:
     """返回 (接收人, 角色)：负责老师 → 负责顾问（申请进度 handler_id）→ 管理员/经理兜底。"""
     if student.class_teacher_id:
         teacher = db.get(SysUser, student.class_teacher_id)
-        if teacher is not None and (teacher.status or "normal") == "normal":
+        if _staff_recipient(db, teacher):
             return teacher, "teacher"
 
     handler_id = db.scalar(
@@ -1147,10 +1151,12 @@ def resolve_handover_target(db: Session, student: StudentInfo) -> tuple[SysUser 
     )
     if handler_id:
         consultant = db.get(SysUser, handler_id)
-        if consultant is not None and (consultant.status or "normal") == "normal":
+        if _staff_recipient(db, consultant):
             return consultant, "consultant"
 
-    rows = db.scalars(select(SysUser).where(SysUser.status == "normal").order_by(SysUser.id)).all()
+    rows = [row for row in db.scalars(select(SysUser).where(
+        SysUser.user_type.in_(("employee", "admin")), SysUser.status.in_(("normal", "active"))
+    ).order_by(SysUser.id)) if _staff_recipient(db, row)]
     for row in rows:
         if row.user_type == "admin":
             return row, "manager"
@@ -1197,7 +1203,7 @@ def open_handover(
     notify_role: str | None = None,
 ) -> dict[str, Any]:
     """创建人工转接并通知接收人。返回 {handover_id, target_id, target_name, target_role, notified}。"""
-    if notify_user is not None:
+    if notify_user is not None and _staff_recipient(db, notify_user):
         target, role = notify_user, notify_role or "teacher"
     else:
         target, role = resolve_handover_target(db, student)
@@ -1276,6 +1282,43 @@ def handover_to_dict(db: Session, row: StudentHumanHandover) -> dict[str, Any]:
         "closed_at": row.closed_at.isoformat(sep=" ") if row.closed_at else None,
         "create_time": row.create_time.isoformat(sep=" ") if row.create_time else None,
     }
+
+
+def my_handovers(db: Session, user: AuthUser) -> list[dict]:
+    """只向本人展示主动发起的转人工进度，不返回原话、内部告警、接收人或通知正文。"""
+    if not user.is_student:
+        raise ApiError("仅学生本人可查看转人工进度", http_status=403)
+    student = require_own_student(db, user)
+    request, notice = StudentHumanHandover, StudentNotifyOutbox
+    rows = db.execute(select(
+        request.id, request.status, request.handover_user_id, request.create_time,
+        request.accepted_at, request.closed_at
+    ).where(request.student_id == student.id, request.source_type == "manual")
+        .order_by(request.id.desc()).limit(50)).all()
+    if not rows:
+        return []
+    receipts = {}
+    for receipt in db.execute(select(
+        notice.related_id, notice.user_id, notice.status, notice.is_mock
+    ).where(notice.related_type == "student_human_handover",
+            notice.notification_type == "human_handover",
+            notice.related_id.in_([r.id for r in rows])).order_by(notice.id.desc())):
+        receipts.setdefault((receipt.related_id, receipt.user_id), receipt)
+
+    result = []
+    for row in rows:
+        receipt = receipts.get((row.id, row.handover_user_id))
+        dispatch = "unassigned" if row.handover_user_id is None else "unknown"
+        if receipt and receipt.status in ("sent", "failed", "accepted", "not_accepted"):
+            dispatch = receipt.status
+        result.append({
+            "handover_id": row.id, "status": row.status, "dispatch_status": dispatch,
+            "is_mock": bool(receipt.is_mock) if receipt else None,
+            "created_at": row.create_time.isoformat() if row.create_time else None,
+            "accepted_at": row.accepted_at.isoformat() if row.accepted_at else None,
+            "closed_at": row.closed_at.isoformat() if row.closed_at else None,
+        })
+    return result
 
 
 def list_handovers(db: Session, user: AuthUser, *, status: str | None = None, source_type: str | None = None) -> list[dict[str, Any]]:

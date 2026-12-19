@@ -21,6 +21,7 @@ logger = logging.getLogger("qimei.migrations")
 
 # 已有表需要补充的列（齐镁 Owner 表 + 本服务自建旧表），启动时自动 ALTER
 EXTRA_COLUMNS: dict[str, dict[str, str]] = {
+    "student_community_action": {"result": "VARCHAR(300)", "reviewed_by": "BIGINT", "reviewed_at": "DATETIME"},
     "student_chat_message": {"memory_excluded": "INT"},
     "student_chat_session": {"preferred_language": "VARCHAR(16)", "memory_after_id": "BIGINT"},
     "student_application_task": {"origin_key": "VARCHAR(80)"},

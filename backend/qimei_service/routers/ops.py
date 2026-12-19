@@ -436,3 +436,39 @@ def child_overview(
     if "fees" in scopes:
         data["fees"] = fee_service.fees_overview(db, student.id)
     return ok(data)
+
+
+@router.get("/offer-changes")
+def offer_changes_list(user=Depends(require_manager), db=Depends(get_db)):
+    from services.offer_changes import history
+    return ok({"items":history(db,user)})
+
+
+@router.post("/offer-changes/{key}/review")
+def review_offer_change(key: int, body: dict, user=Depends(require_manager), db=Depends(get_db)):
+    from services.offer_changes import finish
+    return ok(finish(db,user,key,body.get("action"),body))
+
+
+@router.get("/community-actions")
+def moderation_queue(user=Depends(require_manager), db=Depends(get_db)):
+    from services.life_service import action_history
+    return ok({"items":action_history(db,user)})
+
+
+@router.post("/community-actions/{key}/review")
+def review_community_action(key: int, body: dict, user=Depends(require_manager), db=Depends(get_db)):
+    from services.life_service import review_action
+    return ok(review_action(db,user,key,body))
+
+
+@router.get("/recall-receipts")
+def unresolved_recall_receipts(user=Depends(require_manager), db=Depends(get_db)):
+    from services.recall_service import unresolved
+    return ok({"items": unresolved(db, user)})
+
+
+@router.post("/recall-receipts/{event_id}/reconcile")
+def reconcile_recall_receipt(event_id: int, body: dict, user=Depends(require_manager), db=Depends(get_db)):
+    from services.recall_service import reconcile
+    return ok(reconcile(db, user, event_id, body))

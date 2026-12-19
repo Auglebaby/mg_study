@@ -58,13 +58,19 @@ def _post_json(url: str, payload: dict[str, Any]) -> dict[str, Any]:
 # ------------------------------------------------------------
 # 审计
 # ------------------------------------------------------------
-def _receipt(result: Any) -> dict[str, Any]:
+def _receipt(result: Any, *, expected_code: int = 0) -> dict[str, Any]:
     # bool 是 int 的子类，不能让 false 冒充业务码 0。
-    if not isinstance(result, dict) or type(result.get("code")) is not int or result["code"] != 0:
+    if not isinstance(result, dict) or type(result.get("code")) is not int or result["code"] != expected_code:
         raise ValueError("业务码无效")
     data = result.get("data")
     if not isinstance(data, dict) or not data or result.get("success", True) is not True:
         raise ValueError("回执无效")
+    # 对端可在降级时同时给出 code=0、业务编号和模拟成功标记。
+    for part in (result, data):
+        if any(part.get(flag, False) is not False for flag in ("mock", "is_mock", "degraded")):
+            raise ValueError("模拟或降级回执")
+        if any(str(part.get(key, "")).strip().lower() == "mock" for key in ("source", "audit_source")):
+            raise ValueError("模拟来源")
     return data
 
 
@@ -101,10 +107,21 @@ def audit_check(
             "audit_reason": "[MOCK] 本地演示自动通过",
             "audit_log_id": None,
         }
+    if operator_id == "system":
+        value = settings.audit_system_operator_id
+        if not (value.isascii() and value.isdecimal() and len(value) <= 19 and _valid_id(int(value))):
+            logger.error("定时审计缺少有效的 QIMEI_AUDIT_SYSTEM_OPERATOR_ID")
+            raise AuditError("定时任务未配置有效审计账号，写入已拦截", code=5000, http_status=503)
+        body["operator_id"] = int(value)
     try:
         result = _post_json(
             settings.junjie_base_url.rstrip("/") + "/api/junjie/audit/check", body
         )
+        if isinstance(result, dict) and result.get("code") == 4003:
+            denial = _receipt(result, expected_code=4003)
+            if denial.get("audit_status") == "rejected":
+                return {"audit_status": "rejected", "audit_reason": "操作未通过审计校验"}
+            raise ValueError("审计未放行")
         data = _receipt(result)
         status = data.get("audit_status")
         if status == "rejected":
@@ -164,13 +181,14 @@ def llm_invoke(
         )
         data = _receipt(result)
         reply = data.get("reply")
-        if reply:
+        if (isinstance(reply, str) and reply.strip() and data.get("success", True) is True
+                and type(data.get("is_fallback", False)) is bool):
             return {
                 "reply": reply,
                 "model_used": data.get("model_used", "lvqing"),
                 "is_fallback": data.get("is_fallback", False),
             }
-        raise ValueError("LLM 返回为空")
+        raise ValueError("LLM 未返回有效文本")
     except Exception as exc:  # noqa: BLE001
         logger.warning("LLM 服务不可用 (%s)", type(exc).__name__)
         if allow_fallback:
@@ -271,7 +289,9 @@ def deepseek_chat(
         content = ""
         if choices:
             message = choices[0].get("message") or {}
-            content = str(message.get("content") or "").strip()
+            raw_content = message.get("content")
+            if isinstance(raw_content, str):
+                content = raw_content.strip()
         if not content:
             raise ValueError("DeepSeek 返回为空")
         return {

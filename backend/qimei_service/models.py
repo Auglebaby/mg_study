@@ -1304,6 +1304,22 @@ class StudentLifeForumReply(Base):
     update_time: Mapped[datetime] = _ut()
 
 
+class StudentForumChatSetting(Base):
+    __tablename__ = "student_forum_chat_setting"
+    student_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("1"))
+    anti_harassment: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
+    show_online: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("1"))
+    last_seen: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class StudentForumChatRead(Base):
+    __tablename__ = "student_forum_chat_read"
+    student_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    peer_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    read_through_id: Mapped[int] = mapped_column(BigInteger)
+
+
 class StudentForumPrivateMessage(Base):
     """生活社区同学之间的一对一私信：仅收发双方可查看，同时归档到本机磁盘文件永久保存。"""
 
@@ -1451,8 +1467,26 @@ class StudentCarePreference(Base):
     update_time: Mapped[datetime] = _ut()
 
 
+class StudentOfferChange(Base):
+    __tablename__ = "student_offer_change"
+    id: Mapped[int] = _id()
+    student_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    offer_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    original: Mapped[str] = mapped_column(String(16))
+    requested: Mapped[str] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    reference: Mapped[str | None] = mapped_column(String(120))
+    reviewed_by: Mapped[int | None] = mapped_column(BigInteger)
+    create_time: Mapped[datetime] = _ct()
+    update_time: Mapped[datetime] = _ut()
+
+
 class StudentCommunityAction(Base):
     __tablename__ = "student_community_action"
+    result: Mapped[str | None] = mapped_column(String(300))
+    reviewed_by: Mapped[int | None] = mapped_column(BigInteger)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime)
     id: Mapped[int] = _id()
     student_id: Mapped[int] = mapped_column(BigInteger,index=True)
     action: Mapped[str] = mapped_column(String(16))
@@ -1483,7 +1517,7 @@ class StudentKnowledgeEvidence(Base):
 
 NEW_TABLES = [
     StudentKnowledgeEvidence,
-    StudentCarePreference, StudentCommunityAction,
+    StudentCarePreference, StudentCommunityAction, StudentOfferChange,
     StudentDecision,
     StudentChatSession,
     StudentChatMessage,
@@ -1535,7 +1569,7 @@ NEW_TABLES = [
     # 生活支持学生社区（贴吧式）
     StudentLifeForumPost,
     StudentLifeForumReply,
-    StudentForumPrivateMessage,
+    StudentForumPrivateMessage, StudentForumChatSetting, StudentForumChatRead,
     # 学生助手知识检索：海外院校知识库
     OverseasSchoolKnowledge,
     # 学生智能助手关怀优化：大模型调用台账、知识缺口、回复反馈

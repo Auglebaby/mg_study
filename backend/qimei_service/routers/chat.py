@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 from sqlalchemy.orm import Session
 
 from db import get_db
@@ -52,6 +52,12 @@ def send_message(
             client_ip=_client_ip(request),
         )
     )
+
+
+@router.get("/handovers")
+def my_handovers(user: AuthUser = Depends(require_student_user), db: Session = Depends(get_db)):
+    from services import psych_service
+    return ok({"items": psych_service.my_handovers(db, user)})
 
 
 @router.get("/popular-questions")
@@ -117,6 +123,18 @@ def confirm_memory(
     """学生确认一条待确认候选记忆（确认后才可被检索与注入）。"""
     student = require_own_student(db, user)
     return ok(memory_service.confirm_memory(db, student.id, memory_id))
+
+
+class Correction(BaseModel):
+    content: str
+    confirmed: StrictBool = False
+
+
+@router.post("/memories/{memory_id}/correct")
+def correct_memory(memory_id: int, body: Correction, user: AuthUser = Depends(require_student_user),
+                   db: Session = Depends(get_db)):
+    student = require_own_student(db, user)
+    return ok(memory_service.correct_memory(db, student.id, memory_id, body.content, body.confirmed))
 
 
 @router.post("/memories/{memory_id}/reject")

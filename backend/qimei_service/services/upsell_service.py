@@ -62,6 +62,13 @@ def _student_contact(db: Session, student: StudentInfo) -> str | None:
 # ============================================================
 # 同意与退订
 # ============================================================
+def _lock_consent(db: Session, student_id: int):
+    # 同一学生的授权、退订、创建和重试使用统一锁顺序。无授权记录时也能串行化。
+    db.scalar(select(StudentInfo.id).where(StudentInfo.id == student_id).with_for_update())
+    return db.scalar(select(StudentUpsellConsent).filter_by(student_id=student_id)
+                     .with_for_update().execution_options(populate_existing=True))
+
+
 def _get_consent_row(db: Session, student_id: int) -> StudentUpsellConsent | None:
     return db.scalar(
         select(StudentUpsellConsent).where(StudentUpsellConsent.student_id == student_id)
@@ -95,10 +102,12 @@ def set_consent(
         "StudentUpsellConsent",
         {"student_id": student.id, "consent": consent, "contact_preference": contact_preference},
     )
-    row = _get_consent_row(db, student.id)
+    row = _lock_consent(db, student.id)
     if row is None:
         row = StudentUpsellConsent(student_id=student.id, consent=0)
     row.consent = 1 if consent else 0
+    if not consent:
+        row.last_prompt_time = now()
     if contact_preference is not None:
         row.contact_preference = contact_preference
     db.add(row)
@@ -122,7 +131,7 @@ def set_consent(
             select(StudentUpsellLead).where(
                 StudentUpsellLead.student_id == student.id,
                 StudentUpsellLead.status.in_(("pending_consent", "pending_push", "waiting_api", "push_failed")),
-            )
+            ).with_for_update().execution_options(populate_existing=True)
         ).all()
         for lead in pending:
             lead.status = "opted_out"
@@ -150,7 +159,10 @@ def _course_to_dict(c: CourseProject, reason: str) -> dict[str, Any]:
     }
 
 
-def recommend_projects(db,student,*,limit=3,current_degree=None,target_degree=None,stage=None,country=None):
+def recommend_projects(db,student,*,limit=3,current_degree=None,target_degree=None,stage=None,country=None,
+                       ielts=None, intake=None, major=None):
+    if ielts is not None and (type(ielts) not in (int,float) or not 0 <= ielts <= 9 or ielts*2 != int(ielts*2)):
+        raise ApiError("请核对雅思分数", http_status=400)
     fields={"current_degree":current_degree,"target_degree":target_degree,"stage":stage,"country":country}
     missing=[k for k,v in fields.items() if not v or not v.strip()]
     items=[]
@@ -167,7 +179,42 @@ def recommend_projects(db,student,*,limit=3,current_degree=None,target_degree=No
                     or any(f"不招{v}" in audience for v in (current_degree,stage))):
                 continue
             item=_course_to_dict(c,f"项目面向{current_degree}{stage}学生，目的地为{country}，目标为{target_degree}")
-            item["pending_checks"]=["语言要求","成绩要求","入学季","院校最终资格"]
+            # 只执行目录明示的条件，缺字段或矛盾时保留待核实状态。
+            criteria = {}
+            for tag in tags:
+                key, sep, value = tag.replace("：",":").partition(":")
+                if sep and value.strip() and key in ("最低雅思","入学季","本科专业"):
+                    criteria.setdefault(key, set()).add(value.strip())
+            pending = ["成绩要求","院校最终资格"]
+            checked = []
+            if "最低雅思" not in criteria:
+                pending.append("语言要求")
+            else:
+                options = criteria["最低雅思"]
+                try:
+                    floor = float(next(iter(options)))
+                except ValueError:
+                    floor = -1
+                if len(options)!=1 or not 0 <= floor <= 9 or floor*2 != int(floor*2):
+                    pending.append("语言门槛待目录复核")
+                elif ielts is None:
+                    pending.append("雅思")
+                elif ielts < floor:
+                    continue
+                else:
+                    checked.append("雅思")
+            mismatch = False
+            for key,value in (("入学季",intake), ("本科专业",major)):
+                if not value or key not in criteria:
+                    pending.append(key)
+                elif value not in criteria[key]:
+                    mismatch = True
+                else:
+                    checked.append(key)
+            if mismatch:
+                continue
+            item.update(pending_checks=pending, checked=checked,
+                        criteria={k:sorted(v) for k,v in criteria.items()}, eligibility="pending_verification")
             items.append(item)
             if len(items)>=min(max(1,limit),10):
                 break
@@ -203,6 +250,8 @@ def _audit_push(user: AuthUser, lead: StudentUpsellLead) -> None:
 
 
 def _push_lead(db: Session, lead: StudentUpsellLead) -> dict[str, Any]:
+    if lead.status == "opted_out":
+        return {"success": False, "status": "opted_out", "message": "原线索已退订，请由学生重新发起。"}
     if lead.status == "pushed" and lead.zenan_lead_id:
         return {"success": True, "status": "pushed", "zenan_lead_id": lead.zenan_lead_id,
                 "message": "已推送，无需重复提交。"}
@@ -212,7 +261,7 @@ def _push_lead(db: Session, lead: StudentUpsellLead) -> dict[str, Any]:
     student = db.get(StudentInfo, lead.student_id)
     if student is None:
         raise ApiError("线索关联的学生不存在", code=4001, http_status=404)
-    consent = _get_consent_row(db, student.id)
+    consent = _lock_consent(db, student.id)
     if not consent or not consent.consent:
         lead.status = "pending_consent"
         lead.push_response = "学生尚未同意接收增值服务推荐，未推送"
@@ -263,6 +312,7 @@ def create_lead(
         "StudentUpsellLead",
         {"student_id": student.id, "interest_type": interest_type, "intended_country": intended_country},
     )
+    consent = _lock_consent(db, student.id)
     lead = StudentUpsellLead(
         student_id=student.id,
         interest_type=interest_type,
@@ -273,7 +323,6 @@ def create_lead(
     )
     db.add(lead)
     db.flush()
-    consent = _get_consent_row(db, student.id)
     push_result: dict[str, Any] | None = None
     if consent and consent.consent:
         lead.status = "pending_push"
@@ -307,8 +356,16 @@ def list_leads(
         if student_id is not None and student_id != own.id:
             raise ApiError("学生仅可访问本人数据", code=4001, http_status=403)
         stmt = stmt.where(StudentUpsellLead.student_id == own.id)
-    elif student_id is not None:
-        stmt = stmt.where(StudentUpsellLead.student_id == student_id)
+    elif user.is_staff:
+        # 仅在学生仍同意联系时提供营销工作列表。原退订记录不因重新授权而恢复。
+        stmt = stmt.join(StudentUpsellConsent, StudentUpsellConsent.student_id == StudentUpsellLead.student_id).where(
+            StudentUpsellConsent.consent == 1, StudentUpsellLead.status != "opted_out")
+        if not user.is_manager:
+            stmt = stmt.where(StudentUpsellLead.student_id.in_(accessible_student_ids(db, user)))
+        if student_id is not None:
+            stmt = stmt.where(StudentUpsellLead.student_id == student_id)
+    else:
+        raise ApiError("无权查看线索", http_status=403)
     if status:
         stmt = stmt.where(StudentUpsellLead.status == status)
     return [
@@ -318,17 +375,27 @@ def list_leads(
 
 
 def manual_push_lead(db: Session, user: AuthUser, lead_id: int) -> dict[str, Any]:
+    sid = db.scalar(select(StudentUpsellLead.student_id).where(StudentUpsellLead.id == lead_id))
+    if sid is None:
+        raise ApiError("线索不存在", code=4001, http_status=404)
+    student = db.get(StudentInfo, sid, populate_existing=True)
+    if student is None or not (user.is_staff or user.is_student):
+        raise ApiError("线索不可用", http_status=403)
+    require_student_access(db, user, student)
+    consent = _lock_consent(db, sid)
     lead = db.scalar(select(StudentUpsellLead).where(StudentUpsellLead.id == lead_id)
                      .with_for_update().execution_options(populate_existing=True))
     if lead is None:
         raise ApiError("线索不存在", code=4001, http_status=404)
-    if lead.status not in ("pushed", "push_unknown"):
+    if user.is_staff and (not consent or not consent.consent or lead.status == "opted_out"):
+        raise ApiError("学生未授权本次联系", http_status=403)
+    if lead.status not in ("pushed", "push_unknown", "opted_out"):
         _audit_push(user, lead)
     result = _push_lead(db, lead)
     db.commit()
     db.refresh(lead)
     return {
-        "lead": lead_to_dict(db, lead, viewer_is_staff=True),
+        "lead": lead_to_dict(db, lead, viewer_is_staff=user.is_staff),
         "push_result": result,
         "message": result.get("message", ""),
     }

@@ -51,7 +51,7 @@ PREDEPARTURE_CATEGORIES = {
     "visa": "签证", "accommodation": "住宿", "flight": "机票", "insurance": "保险",
     "registration": "报到注册", "health": "体检/疫苗", "other": "其他",
 }
-PREDEPARTURE_STATUS = {"pending": "待办", "in_progress": "办理中", "done": "已完成"}
+PREDEPARTURE_STATUS = {"cancelled":"已取消","pending": "待办", "in_progress": "办理中", "done": "已完成"}
 RESOURCE_CATEGORIES = {
     "community": "校友社区", "career": "求职/实习", "life": "生活服务", "study": "学习资源", "other": "其他",
 }
@@ -112,13 +112,29 @@ def get_lifecycle(db: Session, user: AuthUser, student_id: int | None = None) ->
     db.commit()
     data = lifecycle_to_dict(db,row)
     suggested = _infer_stage(db,student.id)
-    data.update(suggested_stage=suggested, stage_count=len(STAGE_ORDER),
+    enrolled = db.scalars(select(ApplicationProgress).filter_by(student_id=student.id,stage="enrolled")
+                          .order_by(ApplicationProgress.id)).all()
+    accepted = db.scalars(select(StudentOffer).filter_by(student_id=student.id,status="accepted")
+                          .order_by(StudentOffer.id)).all()
+    regions = {p.country for p in enrolled if p.country}
+    regions.update(o.country for o in accepted if o.country and o.application_id in
+                   {p.id for p in enrolled if not p.country})
+    if not regions and not enrolled and student.abroad_country:
+        regions.add(student.abroad_country)
+    evidence = [{"type":"enrollment", "id":p.id, "country":p.country} for p in enrolled]
+    evidence += [{"type":"accepted_offer","id":o.id,"country":o.country} for o in accepted]
+    resources = []
+    if "overseas_growth" in (row.current_stage,suggested):
+        for country in sorted(regions):
+            resources.extend(list_resources(db,country)["items"])
+    data.update(suggested_stage=suggested, stage_count=len(STAGE_ORDER), stage_evidence=evidence,
+                resource_regions=sorted(regions),
                 stage_source="服务记录", stage_explanation=row.notes or "按已有申请、录取和入学记录推算，待核对")
     remaining = db.scalars(select(StudentPreDepartureItem).where(StudentPreDepartureItem.student_id==student.id,
-                            StudentPreDepartureItem.status!="done")).all()
+                            StudentPreDepartureItem.status.not_in(("done","cancelled")))).all()
     return {"lifecycle":data, "student_id":student.id, "remaining":[predeparture_to_dict(r) for r in remaining],
-            "resources":list_resources(db,student.abroad_country)["items"] if "overseas_growth" in (row.current_stage,suggested)
-            and student.abroad_country else []}
+            "resources":resources,
+            "resource_status":"available" if resources else "region_required" if not regions else "empty"}
 
 
 def update_lifecycle(db: Session, user: AuthUser, data: dict) -> dict:
@@ -289,6 +305,8 @@ def offer_to_dict(row: StudentOffer) -> dict:
     return {
         "revision": row.revision,
         "actions": ["accept", "decline"] if _decidable(row) else [],
+        "change_request_path": f"/api/qimei/lifecycle/offers/{row.id}/changes"
+            if row.status in ("accepted","declined") else None,
         "id": row.id,
         "student_id": row.student_id,
         "application_id": row.application_id,
@@ -384,6 +402,22 @@ def update_offer(db: Session, user: AuthUser, offer_id: int, data: dict) -> dict
     return {"offer": offer_to_dict(row)}
 
 
+def sync_offer_tasks(db, row):
+    source = f"offer:{row.id}"
+    tasks = db.scalars(select(StudentPreDepartureItem).filter_by(
+        student_id=row.student_id, source=source).with_for_update()).all()
+    for task in tasks:
+        if row.status == "declined" and task.status in ("pending", "in_progress"):
+            task.status = "cancelled"
+        elif row.status == "accepted" and task.status == "cancelled":
+            task.status = "pending"
+    if row.status == "accepted":
+        for category, title in (("visa", "核实入境要求"), ("accommodation", "安排住宿"), ("registration", "核实报到材料")):
+            if not any(t.category == category for t in tasks):
+                db.add(StudentPreDepartureItem(student_id=row.student_id, category=category,
+                                              title=f"{row.school} · {title}"[:255], source=source))
+
+
 def decide_offer(db: Session, user: AuthUser, offer_id: int, data: dict) -> dict:
     row = _get_offer(db, offer_id)
     student = require_own_student(db, user) if user.is_student else None
@@ -401,9 +435,7 @@ def decide_offer(db: Session, user: AuthUser, offer_id: int, data: dict) -> dict
     row.status = decision
     if decision == "accepted":
         # 与决定处于同一事务，任一条创建失败均可整单重试。
-        for category, title in (("visa", "核实入境要求"), ("accommodation", "安排住宿"), ("registration", "核实报到材料")):
-            db.add(StudentPreDepartureItem(student_id=student.id, category=category,
-                                           title=f"{row.school} · {title}"[:255], source=f"offer:{row.id}"))
+        sync_offer_tasks(db, row)
         db.flush()
     row.decided_at = now()
     row.decided_by = user.id

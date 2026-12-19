@@ -1,14 +1,15 @@
 """生活支持（M4-06）路由。"""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel
+from typing import Literal
+from fastapi import APIRouter, Depends, Query, Request
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy.orm import Session
 
 from db import get_db
 from deps import AuthUser, require_non_guardian, require_own_student, require_student_user, require_teacher
 from exceptions import ok
-from services import life_service
+from services import forum_chat, life_service
 
 router = APIRouter(prefix="/life", tags=["life"])
 
@@ -167,6 +168,7 @@ class ForumPostRequest(BaseModel):
     title: str | None = None
     content: str | None = None
     visibility: str | None = None
+    status: Literal["open"] | None = None
 
 
 class ForumReplyRequest(BaseModel):
@@ -297,41 +299,123 @@ def forum_student_profile(
     user: AuthUser = Depends(require_student_user),
     db: Session = Depends(get_db),
 ):
-    """仅返回用户名、IP 所在国家与公开帖/回复数量，不返回真实姓名、学校、联系方式等其它信息。"""
+    """仅返回公开昵称、公开帖数量和当前查看者的私聊权限。"""
     student = require_own_student(db, user)
     return ok(life_service.forum_public_profile(db, student, student_id))
 
 
+class PrivateSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: StrictBool | None = None
+    anti_harassment: StrictBool | None = None
+    show_online: StrictBool | None = None
+
+
+class PresenceRequest(BaseModel):
+    online: StrictBool
+
+
+class ReadRequest(BaseModel):
+    message_id: int = Field(gt=0, strict=True, lt=2**63)
+
+
+def _chat_student(user=Depends(require_student_user), db=Depends(get_db)):
+    student = require_own_student(db, user)
+    if student.status != "active":
+        from exceptions import ApiError
+        raise ApiError("账号不可用", http_status=403)
+    return student
+
+
+@router.get("/forum/private/settings")
+def private_settings(student=Depends(_chat_student), db=Depends(get_db)):
+    return ok(forum_chat.preferences(db, student.id))
+
+
+@router.patch("/forum/private/settings")
+def change_private_settings(body: PrivateSettings, student=Depends(_chat_student), db=Depends(get_db)):
+    return ok(forum_chat.save(db, student.id, body.model_dump(exclude_unset=True)))
+
+
+@router.post("/forum/private/presence")
+def private_presence(body: PresenceRequest, student=Depends(_chat_student), db=Depends(get_db)):
+    return ok(forum_chat.heartbeat(db, student.id, body.online))
+
+
+@router.get("/forum/private/blocks")
+def private_blocks(student=Depends(_chat_student), db=Depends(get_db)):
+    return ok({"items": forum_chat.block_list(db, student.id)})
+
+
+@router.put("/forum/private/blocks/{student_id}")
+def block_student(student_id: int, student=Depends(_chat_student), db=Depends(get_db)):
+    return ok(forum_chat.block(db, student.id, student_id, True))
+
+
+@router.delete("/forum/private/blocks/{student_id}")
+def unblock_student(student_id: int, student=Depends(_chat_student), db=Depends(get_db)):
+    return ok(forum_chat.block(db, student.id, student_id, False))
+
+
+@router.get("/forum/private/contact/{kind}/{key}")
+def contact_status(kind: Literal["post", "reply"], key: int, student=Depends(_chat_student), db=Depends(get_db)):
+    peer = life_service.contact_author(db, student, kind, key)
+    return ok(forum_chat.status(db, student.id, peer))
+
+
+@router.post("/forum/private/contact/{kind}/{key}")
+def contact_author(kind: Literal["post", "reply"], key: int, body: PrivateMessageRequest,
+                   student=Depends(_chat_student), user=Depends(require_student_user), db=Depends(get_db)):
+    peer = life_service.contact_author(db, student, kind, key)
+    return ok(life_service.send_private_message(db, student, user, peer, body.content))
+
+
+@router.post("/forum/private/{student_id}/read")
+def private_read(student_id: int, body: ReadRequest, student=Depends(_chat_student), db=Depends(get_db)):
+    life_service._private_peer(db, student, student_id)
+    return ok(forum_chat.mark_read(db, student.id, student_id, body.message_id))
+
+
 @router.get("/forum/private/conversations")
 def private_conversations(
-    user: AuthUser = Depends(require_student_user),
+    student=Depends(_chat_student),
     db: Session = Depends(get_db),
 ):
-    student = require_own_student(db, user)
     items = life_service.list_private_conversations(db, student)
-    return ok({"items": items, "total": len(items)})
+    return ok({"items": items, "total": len(items), "unread_count": sum(i["unread_count"] for i in items)})
 
 
 @router.get("/forum/private/{student_id}/messages")
 def private_messages(
     student_id: int,
-    user: AuthUser = Depends(require_student_user),
+    before_id: int | None = Query(None, gt=0, lt=2**63),
+    limit: int = Query(500, ge=1, le=500),
+    student=Depends(_chat_student),
     db: Session = Depends(get_db),
 ):
-    student = require_own_student(db, user)
-    return ok(life_service.get_private_messages(db, student, student_id))
+    return ok(life_service.get_private_messages(db, student, student_id, before_id=before_id, limit=limit))
 
 
 @router.post("/forum/private/{student_id}/messages")
 def private_send(
     student_id: int,
     body: PrivateMessageRequest,
+    student=Depends(_chat_student),
     user: AuthUser = Depends(require_student_user),
     db: Session = Depends(get_db),
 ):
-    student = require_own_student(db, user)
     return ok(life_service.send_private_message(db, student, user, student_id, body.content))
 
 @router.post("/community-actions")
 def community_actions(body: dict, user: AuthUser = Depends(require_student_user), db: Session = Depends(get_db)):
     return ok(life_service.community_action(db,require_own_student(db,user),body))
+
+
+@router.get("/community-actions")
+def my_actions(user=Depends(require_student_user), db=Depends(get_db)):
+    return ok({"items":life_service.action_history(db,user)})
+
+
+@router.post("/community-actions/{key}/withdraw")
+def withdraw_action(key: int, user=Depends(require_student_user), db=Depends(get_db)):
+    return ok(life_service.review_action(db,user,key,{"outcome":"withdrawn"}))

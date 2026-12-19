@@ -45,7 +45,6 @@ from models import (
     StudentPreDepartureItem,
     StudentProfileDetail,
     StudentProgressEvent,
-    StudentScore,
     StudentTeamMember,
     StudentPsychProfile,
     SysRole,
@@ -1494,10 +1493,11 @@ def list_access_logs(db: Session, user: AuthUser, limit: int = 100) -> dict:
 def get_archive(db: Session, user: AuthUser, student_id: int | None = None) -> dict:
     student = resolve_student(db, user, student_id)
     detail = db.scalar(select(StudentProfileDetail).where(StudentProfileDetail.student_id == student.id))
-    scores = db.scalars(select(StudentScore).where(StudentScore.student_id == student.id).order_by(StudentScore.id.desc())).all()
+    from services.academic_service import score_rows
+    scores = sorted(score_rows(db, student.id), key=lambda r: r["id"], reverse=True)
     team = db.scalars(select(StudentTeamMember).where(StudentTeamMember.student_id == student.id, StudentTeamMember.status == "active")).all()
     applications = db.scalars(select(ApplicationProgress).where(ApplicationProgress.student_id == student.id).order_by(ApplicationProgress.id.desc())).all()
-    documents = db.scalars(select(StudentDocument).where(StudentDocument.student_id == student.id, StudentDocument.is_current == 1).order_by(StudentDocument.id.desc()).limit(100)).all()
+    documents = db.scalars(select(StudentDocument).where(StudentDocument.student_id == student.id, StudentDocument.is_current == 1, StudentDocument.status != "ai_draft").order_by(StudentDocument.id.desc()).limit(100)).all()
     tasks = db.scalars(_task_query(user, student.id).where(
         StudentApplicationTask.status.in_(["todo", "in_progress"])
     ).order_by(StudentApplicationTask.due_at.asc(), StudentApplicationTask.id.desc()).limit(50)).all()
@@ -1527,10 +1527,8 @@ def get_archive(db: Session, user: AuthUser, student_id: int | None = None) -> d
             "contact_info_masked": mask_contact(contact),
         },
         "profile": profile_to_dict(detail),
-        "scores": [
-            {"course_name": s.course_name, "score": float(s.score) if s.score is not None else None, "semester": s.semester, "credit": float(s.credit) if s.credit is not None else None}
-            for s in scores
-        ],
+        "scores": [{key: row[key] for key in ("course_name", "score", "semester", "credit", "publication")}
+                   for row in scores],
         "team": [team_to_dict(db, t) for t in team],
         "lifecycle": lifecycle_service.lifecycle_to_dict(db, lifecycle),
         "applications": [application_to_dict(db, a, user) for a in applications],
@@ -1645,7 +1643,19 @@ def list_guardian_authorizations(db: Session, user: AuthUser) -> dict:
             "relation": row.relation, "authorized_at": to_iso(row.authorized_at),
             "expires_at": to_iso(row.expires_at), **permissions,
         })
-    return {"items": items, "supported_scopes": sorted(GUARDIAN_SCOPES)}
+    labels = {"progress":"进度", "documents":"文书", "tasks":"待办", "materials":"材料",
+              "applications":"申请", "communications":"沟通纪要", "offers":"录取",
+              "predeparture":"行前准备", "fees":"账单"}
+    options = [{"scope": k, "label": labels[k], "enabled": True, "reason": None}
+               for k in GUARDIAN_SCOPES]
+    for scope, label in (("internal_logs","内部日志"), ("quality_metrics","管理质量指标"),
+                         ("chat_history","私人对话"), ("psych_records","关怀记录")):
+        options.append({"scope": scope, "label": label, "enabled": False,
+                        "reason": "仅本人或授权工作人员可访问，不提供监护人共享"})
+    return {"items": items, "supported_scopes": sorted(GUARDIAN_SCOPES),
+            "scope_options": options, "student_entries": {
+                "events": "/api/qimei/workspace/logs", "feedback": "/api/qimei/fees/satisfaction",
+                "guardians": "/api/qimei/workspace/guardians"}}
 
 
 def update_guardian_scope(db: Session, user: AuthUser, auth_id: int, data: dict) -> dict:

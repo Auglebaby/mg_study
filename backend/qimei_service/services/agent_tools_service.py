@@ -313,26 +313,37 @@ def _handle_weather(db: Session, student: StudentInfo, content: str) -> dict[str
         return {"reply":f"{display}天气服务暂时连接不上，请稍后再试。","data":unavailable}
     current = data.get("current") if isinstance(data,dict) else None
     cur = current.get("temperature_2m") if isinstance(current,dict) else None
-    if not isinstance(cur,(float,int)) or not math.isfinite(cur) or not current.get("time"):
+    def numeric(value):
+        return type(value) in (float, int) and -1000 <= value <= 1000 and math.isfinite(value)
+
+    if not numeric(cur) or not isinstance(current.get("time"), str) or not current["time"].strip():
         return {"reply":"没拿到有效的天气数据，请稍后再试。","data":unavailable}
-    daily = data.get("daily") or {}
+    daily = data.get("daily") if isinstance(data.get("daily"), dict) else {}
+
+    def series(field):
+        values = daily.get(field)
+        return [v if numeric(v) else None for v in values[:3]] if isinstance(values, list) else []
+
     feels = current.get("apparent_temperature")
     code = current.get("weather_code")
-    desc = WEATHER_CODES.get(code, "天气")
-    highs = daily.get("temperature_2m_max") or []
-    lows = daily.get("temperature_2m_min") or []
-    rain = daily.get("precipitation_probability_max") or []
+    desc = WEATHER_CODES.get(code, "天气") if numeric(code) else "天气"
+    highs = series("temperature_2m_max")
+    lows = series("temperature_2m_min")
+    rain = series("precipitation_probability_max")
+    codes = series("weather_code")
     lines = [
         f"{display}现在{desc}，气温 {_fmt_number(cur, 1) if cur is not None else '--'}°C"
-        + (f"（体感 {_fmt_number(feels, 1)}°C）" if feels is not None else "")
+        + (f"（体感 {_fmt_number(feels, 1)}°C）" if numeric(feels) else "")
     ]
-    if highs and lows:
+    if highs and lows and None not in (highs[0], lows[0]):
         lines.append(
             f"今天最高 {_fmt_number(highs[0], 1)}°C / 最低 {_fmt_number(lows[0], 0)}°C"
-            + (f"，降水概率 {rain[0]}%" if rain and rain[0] is not None else "")
+            + (f"，降水概率 {rain[0]}%" if rain and rain[0] is not None and 0 <= rain[0] <= 100 else "")
         )
     for i in range(1, min(3, len(highs), len(lows))):
-        day_code = (daily.get("weather_code") or [])[i] if i < len(daily.get("weather_code") or []) else None
+        if None in (highs[i], lows[i]):
+            continue
+        day_code = codes[i] if i < len(codes) else None
         day_desc = WEATHER_CODES.get(day_code, "")
         lines.append(
             f"第{i + 1}天：{day_desc}，{_fmt_number(lows[i], 0)}~{_fmt_number(highs[i], 0)}°C"

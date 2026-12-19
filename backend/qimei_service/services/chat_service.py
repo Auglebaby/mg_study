@@ -429,7 +429,8 @@ def _active_flow(db: Session, student_id: int, session_id: int | None = None) ->
     )
     if session_id is not None:
         stmt = stmt.where(StudentChatFlow.session_id == session_id)
-    flow = db.scalar(stmt.order_by(StudentChatFlow.id.desc()).limit(1))
+    flow = db.scalar(stmt.order_by(StudentChatFlow.id.desc()).limit(1)
+                     .with_for_update().execution_options(populate_existing=True))
     if flow is not None and flow.expires_at is not None and flow.expires_at <= now():
         flow.status = "expired"
         db.add(flow)
@@ -801,7 +802,7 @@ def _academic_reply(db: Session, student: StudentInfo, content: str) -> dict[str
     ):
         scores = academic_service.list_scores(db, student)
         lines = [
-            f"{s['course_name']}（{s['semester']}）：{s['score'] if s['score'] is not None else '待核实'}" for s in scores["scores"]
+            f"{s['course_name']}（{s['semester']}）：{s['score'] if s['score'] is not None else s['publication_label']}" for s in scores["scores"]
         ]
         reply = (
             "以下为教务记录，实时同步状态待核实：\n"
@@ -1200,10 +1201,16 @@ def _deepseek_fallback(
 
     带每日调用上限与调用台账；语气遵循温和、鼓励、不评判、不伤害学生。
     """
+    # 未启用或配置不完整时，不装配外发记忆，也不占用模型调用额度。
+    if (settings.mock_base_services or not settings.public_model_enabled or not settings.deepseek_enabled
+            or not (settings.deepseek_api_key or "").strip() or not (settings.deepseek_api_url or "").strip()):
+        return None
     public = bool(policy.public_prompt(content))
     # 隐私策略批准后，兜底分支允许把脱敏后的学生问题与上下文交给 DeepSeek；
     # 未开启时必须仍命中公共问法白名单。高危/业务分支在此之前已分流，不会进入这里。
-    if not settings.deepseek_enabled or (not public and (not settings.memory_external_enabled or policy.local_only(content))):
+    if not public and (not settings.memory_external_enabled or policy.local_only(content)):
+        return None
+    if policy.no_memory(content):
         return None
     if settings.deepseek_daily_limit > 0:
         start = datetime.combine(today(), datetime.min.time())
@@ -1258,13 +1265,12 @@ def _deepseek_fallback(
             if isinstance(usage.get("prompt_tokens_details"), dict)
             else {}
         )
-        cache_hit_tokens = int(
-            usage.get("prompt_cache_hit_tokens") or cached_details.get("cached_tokens") or 0
-        )
-        cache_miss_tokens = int(
-            usage.get("prompt_cache_miss_tokens")
-            or max(int(usage.get("prompt_tokens") or 0) - cache_hit_tokens, 0)
-        )
+        def count(value, default=0):
+            return value if type(value) is int and 0 <= value <= 2_147_483_647 else default
+
+        prompt_count = count(usage.get("prompt_tokens"))
+        cache_hit_tokens = count(usage.get("prompt_cache_hit_tokens"), count(cached_details.get("cached_tokens")))
+        cache_miss_tokens = count(usage.get("prompt_cache_miss_tokens"), max(prompt_count - cache_hit_tokens, 0))
         ok = bool(result.get("ok") and result.get("reply")) if isinstance(result, dict) else False
         try:
             db.add(
@@ -1273,8 +1279,8 @@ def _deepseek_fallback(
                     scene=reason,
                     model=str(result.get("model") or settings.deepseek_model),
                     success=1 if ok else 0,
-                    prompt_tokens=int(usage.get("prompt_tokens") or 0),
-                    completion_tokens=int(usage.get("completion_tokens") or 0),
+                    prompt_tokens=prompt_count,
+                    completion_tokens=count(usage.get("completion_tokens")),
                     latency_ms=latency_ms,
                     error=None if ok else str(result.get("error") or "")[:300] or None,
                     context_chars=len(context.get("text") or ""),
@@ -1396,6 +1402,28 @@ def handle_chat(
     intent_label_override: str | None = None
 
     flow = _active_flow(db, student.id, session.id)
+    command = content.strip(" 。！")
+    clauses = {part.strip() for part in re.split(r"[，,。；;！!\n]", content)}
+    stop = bool(clauses & {"取消操作", "取消", "停止", "放弃", "放弃全部"})
+    unsubscribe = bool(clauses & {"退订", "取消推荐", "不要营销", "停止推荐", "不再联系我"})
+    had_requests = bool(flow)
+    queued = db.scalar(select(StudentChatFlow).where(
+        StudentChatFlow.student_id == student.id, StudentChatFlow.session_id == session.id,
+        StudentChatFlow.flow_type == "choose_request", StudentChatFlow.status == "queued",
+    ).order_by(StudentChatFlow.id.desc()).limit(1).with_for_update().execution_options(populate_existing=True))
+    if queued and (not queued.expires_at or queued.expires_at <= now()):
+        _close_flow(db, queued, "expired")
+        queued = None
+    had_requests = had_requests or bool(queued)
+    if queued and (high.get("triggered") or emergency or care or
+                   intent == "human_handover" or stop or unsubscribe):
+        _close_flow(db, queued, "cancelled")
+        queued = None
+    resume = command in ("继续下一项", "继续剩余", "待办列表") or re.fullmatch(r"继续第[1-9][0-9]?项", command)
+    if resume and flow is None and queued:
+        flow, queued = queued, None
+        flow.status = "active"
+        db.flush()
 
     # 明确的“新意图”应打断旧的槽位流程，避免用户切换话题后被困在旧流程中
     if flow is not None:
@@ -1433,13 +1461,18 @@ def handle_chat(
         intent = "emergency"
         reply_text = resources[0]["desc"]
         data = {"resources": resources}
-    elif any(part.strip(" 。！") in ("退订", "取消推荐", "不要营销", "停止推荐", "不再联系我")
-             for part in re.split("[，,。；！!]",content)):
+    elif unsubscribe:
         if flow is not None:
             _close_flow(db, flow, "cancelled")
         data = upsell_service.set_consent(db, user, student, consent=False)
         reply_text = "已停止升学营销联系。"
         intent = "unsubscribe"
+    elif stop:
+        _close_flow(db, flow, "cancelled")
+        reply_text = ("已退出当前操作，没有新增或取消已登记的事项。" if had_requests
+                      else "当前没有进行中的操作。如需停止已设置的提醒，请说“取消提醒”。")
+        data = {"submitted": False, "had_requests": had_requests}
+        intent = "cancel"
     elif content.strip(" 。！") in ("我的提醒","查看我的提醒","我的报考","查看我的报考"):
         if flow:
             _close_flow(db,flow,"superseded")
@@ -1454,6 +1487,11 @@ def handle_chat(
     elif intent == "business_support":
         reply_text = "如需了解退费或学籍变更，请先核对合同和办理条件，再联系负责顾问确认材料和流程。本次没有提交申请。"
         data = {"submitted": False}
+    elif policy.no_memory(original_content) and intent == "emotion_chat" and not care:
+        reply_text = "这轮内容不会加入记忆或摘要。聊天记录仍会保留，已有记忆不会被删除。"
+        data = {"memory_saved": False}
+        intent = "memory_disabled"
+        actions = []
     elif not settings.memory_enabled and (
         memory_service.extract_explicit_memories(content) or memory_service.is_recall_query(content)
     ):
@@ -1489,19 +1527,24 @@ def handle_chat(
         intent = "memory_recall"
         intent_label_override = "记忆回顾"
         actions = []
-    elif flow is not None and content.strip(" 。！") in ("取消操作", "取消", "停止", "放弃"):
-        _close_flow(db, flow, "cancelled")
-        reply_text = "已退出当前操作，没有新增或取消已登记的事项。"
+    elif resume and (flow is None or flow.flow_type != "choose_request"):
+        reply_text = "请先完成当前事项或放弃全部。" if flow else "本会话没有可继续的待办，请重新说明。"
         data = {"submitted": False}
-        intent = "cancel"
+        intent = "choose_request"
     elif flow is not None and flow.flow_type == "choose_request":
         options = (flow.slots or {}).get("requests", [])
         choice = re.fullmatch(r"(?:继续|选择)?第?([1-9][0-9]?)项?", content.strip(" 。！"))
-        index = int(choice.group(1)) if choice else 0
+        index = int(choice.group(1)) if choice else int(command == "继续下一项")
         if 1 <= index <= len(options):
             request_text = options[index - 1]
             intent = classify_intent(request_text)
-            _close_flow(db, flow)
+            remaining = options[:index - 1] + options[index:]
+            if remaining:
+                flow.status = "queued"
+                _update_flow(db, flow, slots={"requests": remaining})
+                queued = flow
+            else:
+                _close_flow(db, flow)
             if intent == "exam_apply":
                 res = _start_exam_apply(db, student, session.id, request_text)
             elif intent == "custom_reminder":
@@ -1512,12 +1555,10 @@ def handle_chat(
             data = {**res.get("data", {}), "submitted": False}
             actions = res.get("actions", [])
         else:
-            reply_text = "请回复要继续的编号，例如“继续第1项”，或回复“放弃”。"
+            reply_text = "\n".join(f"{i}. {item}" for i,item in enumerate(options, 1))
+            reply_text += "\n请回复要继续的编号，例如“继续第1项”，或回复“放弃”。"
             data = {"pending_requests": options, "submitted": False}
             intent = "choose_request"
-    elif content.strip(" 。！") in ("取消操作","取消","停止","放弃") and flow is None:
-        reply_text="当前没有进行中的操作。如需停止已设置的提醒，请说“取消提醒”。"
-        intent="cancel"
     elif intent in ("exam_apply","custom_reminder") and re.search("，|,|然后|顺便|同时|并且|再帮我",content):
         parts = [p.strip() for p in re.split("，|,|然后|顺便|同时|并且|再帮我",content) if p.strip()]
         candidates = [(classify_intent(p),p) for p in parts]
@@ -1529,6 +1570,8 @@ def handle_chat(
             read=[_progress_reply(db,student) if kind=="progress_query" else _academic_reply(db,student,p) for kind,p in queries]
             reply_text="".join(r["reply"]+"\n" for r in read)+"尚未提交操作。请单独发送要继续的事项，也可以放弃。"
             if writes:
+                _close_flow(db, queued, "superseded")
+                queued = None
                 _new_flow(db, student.id, session.id, "choose_request", {"requests": writes}, "choose")
                 labels = [f"{i}. {line}" for i, line in enumerate(writes, 1)]
                 reply_text = "".join(r["reply"] + "\n" for r in read) + "\n".join(labels)
@@ -1777,8 +1820,15 @@ def handle_chat(
         reply_text = reply_text.rstrip() + (
             "\n\nAI 不能替代专业心理咨询或医疗诊断；如情况紧急，请直接拨打当地急救电话或心理援助热线。"
         )
+    if queued:
+        data["remaining_requests"] = len(queued.slots["requests"])
+        if not _active_flow(db, student.id, session.id):
+            reply_text += "\n还有未办理事项，回复“继续下一项”可预览，或回复“放弃全部”。"
     reply_text = _soften_reply(reply_text)
     reply_text = language_service.format_reply(reply_text, lang)
+    reply_language = "zh"
+    if not high.get("triggered") and not queued:
+        reply_text, reply_language = language_service.local_result(intent, lang, data, reply_text)
 
     # 界面文案本地化（动作标签、提示、建议），失败时保留中文
     notice_text = AI_NOTICE
@@ -1812,8 +1862,8 @@ def handle_chat(
     )
     memory_private = bool(care or emergency or high.get("triggered") or intent == "human_handover")
     user_msg.intent_code = intent
-    if memory_private or not settings.memory_enabled or (
-        isinstance(data, dict) and data.get("pending_requests")
+    if memory_private or policy.no_memory(original_content) or not settings.memory_enabled or (
+        isinstance(data, dict) and (data.get("pending_requests") or data.get("remaining_requests"))
     ):
         user_msg.memory_excluded = assistant_msg.memory_excluded = 1
     db.add(assistant_msg)
@@ -1843,7 +1893,7 @@ def handle_chat(
         "message_id": assistant_msg.id,
         "intent": intent,
         "intent_label": intent_label,
-        "language": lang, "reply_language": "zh", "offline_intent_languages": ["zh","en","de","ja"],
+        "language": lang, "reply_language": reply_language, "offline_intent_languages": ["zh","en","de","ja"],
         "reply": reply_text,
         "risk": {
             "triggered": bool(high.get("triggered")),

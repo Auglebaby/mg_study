@@ -320,6 +320,13 @@ def normalize_input(text: str, language: str | None) -> str:
     """输入只在本地归一，混合文本也保留已知关键词。"""
     original = str(text or "")
     code = normalize_code(language) or "zh"
+    for command, forms in {
+        "继续下一项": ("continue next", "next item", "weiter", "次へ"),
+        "放弃全部": ("cancel all", "alles abbrechen", "すべてキャンセル"),
+        "确认设置": ("confirm reminder", "erinnerung bestätigen", "リマインダーを確定"),
+    }.items():
+        if original.strip().casefold() in forms:
+            return command
     aliases = {
         "转人工": ("human agent", "talk to a human", "human support", "mit einem menschen", "mitarbeiter", "有人対応", "担当者"),
         "取消操作": ("cancel", "abbrechen", "キャンセル"),
@@ -351,3 +358,47 @@ def format_reply(
     if code == "zh" or not text:
         return text
     return translate_text(text, code, "zh")
+
+
+# 只对确定的结果本地化，查询明细、风险处置和未知结果保留原文。
+_LOCAL_RESULTS = {
+    "idle": ("There is no action in progress.", "Es läuft kein Vorgang.", "進行中の操作はありません。"),
+    "cancel": ("Action stopped. Existing records are unchanged.",
+               "Vorgang beendet. Bestehende Einträge bleiben unverändert.",
+               "操作を中止しました。登録済みの内容に変更はありません。"),
+    "unsubscribe": ("Marketing messages about further study have been stopped.",
+                    "Werbenachrichten zum weiteren Studium wurden abbestellt.",
+                    "進学に関する広告の配信を停止しました。"),
+    "sent": ("The person responsible has been notified. A response is pending.",
+             "Die zuständige Person wurde benachrichtigt. Die Antwort steht noch aus.",
+             "担当者に通知しました。返答をお待ちください。"),
+    "pending": ("Delivery is unconfirmed. Please contact your advisor directly.",
+                "Zustellung unbestätigt. Bitte kontaktieren Sie Ihre Beratung direkt.",
+                "通知の到達は未確認です。担当者に直接ご連絡ください。"),
+    "location": ("In immediate danger, contact local emergency services now. Where are you currently?",
+                 "Bei akuter Gefahr sofort den örtlichen Notdienst rufen. Wo sind Sie gerade?",
+                 "危険が迫っている場合は、直ちに現地の緊急窓口に連絡してください。今どこにいますか？"),
+    "exam": ("Which country and exam should I check? Please give the full exam name.",
+             "Für welches Land und welche Prüfung? Bitte nennen Sie den vollständigen Prüfungsnamen.",
+             "どの国の試験ですか？試験の正式名称も教えてください。"),
+}
+
+
+def local_result(intent: str, language: str, data: dict, text: str) -> tuple[str, str]:
+    codes = ("en", "de", "ja")
+    if language not in codes:
+        return text, "zh"
+    key = None
+    if intent == "cancel":
+        key = "cancel" if data.get("had_requests") else "idle"
+    elif intent == "unsubscribe":
+        key = "unsubscribe"
+    elif intent == "human_handover" and data.get("handover"):
+        key = "sent" if data["handover"].get("notified") else "pending"
+    elif intent == "emergency" and data.get("resources") and not data["resources"][0].get("phone"):
+        key = "location"
+    elif intent == "academic_query" and "具体是哪一门考试" in text:
+        key = "exam"
+    if key:
+        return _LOCAL_RESULTS[key][codes.index(language)], language
+    return text, "zh"

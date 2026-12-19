@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from db import get_db
 from deps import AuthUser, require_non_guardian
 from exceptions import ok
-from services import lifecycle_service
+from services import lifecycle_service, offer_changes
 
 router = APIRouter(prefix="/lifecycle", tags=["lifecycle"])
 
@@ -187,3 +187,21 @@ def delete_resource(
     db: Session = Depends(get_db),
 ):
     return ok(lifecycle_service.delete_resource(db, user, resource_id))
+
+
+from deps import require_student_user, require_manager
+
+
+@router.post("/offers/{offer_id}/changes")
+def change_offer(offer_id: int, body: dict, user=Depends(require_student_user), db=Depends(get_db)):
+    return ok(offer_changes.request(db, user, offer_id, body))
+
+
+@router.get("/offer-changes")
+def offer_change_history(user=Depends(require_student_user), db=Depends(get_db)):
+    return ok({"items": offer_changes.history(db, user)})
+
+
+@router.post("/offer-changes/{key}/withdraw")
+def withdraw_offer_change(key: int, user=Depends(require_student_user), db=Depends(get_db)):
+    return ok(offer_changes.finish(db,user,key,"withdraw",{}))

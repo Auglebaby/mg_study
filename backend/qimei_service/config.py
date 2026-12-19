@@ -65,6 +65,7 @@ class Settings:
 
     # --- 跨组接口 ---
     mock_base_services = _env_bool("MOCK_BASE_SERVICES", True)
+    audit_system_operator_id = _env("QIMEI_AUDIT_SYSTEM_OPERATOR_ID", "").strip()
     forum_moderation_ready = _env_bool("QIMEI_FORUM_MODERATION_READY", False)
     lvqing_base_url = _env("LVQING_BASE_URL", "http://127.0.0.1:8003").rstrip("/")
     wenhao_base_url = _env("WENHAO_BASE_URL", "http://127.0.0.1:8004").rstrip("/")

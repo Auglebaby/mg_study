@@ -76,12 +76,13 @@ def set_consent(
 def recommendations(
     limit: int = 3, current_degree: str | None = None, target_degree: str | None = None,
     stage: str | None = None, country: str | None = None,
+    ielts: float | None = None, intake: str | None = None, major: str | None = None,
     user: AuthUser = Depends(require_student_user),
     db: Session = Depends(get_db),
 ):
     student = require_own_student(db, user)
     return ok(upsell_service.recommend_projects(db,student,limit=limit,current_degree=current_degree,
-             target_degree=target_degree,stage=stage,country=country))
+             target_degree=target_degree,stage=stage,country=country,ielts=ielts,intake=intake,major=major))
 
 
 @router.post("/leads")
