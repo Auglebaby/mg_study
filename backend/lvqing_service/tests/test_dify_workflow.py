@@ -133,3 +133,21 @@ def test_model_fallback_workflow_has_real_backup():
     assert out.get("source") == "answer"
     assert nodes["answer"]["answer"] == "{{#llm.text#}}"
     assert nodes["1797557676061"]["answer"] == "{{#1797557328898.text#}}"
+
+
+def test_policy_answer_prompt_bans_stale_score_lines(graph):
+    """政策回答提示词必须明确禁止输出“一本线/100-150分”等旧分数线，防止原样照搬资料。"""
+    nodes = _nodes(graph)
+    prompt = "".join(seg.get("text", "") for seg in nodes["1711528802931"].get("prompt_template") or [])
+    assert "一本线" in prompt
+    assert "100-150" in prompt or "100—150" in prompt
+    assert nodes["1711528802931"]["model"]["completion_params"]["temperature"] <= 0.3
+
+
+def test_policy_answer_prompt_bans_stale_score_lines(graph):
+    """政策回答提示词必须明确禁止输出“一本线/100-150分”等旧分数线，防止原样照搬资料。"""
+    nodes = _nodes(graph)
+    prompt = "".join(seg.get("text", "") for seg in nodes["1711528802931"].get("prompt_template") or [])
+    assert "一本线" in prompt
+    assert "100-150" in prompt or "100—150" in prompt
+    assert nodes["1711528802931"]["model"]["completion_params"]["temperature"] <= 0.3
