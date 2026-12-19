@@ -44,7 +44,18 @@ class Settings(BaseSettings):
     wenhao_port: int = 8004
     primary_model: str = "qwen-plus"
     audit_url: str = ""
+    junjie_audit_token: str = Field(
+        default="",
+        repr=False,
+        validation_alias=AliasChoices("JUNJIE_AUDIT_TOKEN", "AUDIT_SERVICE_TOKEN"),
+    )
+    audit_timeout: float = Field(default=15.0, gt=0)
     notification_url: str = ""
+    wenhao_notify_key: str = Field(
+        default="",
+        repr=False,
+        validation_alias=AliasChoices("WENHAO_NOTIFY_KEY", "WENHAO_SERVICE_KEY"),
+    )
     connector_tokens: dict[str, str] = Field(default_factory=dict, repr=False)
     wechat_mode: Literal["LOCAL_MOCK", "WECHAT_SANDBOX"] = "LOCAL_MOCK"
     wechat_token: str = Field(default="", repr=False)
