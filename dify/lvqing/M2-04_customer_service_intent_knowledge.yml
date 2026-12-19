@@ -284,11 +284,11 @@ workflow:
         isInIteration: false
         isInLoop: false
         sourceType: if-else
-        targetType: knowledge-retrieval
-      id: 1797585758356-70797eb0-d074-4ba2-8bf0-eb3ee16820c4-1711528770201-target
+        targetType: llm
+      id: 1797585758356-70797eb0-d074-4ba2-8bf0-eb3ee16820c4-1798010000004-target
       source: '1797585758356'
       sourceHandle: 70797eb0-d074-4ba2-8bf0-eb3ee16820c4
-      target: '1711528770201'
+      target: '1798010000004'
       targetHandle: target
       type: custom
       zIndex: 0
@@ -308,12 +308,12 @@ workflow:
         isInIteration: false
         isInLoop: false
         sourceType: if-else
-        targetType: llm
-      id: 1797585758356-true-1798010000004-target
+        targetType: knowledge-retrieval
+      id: 1797585758356-true-1711528770201-target
       selected: false
       source: '1797585758356'
       sourceHandle: 'true'
-      target: '1798010000004'
+      target: '1711528770201'
       targetHandle: target
       type: custom
       zIndex: 0
