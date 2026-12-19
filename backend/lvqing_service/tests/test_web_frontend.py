@@ -13,6 +13,11 @@ def test_web_frontend_is_served(client):
     r = client.get("/web/styles.css")
     assert r.status_code == 200
 
+    # 经统一网关（8000）访问：网关只转发 /api/<member>/*，因此同源再挂一份
+    r = client.get("/api/lvqing/web/")
+    assert r.status_code == 200
+    assert "AI 留学顾问" in r.text
+
 
 def test_root_redirects_to_web_and_api_404_stays_json(client):
     r = client.get("/", follow_redirects=False)

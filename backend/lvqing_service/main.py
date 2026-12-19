@@ -217,10 +217,16 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             }
         )
 
-    # 官网客服前端（frontend/lvqing_web）同源托管在 /web/，访问根路径自动跳转
+    # 官网客服前端（frontend/lvqing_web）同源托管在 /web/，访问根路径自动跳转；
+    # 同时挂在 /api/lvqing/web/，便于经统一网关（8000）按 /api/lvqing/* 转发访问。
     web_dir = Path(__file__).resolve().parents[2] / "frontend" / "lvqing_web"
     if (web_dir / "index.html").is_file():
         app.mount("/web", StaticFiles(directory=str(web_dir), html=True), name="lvqing_web")
+        app.mount(
+            "/api/lvqing/web",
+            StaticFiles(directory=str(web_dir), html=True),
+            name="lvqing_web_via_gateway",
+        )
 
         @app.get("/", include_in_schema=False)
         def web_home():
