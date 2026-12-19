@@ -43,10 +43,10 @@ class ExternalClients:
             "notification_type": notification_type,
             "title": title,
             "content": content,
-            "target_url": target_url,
+            "target_url": target_url or "/api/wenhao/web/",
             "channels": channels or ["system", "wechat"],
-            "related_type": related_type,
-            "related_id": related_id,
+            "related_type": related_type or None,
+            "related_id": related_id or None,
         }
         if self.settings.mock_base_services:
             return self._mock(
@@ -55,9 +55,13 @@ class ExternalClients:
                 {"send_status": "sent", "retry_count": 0, "log_id": self._mock_seq},
             )
         try:
+            headers = {}
+            if self.settings.wenhao_service_key:
+                headers["X-Service-Key"] = self.settings.wenhao_service_key
             resp = httpx.post(
                 self.settings.wenhao_base_url.rstrip("/") + "/api/wenhao/notify/send",
                 json=payload,
+                headers=headers,
                 timeout=self.settings.external_timeout_seconds,
             )
             resp.raise_for_status()
