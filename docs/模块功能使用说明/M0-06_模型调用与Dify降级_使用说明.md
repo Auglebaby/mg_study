@@ -96,7 +96,8 @@ print(reply)
 
 - Python 负责转发、超时、错误格式和推理标签清理；主备模型切换与最终固定提示在 Dify 工作流内。
 - `model_used=dify_chatflow` 表示调用了工作流，不表示具体模型；`is_fallback=null` 表示工作流未提供可核实的降级状态。
-- 不在代码、文档、Git 提交中放真实 API Key。当前备用模型仍属 DeepSeek 供应商，供应商整体故障时不能保证可用。
+- 不在代码、文档、Git 提交中放真实 API Key。备用模型已改为 `deepseek-v4.1-flash`（通义供应商），与主模型 `deepseek-v4-flash`（DeepSeek 供应商）不同模型、不同供应商；但 Dify 实例整体不可用时仍无法回答。
+- 本地导出稿 `dify/lvqing/M0-06_model_fallback.yml` 已补主模型的用户问题模板并替换备用模型；需在 Dify 重新导入发布后才在线上生效。
 
 ## 8. 验收清单
 
