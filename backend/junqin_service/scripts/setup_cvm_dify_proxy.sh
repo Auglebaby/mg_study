@@ -5,6 +5,7 @@ set -euo pipefail
 DIFY_LISTEN_PORT=${DIFY_LISTEN_PORT:-8080}
 DIFY_TUNNEL_PORT=${DIFY_TUNNEL_PORT:-18080}
 DIFY_SSL_HOST=${DIFY_SSL_HOST:-127.0.0.1}
+DIFY_UPSTREAM_HOST=${DIFY_UPSTREAM_HOST:-192.168.2.137}
 DIFY_REGEN_CERT=${DIFY_REGEN_CERT:-0}
 fail() { echo "$1" >&2; exit 1; }
 (( EUID == 0 )) || fail "Run as root."
@@ -14,19 +15,24 @@ for port in "$DIFY_LISTEN_PORT" "$DIFY_TUNNEL_PORT"; do
 done
 [[ $DIFY_LISTEN_PORT != "$DIFY_TUNNEL_PORT" ]] || fail "Use separate proxy and tunnel ports."
 [[ $DIFY_REGEN_CERT =~ ^[01]$ ]] || fail "DIFY_REGEN_CERT must be 0 or 1."
-[[ $DIFY_SSL_HOST =~ ^[a-zA-Z0-9.-]+$ ]] || fail "Supply a bare IPv4 address or DNS name."
-if [[ $DIFY_SSL_HOST =~ ^[0-9.]+$ ]]; then
-    [[ $DIFY_SSL_HOST =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || fail "Invalid IPv4 address."
-    IFS=. read -ra octets <<< "$DIFY_SSL_HOST"
-    for octet in "${octets[@]}"; do
-        (( 10#$octet <= 255 )) || fail "Invalid IPv4 address."
-    done
-    san="IP:${DIFY_SSL_HOST}"
-else
-    label='[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?'
-    [[ $DIFY_SSL_HOST =~ ^$label(\.$label)*$ ]] || fail "Invalid DNS name."
-    san="DNS:${DIFY_SSL_HOST}"
-fi
+validate_host() {
+    local host=$1
+    [[ $host =~ ^[a-zA-Z0-9.-]+$ ]] || fail "Supply a bare IPv4 address or DNS name."
+    if [[ $host =~ ^[0-9.]+$ ]]; then
+        [[ $host =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || fail "Invalid IPv4 address."
+        IFS=. read -ra octets <<< "$host"
+        for octet in "${octets[@]}"; do
+            (( 10#$octet <= 255 )) || fail "Invalid IPv4 address."
+        done
+        echo "IP:${host}"
+    else
+        local label='[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?'
+        [[ $host =~ ^$label(\.$label)*$ ]] || fail "Invalid DNS name."
+        echo "DNS:${host}"
+    fi
+}
+san=$(validate_host "$DIFY_SSL_HOST")
+validate_host "$DIFY_UPSTREAM_HOST" >/dev/null
 command -v nginx >/dev/null || fail "Install Nginx first."
 command -v openssl >/dev/null || fail "Install OpenSSL first: apt-get install -y openssl"
 
@@ -59,6 +65,11 @@ fi
 
 stage=$(mktemp "$site.new.XXXXXX")
 cat >"$stage" <<EOF
+map \$http_upgrade \$dify_connection_upgrade {
+    default upgrade;
+    '' '';
+}
+
 server {
     listen ${DIFY_LISTEN_PORT} ssl;
     server_name _;
@@ -78,10 +89,19 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Host \$http_host;
         proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection \$http_connection;
+        proxy_set_header Connection \$dify_connection_upgrade;
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Accept-Encoding "";
+        proxy_redirect https://${DIFY_UPSTREAM_HOST}/ https://\$http_host/;
+        proxy_redirect http://${DIFY_UPSTREAM_HOST}/ https://\$http_host/;
+        sub_filter_once off;
+        sub_filter_types text/x-component application/json text/javascript application/javascript;
+        sub_filter 'wss://${DIFY_UPSTREAM_HOST}' 'wss://\$http_host';
+        sub_filter 'ws://${DIFY_UPSTREAM_HOST}' 'wss://\$http_host';
+        sub_filter 'https://${DIFY_UPSTREAM_HOST}' 'https://\$http_host';
+        sub_filter 'http://${DIFY_UPSTREAM_HOST}' 'https://\$http_host';
         proxy_buffering off;
         proxy_cache off;
         chunked_transfer_encoding on;
