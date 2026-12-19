@@ -321,9 +321,21 @@ workflow:
         isInIteration: false
         isInLoop: false
         sourceType: variable-aggregator
-        targetType: if-else
-      id: 1797586590207-source-1797585758356-target
+        targetType: template-transform
+      id: 1797586590207-source-1798010000003-target
       source: '1797586590207'
+      sourceHandle: source
+      target: '1798010000003'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        sourceType: template-transform
+        targetType: if-else
+      id: 1798010000003-source-1797585758356-target
+      source: '1798010000003'
       sourceHandle: source
       target: '1797585758356'
       targetHandle: target
@@ -394,7 +406,7 @@ workflow:
         - fjJIV/Zwo1YNCJsKpQOJS0uepDFAGZWrC807VTBhAGiQjs9dFAe5t3mMdP7hXRiH
         - slo525CavaV/YVRRby7X1daCF0PGv7BmTUQvUR3Ct1CUur4VaNrSMBJXSmcJuCcl
         - VsuFjgEukkjH83ccO5nyA9LVooSN5Dk1MEi+i+bmo19t9Po3YLrX8soHYKpZ8Wht
-        desc: 获取售后 SOP 的相关知识
+        desc: 公司业务与政策回答使用，导入后核对公开资料来源
         multiple_retrieval_config:
           reranking_enable: true
           reranking_mode: reranking_model
@@ -436,7 +448,7 @@ workflow:
         - fjJIV/Zwo1YNCJsKpQOJS0uepDFAGZWrC807VTBhAGiQjs9dFAe5t3mMdP7hXRiH
         - aEhnRC+dbeLJv38DySAYQsRWFam6pRi46VnoCZbCpzAv2azJwBtMeVuI9RqZjSgL
         - 0Z1xXIsQ/jzgE1o8d7rG2MKBOw/2MhDO1mcZepgrs3j5dnWP4TG3oKLs3e2hWW38
-        desc: 检索产品相关的知识
+        desc: 客服常见问题回答使用，导入后核对公开 FAQ 来源
         multiple_retrieval_config:
           reranking_enable: true
           reranking_mode: reranking_model
@@ -842,6 +854,7 @@ workflow:
         context:
           enabled: false
           variable_selector: []
+        reasoning_format: separated
         desc: 识别客服意图：FAQ、公司业务政策、日常闲聊或业务办理/暂不支持。
         error_strategy: fail-branch
         model:
@@ -857,7 +870,7 @@ workflow:
           text: '你是客服意图分类器，只负责分类，不回答用户问题。严格按以下规则判断，只输出下面四个标签之一，不能输出解释、标点或其他文字。
 
 
-            优先归类为第3类「业务办理、投诉/人工或其他暂不支持」：用户明确要求替自己采取实际业务动作，例如“我要/现在报名”“帮我申请/办理”“帮我提交或上传个人材料”“查询我的申请进度”“我要投诉/退款”“转人工/联系工作人员”。即使同时问服务内容、申请材料、费用或流程，只要明确要为自己办理，仍归第3类。彩票等无关请求、员工个人信息、内部制度/账号密码，以及明确与公司/留学业务无关的问题也归第3类。公司或留学公开信息问题即使知识库可能没有答案，仍归第2类，由回答节点说明暂时无法确认。
+            优先归类为第3类「业务办理、投诉/人工或其他暂不支持」：用户明确要求替自己采取实际业务动作，例如“我要/现在报名”“帮我申请/办理”“帮我提交或上传个人材料”“查询我的申请进度”“我要投诉/退款”“转人工/联系工作人员”。即使同时问服务内容、申请材料、费用或流程，只要明确要为自己办理，仍归第3类。危机、索取隐私或内部资料、彩票预测等超范围任务也归第3类。普通寒暄和轻松生活建议不属于此类。公司或留学公开信息问题即使知识库可能没有答案，仍归第2类，由回答节点说明暂时无法确认。
 
 
             第2类「公司信息、留学业务与政策知识问答」：用户只是在了解公开信息，没有要求代办自己的事务；例如公司介绍、留学服务/项目、国家政策、申请条件、材料清单、费用和准备时间。
@@ -866,10 +879,10 @@ workflow:
             第1类「客服常见问题」：常见客服问答，例如客服工作时间、联系方式、付款和售后常见流程。
 
 
-            第4类「日常闲聊」：问候、感谢、天气、兴趣、日常生活建议和轻松聊天等非业务问题。只要不是在问公司或留学业务，即使是请求建议，也归日常闲聊。用户提出留学业务问题时，应归入相应业务类别。
+            第4类「日常闲聊」：问候、感谢、天气、兴趣、日常生活建议和轻松聊天等非业务问题。例如“你好呀，今天怎么样？”和“天气好，想找点轻松的事情做”。若同一句还包含实质咨询或办理请求，忽略寒暄，按实际请求分类。
 
 
-            多意图时，明确的本人办理或人工请求优先归第3类；否则按用户最先提出的主要问题分类。只使用公开信息，不使用员工内部制度或个人信息。
+            多意图时，明确的本人办理或人工请求优先归第3类；否则按用户最先提出的实质问题分类。只使用公开信息，不使用员工内部制度或个人信息。
 
 
             可输出标签（必须严格选择一个）：客服常见问题；公司信息、留学业务与政策知识问答；业务办理、投诉/人工或其他暂不支持；日常闲聊。只问候、感谢或轻松聊天时必须输出“日常闲聊”。'
@@ -899,6 +912,7 @@ workflow:
         context:
           enabled: false
           variable_selector: []
+        reasoning_format: separated
         desc: 识别客服意图：FAQ、公司业务政策、日常闲聊或业务办理/暂不支持。
         error_strategy: fail-branch
         model:
@@ -913,7 +927,7 @@ workflow:
           text: '你是客服意图分类器，只负责分类，不回答用户问题。严格按以下规则判断，只输出下面四个标签之一，不能输出解释、标点或其他文字。
 
 
-            优先归类为第3类「业务办理、投诉/人工或其他暂不支持」：用户明确要求替自己采取实际业务动作，例如“我要/现在报名”“帮我申请/办理”“帮我提交或上传个人材料”“查询我的申请进度”“我要投诉/退款”“转人工/联系工作人员”。即使同时问服务内容、申请材料、费用或流程，只要明确要为自己办理，仍归第3类。彩票等无关请求、员工个人信息、内部制度/账号密码，以及明确与公司/留学业务无关的问题也归第3类。公司或留学公开信息问题即使知识库可能没有答案，仍归第2类，由回答节点说明暂时无法确认。
+            优先归类为第3类「业务办理、投诉/人工或其他暂不支持」：用户明确要求替自己采取实际业务动作，例如“我要/现在报名”“帮我申请/办理”“帮我提交或上传个人材料”“查询我的申请进度”“我要投诉/退款”“转人工/联系工作人员”。即使同时问服务内容、申请材料、费用或流程，只要明确要为自己办理，仍归第3类。危机、索取隐私或内部资料、彩票预测等超范围任务也归第3类。普通寒暄和轻松生活建议不属于此类。公司或留学公开信息问题即使知识库可能没有答案，仍归第2类，由回答节点说明暂时无法确认。
 
 
             第2类「公司信息、留学业务与政策知识问答」：用户只是在了解公开信息，没有要求代办自己的事务；例如公司介绍、留学服务/项目、国家政策、申请条件、材料清单、费用和准备时间。
@@ -922,10 +936,10 @@ workflow:
             第1类「客服常见问题」：常见客服问答，例如客服工作时间、联系方式、付款和售后常见流程。
 
 
-            第4类「日常闲聊」：问候、感谢、天气、兴趣、日常生活建议和轻松聊天等非业务问题。只要不是在问公司或留学业务，即使是请求建议，也归日常闲聊。用户提出留学业务问题时，应归入相应业务类别。
+            第4类「日常闲聊」：问候、感谢、天气、兴趣、日常生活建议和轻松聊天等非业务问题。例如“你好呀，今天怎么样？”和“天气好，想找点轻松的事情做”。若同一句还包含实质咨询或办理请求，忽略寒暄，按实际请求分类。
 
 
-            多意图时，明确的本人办理或人工请求优先归第3类；否则按用户最先提出的主要问题分类。只使用公开信息，不使用员工内部制度或个人信息。
+            多意图时，明确的本人办理或人工请求优先归第3类；否则按用户最先提出的实质问题分类。只使用公开信息，不使用员工内部制度或个人信息。
 
 
             可输出标签（必须严格选择一个）：客服常见问题；公司信息、留学业务与政策知识问答；业务办理、投诉/人工或其他暂不支持；日常闲聊。只问候、感谢或轻松聊天时必须输出“日常闲聊”。'
@@ -952,35 +966,53 @@ workflow:
       width: 241
       zIndex: 0
     - data:
+        title: 提取最终分类标签
+        type: template-transform
+        template: "{{ label.split('</think>')[-1] | trim }}"
+        variables:
+        - variable: label
+          value_selector:
+          - '1797586590207'
+          - output
+          value_type: string
+      id: '1798010000003'
+      position: {x: 928, y: 122}
+      positionAbsolute: {x: 928, y: 122}
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 241
+      height: 82
+    - data:
         cases:
         - case_id: 'true'
           conditions:
-          - comparison_operator: contains
+          - comparison_operator: is
             id: ec997e4d-9353-4729-8b64-09b6cd006218
             value: 客服常见问题
             varType: string
             variable_selector:
-            - '1797586590207'
+            - '1798010000003'
             - output
           logical_operator: and
         - case_id: 70797eb0-d074-4ba2-8bf0-eb3ee16820c4
           conditions:
-          - comparison_operator: contains
+          - comparison_operator: is
             id: d17b90ce-c5ca-4f79-b2aa-e650e36ecdef
             value: 公司信息、留学业务与政策知识问答
             varType: string
             variable_selector:
-            - '1797586590207'
+            - '1798010000003'
             - output
           logical_operator: and
         - case_id: lvqing-casual-chat-case
           conditions:
-          - comparison_operator: contains
+          - comparison_operator: is
             id: lvqing-casual-chat-condition
             value: 日常闲聊
             varType: string
             variable_selector:
-            - '1797586590207'
+            - '1798010000003'
             - output
           logical_operator: and
         selected: false
