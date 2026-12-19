@@ -2,11 +2,14 @@
 
 本服务不模拟模型输出。只有同时配置 DIFY_M5_08_API_URL 与 DIFY_M5_08_API_KEY
 才发起请求；未配置时返回明确业务错误。M5-08 通用工作流不由本模块创建/发布。
+模型输出必须通过严格的结构护栏；不合格的响应只重跑一次，仍不合格则整体失败，
+不会向调用方返回原始推理、截断文本或缺少字段的半成品。
 """
 
 from __future__ import annotations
 
 import json
+import re
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -20,6 +23,12 @@ from services.report_service import ReportServiceError
 
 CODE_UNAVAILABLE = 4004
 CODE_UPSTREAM = 5020
+MAX_SUMMARY_REPORT_CHARS = 12000
+MAX_SUMMARY_ATTEMPTS = 2
+SUMMARY_KEYS = ("summary", "highlights", "risks", "suggestions")
+_SUMMARY_LIST_KEYS = ("highlights", "risks", "suggestions")
+_MAX_LIST_ITEMS = 50
+_REASONING_TAG_RE = re.compile(r"<\s*/?\s*(?:think|thinking|reasoning)\b", re.IGNORECASE)
 
 
 def summary_available(settings: Settings) -> bool:
@@ -69,6 +78,59 @@ def build_summary_inputs(evaluation: dict[str, Any], dashboard_id: int) -> dict[
     }
 
 
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("M5-08 摘要 JSON 存在重复键")
+        result[key] = value
+    return result
+
+
+def _normalize_summary_report(raw: Any) -> str:
+    """按白名单重建摘要；任何偏离契约的情况都显式失败，不使用默认值补齐。"""
+    if not isinstance(raw, str):
+        raise TypeError("M5-08 summary_report 必须是字符串")
+    text = raw.strip()
+    if not text:
+        raise ValueError("M5-08 summary_report 为空")
+    if len(text) > MAX_SUMMARY_REPORT_CHARS:
+        raise ValueError("M5-08 summary_report 超过长度上限")
+    if _REASONING_TAG_RE.search(text):
+        raise ValueError("M5-08 summary_report 含推理标签")
+    try:
+        decoded = json.loads(text, object_pairs_hook=_reject_duplicate_keys)
+    except json.JSONDecodeError as exc:
+        raise ValueError("M5-08 summary_report 不是严格 JSON") from exc
+    if not isinstance(decoded, dict):
+        raise ValueError("M5-08 summary_report 顶层必须是对象")
+    if set(decoded) != set(SUMMARY_KEYS):
+        raise ValueError("M5-08 summary_report 字段集合不符合契约")
+    summary = decoded["summary"]
+    if not isinstance(summary, str) or not summary.strip():
+        raise ValueError("M5-08 summary 必须是非空字符串")
+    normalized: dict[str, Any] = {"summary": summary.strip()}
+    for key in _SUMMARY_LIST_KEYS:
+        items = decoded[key]
+        if not isinstance(items, list):
+            raise TypeError(f"M5-08 {key} 必须是字符串数组")
+        if len(items) > _MAX_LIST_ITEMS:
+            raise ValueError(f"M5-08 {key} 条目过多")
+        cleaned: list[str] = []
+        for item in items:
+            if not isinstance(item, str):
+                raise TypeError(f"M5-08 {key} 必须是字符串数组")
+            value = item.strip()
+            if not value:
+                raise ValueError(f"M5-08 {key} 不允许空条目")
+            cleaned.append(value)
+        normalized[key] = cleaned
+    compact = _compact(normalized)
+    if len(compact) > MAX_SUMMARY_REPORT_CHARS:
+        raise ValueError("M5-08 规范化摘要超过长度上限")
+    return compact
+
+
 def _extract_summary(payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     data = payload.get("data")
     if not isinstance(data, dict):
@@ -77,19 +139,16 @@ def _extract_summary(payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     if status != "succeeded":
         raise ValueError(f"Dify 工作流状态为 {status or 'unknown'}")
     outputs = data.get("outputs")
-    if not isinstance(outputs, dict) or outputs.get("summary_report") in (None, ""):
+    if not isinstance(outputs, dict) or "summary_report" not in outputs:
         raise ValueError("Dify 工作流未返回 summary_report")
-    raw = outputs["summary_report"]
-    text = raw if isinstance(raw, str) else _compact(raw)
-    if not text.strip():
-        raise ValueError("Dify summary_report 为空")
+    summary = _normalize_summary_report(outputs["summary_report"])
     run_id = str(data.get("workflow_run_id") or data.get("id") or "")
     elapsed = data.get("elapsed_time")
     usage = (data.get("metadata") or {}).get("usage") if isinstance(data.get("metadata"), dict) else None
     tokens = data.get("total_tokens")
     if tokens is None and isinstance(usage, dict):
         tokens = usage.get("total_tokens")
-    return text.strip(), {
+    return summary, {
         "workflow_run_id": run_id,
         "elapsed_time": elapsed,
         "total_tokens": tokens,
@@ -145,8 +204,16 @@ def generate_dashboard_summary(
         )
     inputs = build_summary_inputs(evaluation, int(dashboard_id))
     try:
-        payload = _call_dify(settings, inputs, actor)
-        summary, meta = _extract_summary(payload)
+        for attempt in range(MAX_SUMMARY_ATTEMPTS):
+            payload = _call_dify(settings, inputs, actor)
+            try:
+                summary, meta = _extract_summary(payload)
+                break
+            except (ValueError, TypeError):
+                # 只有“调用已成功但输出不合格”才重跑一次；传输/HTTP/业务码错误
+                # 直接走下方失败分支，避免重复执行带来的额外费用与副作用。
+                if attempt + 1 >= MAX_SUMMARY_ATTEMPTS:
+                    raise
     except urllib.error.HTTPError as exc:
         raise ReportServiceError(
             CODE_UPSTREAM,
@@ -173,6 +240,9 @@ def generate_dashboard_summary(
 __all__ = [
     "CODE_UNAVAILABLE",
     "CODE_UPSTREAM",
+    "MAX_SUMMARY_ATTEMPTS",
+    "MAX_SUMMARY_REPORT_CHARS",
+    "SUMMARY_KEYS",
     "build_summary_inputs",
     "generate_dashboard_summary",
     "summary_available",

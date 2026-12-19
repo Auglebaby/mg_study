@@ -98,13 +98,28 @@ def sample_evaluation() -> dict:
     }
 
 
+def summary_data(**overrides) -> dict:
+    data = {
+        "summary": " 本期线索规模扩大，原文数字按指标原样引用。 ",
+        "highlights": [" 新增线索保持增长 "],
+        "risks": [],
+        "suggestions": ["继续核对渠道转化"],
+    }
+    data.update(overrides)
+    return data
+
+
+def summary_json(**overrides) -> str:
+    return json.dumps(summary_data(**overrides), ensure_ascii=False)
+
+
 def dify_payload(**data_overrides) -> dict:
     data = {
         "status": "succeeded",
         "workflow_run_id": "run-unit-001",
         "elapsed_time": 1.25,
         "total_tokens": 321,
-        "outputs": {"summary_report": "  本期线索规模扩大，原文数字按指标原样引用。  "},
+        "outputs": {"summary_report": summary_json()},
     }
     data.update(data_overrides)
     return {"workflow_run_id": "run-unit-001", "data": data}
@@ -195,7 +210,11 @@ class SummaryInputContractTests(unittest.TestCase):
 class UpstreamContractTests(unittest.TestCase):
     def test_extract_summary_success_and_token_fallback(self):
         text, meta = dashboard_ai._extract_summary(dify_payload())
-        self.assertEqual(text, "本期线索规模扩大，原文数字按指标原样引用。")
+        self.assertEqual(
+            text,
+            '{"summary":"本期线索规模扩大，原文数字按指标原样引用。","highlights":["新增线索保持增长"],"risks":[],"suggestions":["继续核对渠道转化"]}',
+        )
+        self.assertEqual(json.loads(text), summary_data(summary=summary_data()["summary"].strip(), highlights=["新增线索保持增长"]))
         self.assertEqual(meta, {"workflow_run_id": "run-unit-001", "elapsed_time": 1.25, "total_tokens": 321})
 
         payload = dify_payload(total_tokens=None, metadata={"usage": {"total_tokens": 99}})
@@ -211,12 +230,37 @@ class UpstreamContractTests(unittest.TestCase):
             "failed": dify_payload(status="failed"),
             "running": dify_payload(status="running"),
             "missing outputs": dify_payload(outputs=None),
+            "non-string output": dify_payload(outputs={"summary_report": summary_data()}),
             "blank output": dify_payload(outputs={"summary_report": "   "}),
             "missing summary key": dify_payload(outputs={"other": "x"}),
+            "plain prose": dify_payload(outputs={"summary_report": "本期线索规模扩大。"}),
+            "markdown fence": dify_payload(outputs={"summary_report": "```json\n" + summary_json() + "\n```"}),
+            "trailing prose": dify_payload(outputs={"summary_report": summary_json() + " 以上为解读"}),
+            "array root": dify_payload(outputs={"summary_report": "[]"}),
+            "think prefix": dify_payload(outputs={"summary_report": "<think>内部推理</think>\n" + summary_json()}),
+            "think in field": dify_payload(outputs={"summary_report": summary_json(summary="<THINK>先看指标</THINK>本期增长")}),
+            "unclosed reasoning tag": dify_payload(outputs={"summary_report": summary_json(summary="<reasoning>先看指标")}),
+            "missing field": dify_payload(outputs={"summary_report": json.dumps({k: v for k, v in summary_data().items() if k != "risks"}, ensure_ascii=False)}),
+            "extra field": dify_payload(outputs={"summary_report": summary_json(reasoning="内部推理")}),
+            "duplicate key": dify_payload(outputs={"summary_report": summary_json()[:-1] + ',"summary":"覆盖"}' }),
+            "blank summary": dify_payload(outputs={"summary_report": summary_json(summary="   ")}),
+            "null summary": dify_payload(outputs={"summary_report": summary_json(summary=None)}),
+            "list instead of summary": dify_payload(outputs={"summary_report": summary_json(summary=["增长"])}),
+            "wrong list type": dify_payload(outputs={"summary_report": summary_json(risks="无")}),
+            "list item not string": dify_payload(outputs={"summary_report": summary_json(highlights=["增长", 3])}),
+            "blank list item": dify_payload(outputs={"summary_report": summary_json(suggestions=["   "])}),
+            "too many list items": dify_payload(outputs={"summary_report": summary_json(highlights=["x"] * 51)}),
+            "overlong raw": dify_payload(outputs={"summary_report": summary_json(summary="长" * dashboard_ai.MAX_SUMMARY_REPORT_CHARS)}),
         }
         for label, payload in cases.items():
-            with self.subTest(label=label), self.assertRaises(ValueError):
+            with self.subTest(label=label), self.assertRaises((ValueError, TypeError)):
                 dashboard_ai._extract_summary(payload)
+
+    def test_extract_summary_accepts_empty_lists_and_rejects_non_object_types(self):
+        text, _ = dashboard_ai._extract_summary(dify_payload(outputs={"summary_report": summary_json(highlights=[], risks=[], suggestions=[])}))
+        self.assertEqual(json.loads(text), {"summary": "本期线索规模扩大，原文数字按指标原样引用。", "highlights": [], "risks": [], "suggestions": []})
+        with self.assertRaises(ValueError):
+            dashboard_ai._extract_summary(dify_payload(outputs={"summary_report": "null"}))
 
     def test_call_dify_uses_bearer_blocking_body_and_configured_timeout(self):
         response = FakeResponse(dify_payload())
@@ -253,7 +297,7 @@ class GenerateSummaryTests(unittest.TestCase):
         sent_inputs = upstream.call_args.args[1]
         self.assertEqual(set(sent_inputs), {"dashboard_title", "report_type", "date_range", "sql_stats", "metric_definitions"})
         self.assertEqual(result["available"], True)
-        self.assertEqual(result["summary"], "本期线索规模扩大，原文数字按指标原样引用。")
+        self.assertEqual(json.loads(result["summary"]), summary_data(summary="本期线索规模扩大，原文数字按指标原样引用。", highlights=["新增线索保持增长"]))
         self.assertEqual(result["dashboard_id"], 9)
         self.assertEqual(result["report_date"], "2026-11-18")
         self.assertEqual(result["period"], evaluation["period"])
@@ -293,6 +337,39 @@ class GenerateSummaryTests(unittest.TestCase):
                 self.assertEqual(error.data, expected_data)
                 self.assertNotIn("secret", str(error).lower())
                 self.assertNotIn(TEST_KEY, str(error))
+
+    def test_invalid_output_retries_once_then_returns_success(self):
+        first = dify_payload(outputs={"summary_report": "<think>内部推理</think>"})
+        second = dify_payload()
+        with patch.object(dashboard_ai, "evaluate_dashboard", return_value=sample_evaluation()), patch.object(
+            dashboard_ai, "_call_dify", side_effect=[first, second]
+        ) as upstream:
+            result = dashboard_ai.generate_dashboard_summary(make_settings(), admin(), 9, "2026-11-18")
+        self.assertEqual(upstream.call_count, 2)
+        self.assertEqual(json.loads(result["summary"])["summary"], "本期线索规模扩大，原文数字按指标原样引用。")
+        self.assertEqual(result["workflow_run_id"], "run-unit-001")
+
+    def test_invalid_output_twice_fails_closed_after_two_attempts(self):
+        bad = dify_payload(outputs={"summary_report": "<think>只有内部推理</think>"})
+        with patch.object(dashboard_ai, "evaluate_dashboard", return_value=sample_evaluation()), patch.object(
+            dashboard_ai, "_call_dify", return_value=bad
+        ) as upstream:
+            with self.assertRaises(ReportServiceError) as caught:
+                dashboard_ai.generate_dashboard_summary(make_settings(), admin(), 9, "2026-11-18")
+        self.assertEqual(upstream.call_count, 2)
+        self.assertEqual(caught.exception.code, 5020)
+        self.assertEqual(caught.exception.message, "AI 解读服务调用失败，请稍后重试")
+        self.assertEqual(caught.exception.data, {"available": True, "reason": "ValueError"})
+        self.assertNotIn("think", str(caught.exception).lower())
+
+    def test_transport_errors_are_not_retried(self):
+        with patch.object(dashboard_ai, "evaluate_dashboard", return_value=sample_evaluation()), patch.object(
+            dashboard_ai, "_call_dify", side_effect=TimeoutError("secret timeout")
+        ) as upstream:
+            with self.assertRaises(ReportServiceError) as caught:
+                dashboard_ai.generate_dashboard_summary(make_settings(), admin(), 9, "2026-11-18")
+        self.assertEqual(upstream.call_count, 1)
+        self.assertEqual(caught.exception.data, {"available": True, "reason": "TimeoutError"})
 
 
 class WorkspaceActorsTests(unittest.TestCase):

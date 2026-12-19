@@ -605,16 +605,20 @@ $p = Invoke-RestMethod 'http://127.0.0.1:8005/api/junjie/report/m5-04-input?repo
 | 口径可追溯 | “口径说明”抽屉列出当前每个组件的经服务端随值返回的公式、单位、来源表、描述、时间范围和参数化只读 SQL 模板；不展示未注册指标 |
 | 权限体验 | `GET /m5-08/workspace` 仅提供可用于本页面演示切换的 admin/manager 身份下拉（非登录鉴权）；服务端仍按 `X-User-Id` 拒绝越权。经理只读、仅可见其可访问的三类域；员工/心理班主任不在看板身份清单；正式上线仍需接公司统一登录网关 |
 | 新建/编辑看板 | 仅 admin 可见入口；编辑已保存的完整配置，或在确认后新建。可改标题/描述/域/组件标题/绑定指标/图表类型/说明/顺序/增删与刷新秒数，过滤维度固定 `report_date`。先调 `/dashboards/preview` 展示 `persisted=false` 的结构预览，再点确认才 `POST` 或 `PUT`；失败显示业务原因、不乐观写库；无 DELETE 接口 |
-| 按需 AI 解读 | 点击“AI 解读本页”才调用 `POST /m5-08/dashboards/{id}/summary`；不自动定时生成，也不影响看板数字。上游只收当前看板经注册表评估的 5 个字符串输入，返回 `summary` 与运行元数据，页面展示结果；未配置/越权/上游失败分别显式提示，不显示伪造摘要 |
+| 按需 AI 解读 | 点击“AI 解读本页”才调用 `POST /m5-08/dashboards/{id}/summary`；不自动定时生成，也不影响看板数字。上游只收当前看板经注册表评估的 5 个字符串输入；返回的 `summary_report` 经严格规范化后以 `summary` 和运行元数据返回，页面格式化展示；未配置/越权/上游失败分别显式提示，不显示原始推理或半成品 |
 
 本任务新增的两个服务端点（其余契约见 6.4，均统一 `{code,message,data}` 封套）：
 
 | 方法与路径 | 作用 | 权限/降级 |
 | :--- | :--- | :--- |
 | `GET /m5-08/workspace` | 返回 `actors[{id,real_name,department,role_code,role_name}], report_types, chart_types, max_widgets=24, ai_summary_available, auth_note` | 公开只读；只列 admin 与 manager，不返回密钥、联系方式或权限外数据 |
-| `POST /m5-08/dashboards/{id}/summary` | 可选 body `{report_date:"YYYY-MM-DD"}`；先复用看板读取和指标评估，再以 `dashboard_title/report_type/date_range/sql_stats/metric_definitions` 调用已配置的 Dify 通用工作流，返回 `available=true, summary, dashboard_id, report_date, period, triggered_at` 及工作流 meta（实际返回字段以响应为准） | 需 `X-User-Id`；`DIFY_M5_08_API_URL` 或 `DIFY_M5_08_API_KEY` 缺失返回业务 `code=4004`（`available=false`），不请求上游；上游非成功/超时/错误 JSON 返回 `code=5020` 通用脱敏错误，不把上游原文/密钥回显；超时默认 45 秒，可配 |
+| `POST /m5-08/dashboards/{id}/summary` | 可选 body `{report_date:"YYYY-MM-DD"}`；先复用看板读取和指标评估，再以 `dashboard_title/report_type/date_range/sql_stats/metric_definitions` 调用已配置的 Dify 通用工作流，返回 `available=true, summary, dashboard_id, report_date, period, triggered_at` 及工作流 meta。`summary` 是紧凑 JSON 字符串，精确包含非空 `summary` 与 `highlights/risks/suggestions` 三个字符串数组 | 需 `X-User-Id`；`DIFY_M5_08_API_URL` 或 `DIFY_M5_08_API_KEY` 缺失返回业务 `code=4004`（`available=false`），不请求上游；上游非成功/超时/错误 JSON 或输出两次不合格均返回 `code=5020` 通用脱敏错误，不把上游原文/密钥回显；超时默认 45 秒，可配 |
 
-**AI 配置边界**：仓库仅提供按需客户端、降级/错误处理和 mock 单测，未内置“M5-08 通用分析工作流”的发布或密钥；本次运行环境的 M5-08 配置为空，因此页面实测看到的是未启用状态，**没有声称真实 Dify 摘要联调成功**。管理员要启用时，单独在 Dify 发布接收上述五个字符串输入、输出 `summary_report` 的工作流，在服务进程/`.env` 配好两项后重启服务。Dify 返回文本由调用方自行评估质量约束，页面只展示，不将其作为新指标或写回业务数据。
+**AI 配置边界**：仓库仅提供按需客户端、降级/错误处理和 mock 单测，未内置“M5-08 通用分析工作流”的发布或密钥；本次运行环境的 M5-08 配置为空，因此页面实测看到的是未启用状态，**没有声称真实 Dify 摘要联调成功**。管理员要启用时，单独在 Dify 发布接收上述五个字符串输入、输出 `summary_report` 的工作流，在服务进程/`.env` 配好两项后重启服务。Dify 返回文本仍不是新指标或业务事实，不写回数据库；模型只归纳，数值口径仍以注册表 SQL 结果为准。
+
+**M5-08 摘要契约加固（2026-12-19）**：`services/dashboard_ai.py` 不再接受任意非空文本或 JSON 对象。`summary_report` 必须是长度不超过 12000 字符的字符串，顶层为严格 JSON 对象（非 Markdown、无前后缀、无重复键），精确包含 `summary`（去首尾空白后非空字符串）、`highlights`、`risks`、`suggestions`（各为不含空白条目的字符串数组，每项最多 50 条）；任一处出现 `think/thinking/reasoning` 标签即拒绝。通过检查后按四键白名单重建紧凑 JSON 并再次限制长度。仅“上游调用成功但输出校验不合格”时自动重试一次，最多两次尝试；第二次仍不合格返回 `5020`。请求超时、网络/HTTP 错误、非零业务码、坏 JSON 不重试，仍走 `5020` 脱敏错误。该行为有后端与仓库 Dify 代码节点单测覆盖，尚未用真实 M5-08 Dify 配置实跑。
+
+**护栏修订回归（2026-12-19）**：`python -m unittest discover -s tests` 全量 **187 个测试通过**（`Ran 187 tests in 1.020s ... OK`；在上一轮 174 个基础上新增 13 个）；`python -m compileall -q junjie_service` 通过。其中 `tests/test_report_dashboard_ai_unit.py` 共 16 个测试（含新增输出护栏/一次重试用例），`tests/test_junjie_dify_summary_contracts.py` 9 个测试（7 份报表规范化节点的缺键、错类型、空白、白名单与 12000 字符预算等）。这些仍是本地 mock/源码契约测试，不是对已发布 Dify 的真实调用；7 份仓库 YAML 的护栏改动尚未导入或发布到 Dify。下方“152 个”“12 个”等数字为历史记录。
 
 面向使用者的完整操作、接口示例、常见问题和验收清单见 `docs/模块功能使用说明/M5-08_指标注册表与自定义看板_使用说明.md`；本 README 保留研发契约与历次验收记录。
 
@@ -681,7 +685,7 @@ $r.data | Select-Object date_range, sql_stats, reports_json, unsubmitted_count
 | M5-03/05/01/04 输入、M5-08 评估或看板读取/预览：缺少 `X-User-Id`、员工访问、经理访问心理、非心理班主任访问心理/其它越权 | 200 | 4003 | `缺少 X-User-Id，无法确认操作人` / `当前账号无权访问该类报告材料` / `当前账号无权查看看板` / `仅管理员可以创建或修改看板配置` |
 | M5-03/05/01/04 装配指标与明细计数不一致 | 500 | 5000 | `智能报告服务失败，请稍后重试`（fail-closed，不输出半成品） |
 | M5-08 看板按需 AI 解读但 URL 或 Key 未配置 | 200 | 4004 | `AI 解读服务尚未配置，请联系管理员配置 M5-08 通用分析工作流`；`data.available=false`，不发起上游请求 |
-| M5-08 看板按需 AI 解读时 Dify 网络/超时/非成功状态/错误响应 | 200 | 5020 | `AI 解读服务调用失败，请稍后重试`；只含脱敏原因/状态，不返回上游原文或配置密钥 |
+| M5-08 看板按需 AI 解读时 Dify 网络/超时/非成功状态/错误响应，或输出经一次重试后仍不合格 | 200 | 5020 | `AI 解读服务调用失败，请稍后重试`；只含脱敏原因/状态，不返回上游原文、推理内容或配置密钥 |
 | 缺少/无效 `X-User-Id`、角色或部门越权（M5-06） | 200 | 4003 | `缺少 X-User-Id，无法确认操作人` / `当前账号无权在该范围生成/重跑此类型报告` / `当前账号无权确认归档该报告` 等具体中文提示 |
 | M5-06 预览/重跑/调度生成时校验拦截或其他生成失败 | 200 或 500 | 原业务错误码/5000 | 已写 `status='failed'` 行并带 `error_message`，`data.report_id` 指向失败行；`data.notification_status` 为 `stub`/`sent`/`failed`/`partial` |
 | 不存在的路由 | 404 | 4001 | `接口不存在` |
