@@ -11,11 +11,13 @@ from common import ok
 from config import Settings
 from deps import get_settings
 from routers.report import _business_error, _unexpected_error, get_report_actor
-from schemas.report_dashboard import DashboardConfig
+from schemas.report_dashboard import DashboardConfig, DashboardSummaryRequest
+from services.dashboard_ai import generate_dashboard_summary, summary_available
 from services.dashboard_service import (
     create_dashboard,
     evaluate_dashboard,
     get_dashboard,
+    list_dashboard_actors,
     list_dashboards,
     preview_dashboard,
     update_dashboard,
@@ -153,6 +155,23 @@ def m5_08_evaluate_metrics(
 # ---------------------------------------------------------------------------
 
 
+@router.get("/m5-08/workspace", summary="看板工作台初始化：可选演示身份与 AI 解读可用性")
+def m5_08_dashboard_workspace(settings: Settings = Depends(get_settings)):
+    try:
+        return ok(
+            {
+                "actors": list_dashboard_actors(settings),
+                "report_types": ["customer_ops", "weekly_summary", "complaint_weekly", "psych_weekly"],
+                "chart_types": ["number", "line", "bar", "pie", "table"],
+                "max_widgets": 24,
+                "ai_summary_available": summary_available(settings),
+                "auth_note": "本地演示身份通过 X-User-Id 传入；正式部署由统一登录/网关确认操作人。",
+            }
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _unexpected_error(exc, "report m5-08 dashboard workspace")
+
+
 @router.post("/m5-08/dashboards/preview", summary="预览看板配置（校验指标与组件，不写库）")
 def m5_08_dashboard_preview(
     payload: DashboardConfig,
@@ -243,6 +262,21 @@ def m5_08_dashboard_data(
         return _business_error(exc)
     except Exception as exc:  # noqa: BLE001
         return _unexpected_error(exc, "report m5-08 dashboard data")
+
+
+@router.post("/m5-08/dashboards/{dashboard_id}/summary", summary="按需调用 Dify 生成看板 AI 解读（不写库）")
+def m5_08_dashboard_summary(
+    payload: DashboardSummaryRequest,
+    dashboard_id: int = Path(..., ge=1),
+    actor: Actor = Depends(get_report_actor),
+    settings: Settings = Depends(get_settings),
+):
+    try:
+        return ok(generate_dashboard_summary(settings, actor, dashboard_id, payload.report_date))
+    except ReportServiceError as exc:
+        return _business_error(exc)
+    except Exception as exc:  # noqa: BLE001
+        return _unexpected_error(exc, "report m5-08 dashboard summary")
 
 
 __all__ = ["router"]

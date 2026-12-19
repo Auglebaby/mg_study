@@ -58,6 +58,11 @@ class Settings:
     notification_send_path: str = "/api/wenhao/notify/send"
     notification_service_token: str = ""
     notification_timeout_seconds: float = 3.0
+    # M5-08 按需 AI 解读：调用外部 Dify 通用分析工作流；两项留空即明确未启用。
+    # 该工作流不是四份专项 M5 报告 DSL 的一部分，需在 Dify 单独发布后配置。
+    dify_m5_08_api_url: str = ""
+    dify_m5_08_api_key: str = ""
+    dify_m5_08_timeout_seconds: float = 45.0
 
     @property
     def notification_url(self) -> str:
@@ -87,4 +92,7 @@ def load_settings() -> Settings:
         ),
         notification_service_token=os.getenv("NOTIFICATION_SERVICE_TOKEN", ""),
         notification_timeout_seconds=_env_float("NOTIFICATION_TIMEOUT_SECONDS", 3.0),
+        dify_m5_08_api_url=os.getenv("DIFY_M5_08_API_URL", "").strip(),
+        dify_m5_08_api_key=os.getenv("DIFY_M5_08_API_KEY", "").strip(),
+        dify_m5_08_timeout_seconds=_env_float("DIFY_M5_08_TIMEOUT_SECONDS", 45.0),
     )

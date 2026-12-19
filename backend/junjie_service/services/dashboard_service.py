@@ -277,11 +277,44 @@ def evaluate_dashboard(
     }
 
 
+def list_dashboard_actors(settings: Settings) -> list[dict[str, Any]]:
+    """列出可使用看板页面的演示身份（不返回凭证、联系方式等字段）。
+
+    正式部署应由统一登录/网关确定操作人；本函数只用于本地演示身份切换。
+    仅返回管理员、经理这些有看板查看资格的账号。
+    """
+    with db_cursor(settings) as cur:
+        cur.execute(
+            """
+            SELECT u.id, u.real_name, u.department, r.role_code, r.role_name
+            FROM sys_user u
+            INNER JOIN sys_role r ON r.id = u.role_id
+            WHERE u.status = 'normal'
+              AND u.user_type IN ('admin', 'employee')
+              AND r.status = 1
+              AND r.role_code IN ('admin', 'manager')
+            ORDER BY u.id ASC
+            """
+        )
+        rows = cur.fetchall() or []
+    return [
+        {
+            "id": int(row["id"]),
+            "real_name": row["real_name"],
+            "department": row["department"],
+            "role_code": row["role_code"],
+            "role_name": row["role_name"],
+        }
+        for row in rows
+    ]
+
+
 __all__ = [
     "DASHBOARD_SCHEMA_VERSION",
     "create_dashboard",
     "evaluate_dashboard",
     "get_dashboard",
+    "list_dashboard_actors",
     "list_dashboards",
     "preview_dashboard",
     "update_dashboard",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -77,4 +78,12 @@ class DashboardConfig(BaseModel):
         return filters
 
 
-__all__ = ["DashboardConfig", "DashboardWidget"]
+class DashboardSummaryRequest(BaseModel):
+    """按需生成看板 AI 解读；只允许指定评估日期，不接收自定义提示词或 SQL。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    report_date: date | None = None
+
+
+__all__ = ["DashboardConfig", "DashboardWidget", "DashboardSummaryRequest"]

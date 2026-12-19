@@ -1,25 +1,25 @@
 # junjie_service · 组织与 M5 报告服务（M3-06 / M5-07 / M5-06 / M5-02 / M5-03 / M5-05 / M5-01 / M5-04 / M5-08）
 
-纯 Python / FastAPI 模块，**不接 Dify、不调用任何模型**（只准备可验证的输入、指标和看板配置；AI 文字归纳由用户侧 Dify 工作流完成）。当前服务版本 **0.5.0**，包含以下能力：
+纯 Python / FastAPI 模块。取数、指标和看板查询本身不接模型；M5-08 的 AI 解读是**用户点击后**才发起的可选上游调用，未配置时明确降级、不伪造摘要。当前服务版本 **0.5.0**，包含以下能力：
 
 - **M3-06 组织架构查询**：只读部门、岗位和员工工作联系方式，供全员查询。
 - **M5-07 智能报告数据底座**：以参数化只读 SQL 计算员工日报指标、校验数据、按同一口径钻取；唯一写操作是向 junjie 自己的 `report_generation` 表留痕 `sql_stats` 快照，不修改任何上游业务表。
 - **M5-06 报告通用能力**：在 M5-07 指标/校验快照之上提供报告预览 → 确认归档的正式版本流程、重跑与版本历史、APScheduler 定时生成、PDF/Excel 导出、按角色的查看/导出权限，以及失败落库与通知（wenhao 接口不可用时显式 stub）。
 - **M5-02 员工日报 Dify 输入适配**：只读聚合指定统计日的 `sql_stats`、已提交员工日报 `reports_json` 与 `unsubmitted_count`，供 Dify 工作流做文字归纳；不在服务内调用模型，不生成或推送 Dify 报告。
 - **M5-03 / M5-05 / M5-01 / M5-04 取数适配**：分别准备员工日报周汇总、投诉周报、客户经营月分析、学生心理健康周报的 `date_range`、`sql_stats` 与对应材料字符串，供已生成的四份 Dify YAML 使用；只读、默认拒绝越权，材料先脱敏/匿名化。
-- **M5-08 指标注册表与看板**：45 个静态注册指标、参数化只读 SQL 模板、指标评估接口，以及看板配置预览/保存/查询/更新/取数；看板复用 `report_schedule` 但以 `config_kind='dashboard'` 与真实调度隔离。
+- **M5-08 指标注册表与看板**：45 个静态注册指标、参数化只读 SQL 模板、指标评估接口，以及看板配置预览/保存/查询/更新/取数；看板复用 `report_schedule` 但以 `config_kind='dashboard'` 与真实调度隔离。配套前端位于 `frontend/junjie_web/`，四类域母版和自定义看板都有实际页面，支持历史趋势、口径说明、确认后保存及按需 AI 解读。
 
 | 项目 | 说明 |
 | :--- | :--- |
 | 服务目录 | `backend/junjie_service/` |
 | 分支 | `feat/junjie` |
 | 服务端口 | `8005` |
-| 基路径 | M3-06：`/api/junjie/org`；其它接口：`/api/junjie/report`（M5-06、M5-03/05/01/04 输入、看板配置读取与 M5-08 评估需服务端 `X-User-Id`；M5-07、M5-02 原只读输入和公开注册表不需该头） |
+| 基路径 | M3-06：`/api/junjie/org`；其它接口：`/api/junjie/report`（M5-06、M5-03/05/01/04 输入、看板配置读取、AI 解读与 M5-08 评估需服务端 `X-User-Id`；M5-07、M5-02 原只读输入、公开注册表和看板工作区能力清单不需该头） |
 | 响应格式 | `{"code": 0, "message": "ok", "data": ...}` |
 
 ## 1. 快速启动
 
-环境：Python 3.11+、MySQL 8.0（已导入团队 `base_sql` / `base_seed`，并已执行本模块的 `sql/junjie_ddl.sql`、`sql/junjie_seed.sql`）。
+环境：Python 3.11+、MySQL 8.0（已导入团队 `base_sql` / `base_seed`，并已执行本模块的 `sql/junjie_ddl.sql`、`sql/junjie_seed.sql` 与本地演示用 `sql/junjie_m5_08_seed.sql`）。前端另需 Node.js 20+。
 
 ```powershell
 # 在仓库根目录
@@ -41,7 +41,15 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8005
 - Swagger 文档：<http://127.0.0.1:8005/docs>
 - 健康检查：<http://127.0.0.1:8005/health>
 
-配置优先级：**进程环境变量 > `backend/junjie_service/.env` > 仓库根目录 `.env`**。无任何模型 / Dify 配置：
+前端启动（另一个终端；Vite 把 `/api` 代理到本机 `127.0.0.1:8005`）：
+
+```powershell
+cd frontend\junjie_web
+npm.cmd install
+npm.cmd run dev   # http://127.0.0.1:5178
+```
+
+配置优先级：**进程环境变量 > `backend/junjie_service/.env` > 仓库根目录 `.env`**：
 
 | 变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
@@ -56,12 +64,15 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8005
 | `NOTIFICATION_SEND_PATH` | `/api/wenhao/notify/send` | wenhao 通知发送接口路径 |
 | `NOTIFICATION_SERVICE_TOKEN` | 空 | 可选；非空时以 `Authorization: Bearer <token>` 调用通知接口 |
 | `NOTIFICATION_TIMEOUT_SECONDS` | `3.0` | 调用通知接口的超时秒数 |
+| `DIFY_M5_08_API_URL` | 空 | M5-08 通用分析工作流的完整 Dify `/v1/workflows/run` 地址；与下一项同时非空才启用 AI 解读 |
+| `DIFY_M5_08_API_KEY` | 空 | 该 Dify 应用的 API Key；只从环境读取，不写入响应或仓库 |
+| `DIFY_M5_08_TIMEOUT_SECONDS` | `45.0` | 按需 AI 解读的上游请求超时秒数 |
 
-本次本地演示使用 Docker MySQL 8.0（`127.0.0.1:3307/education_service`）和 `http://127.0.0.1:8005`。
+README 中既有验收记录使用本地 MySQL 8.0 的 `127.0.0.1:3307/education_service` 和 `http://127.0.0.1:8005`。部署时请按实际环境改 `.env`，不要把本地验收脚本当作生产初始化工具。
 
 ## 2. 数据库脚本
 
-脚本位于仓库根目录 `sql/`（本分支当前新增以下三个文件）：
+脚本位于仓库根目录 `sql/`（本分支当前新增以下文件）：
 
 ```powershell
 # 在仓库根目录；按本机 MySQL 客户端参数替换连接项
@@ -69,6 +80,8 @@ mysql -h 127.0.0.1 -P 3307 -u root -p education_service < sql\junjie_ddl.sql
 mysql -h 127.0.0.1 -P 3307 -u root -p education_service < sql\junjie_seed.sql
 # 本地/测试/演示环境才执行：补齐 M5-02 日报输入验收数据
 mysql -h 127.0.0.1 -P 3307 -u root -p education_service < sql\junjie_m5_02_seed.sql
+# 本地/测试/演示环境：四套 M5-08 域母版看板；可重复执行，不覆盖已有同名同类型看板
+mysql -h 127.0.0.1 -P 3307 -u root -p education_service < sql\junjie_m5_08_seed.sql
 ```
 
 执行前请确保 `education_service` 已导入团队 `base_sql` 与 `base_seed`。
@@ -101,7 +114,8 @@ mysql -h 127.0.0.1 -P 3307 -u root -p education_service < sql\junjie_m5_02_seed.
 - M5-08 复用 junjie 自己的 `report_schedule` 存储看板配置，只追加两个带安全默认值的列，不新建表、不改报告数据：
   - `config_kind VARCHAR(16) NOT NULL DEFAULT 'report'`：`report` 表示原报告调度；`dashboard` 表示看板配置。
   - `dashboard_config JSON DEFAULT NULL`：看板标题/描述/组件顺序/筛选/刷新频率，写入时附 `schema_version='junjie.m5-08.dashboard.v1'` 与 `registry_schema_version='junjie.m5-08.metrics.v1'`。
-  - 本地两次执行 DDL：第二次两个新列均已存在并跳过；8 条既有调度 `config_kind='report'` 且 `dashboard_config IS NULL`，`report_generation` 仍 30 行。
+- 本地两次执行 DDL：第二次两个新列均已存在并跳过；8 条既有调度 `config_kind='report'` 且 `dashboard_config IS NULL`，`report_generation` 仍 30 行。
+- 本地另执行 `sql/junjie_m5_08_seed.sql` 两遍，新增且仅新增 4 条 `config_kind='dashboard'` 母版（id 9–12，分别为客户经营 8 个、周报 7 个、投诉 8 个、心理 7 个组件）；原 8 条报告调度仍为 `config_kind='report'`、`dashboard_config IS NULL`，`report_generation` 仍 30 行。种子是演示数据，是否用于生产需单独确认。
 
 ### 2.2 种子（`sql/junjie_seed.sql`）
 
@@ -121,7 +135,7 @@ M5-07 不新增种子数据；其指标口径直接来自基础库的 `employee_
 - 只清理 `2026-11-02` 至 `2026-11-06` 中带旧模板标记的占位日报（包括学生/测试行和员工行）；不删除替换后的新数据、不带该标记的真实日报或其他日期。
 - 11 名在职员工 × 5 个工作日的 55 条工作日报用 `INSERT ... ON DUPLICATE KEY UPDATE id=id` 幂等写入：新环境直接插入；同自然键已存在则 no-op，不覆盖人工修改。所有日报的 `create_time` 不早于 `report_date`（含次工作日/下周一补交），`update_time >= create_time`，因此都能通过 M5-07 的缺失值与时间倒挂校验；草稿、无风险占位、真实风险条目均保留。
 - 写入后的统计日口径（2026-11-02 至 2026-11-06）：应交 11 人/天；已提交 5、7、11、11、6；未提交 6、4、0、0、5；补交 5、2、1、0、3；风险条目 2、1、3、1、4。已提交只包含在职员工，日报里的学生账号行不会进入 M5-02 输入。
-- 本地连续执行两遍结果一致：`employee_daily_report` 从执行前 120 行变为 105 行（目标 5 日每日 11 行，其余日期 50 行保持不动），第二遍仍为 105 行；`sys_user` 70 行、`sys_organization` 15 行、`report_generation` 30 行、`report_schedule` 8 行均保持不变。验证脚本为临时工具，不在仓库内。**最终验收基线**：当前本地 `employee_daily_report=105`（目标 55 + 其他 50）、`sys_user=70`、`sys_organization=15`、`report_generation=30`、`report_schedule=8`（全部 `config_kind='report'`，无测试看板）。
+- 本地连续执行两遍结果一致：`employee_daily_report` 从执行前 120 行变为 105 行（目标 5 日每日 11 行，其余日期 50 行保持不动），第二遍仍为 105 行；`sys_user` 70 行、`sys_organization` 15 行、`report_generation` 30 行、`report_schedule` 8 行均保持不变。验证脚本为临时工具，不在仓库内。**该阶段验收基线**：`employee_daily_report=105`（目标 55 + 其他 50）、`sys_user=70`、`sys_organization=15`、`report_generation=30`、`report_schedule=8`（全部 `config_kind='report'`，无测试看板）。引入 M5-08 演示种子后的基线见第 10 节。
 
 ## 3. 接口
 
@@ -579,6 +593,44 @@ $p = Invoke-RestMethod 'http://127.0.0.1:8005/api/junjie/report/m5-04-input?repo
 - 不使用新表：看板保存在 `report_schedule` 中 `config_kind='dashboard'`、`dashboard_config=JSON`、`schedule_name=title`、`recipients=[创建人id]`、`status=1`、`schedule_cron=''`。`/schedules` 列表/详情与 APScheduler 重载查询均固定限定 `config_kind='report'`，所以看板**不会出现在报告调度中，也不会注册成定时任务**；看板读写不改 `report_generation`。当前 API 无 DELETE，需清理测试看板时只能定向删除本次创建的 `config_kind='dashboard'` 行（验收脚本已在 finally 清理）。
 - 端到端实样：管理员预览两组件周报看板 -> 保存 -> 经理读取 -> `/data?report_date=2026-11-08` 得按组件顺序的 `weekly_due_count=77, weekly_submission_rate=51.95`；管理员 PUT 调整组件顺序/数量与刷新间隔后重读和重新取数一致，非法跨类型指标更新被拒且数据未变。
 
+### 6.5 M5-08 看板页面与按需 AI 解读（`frontend/junjie_web`）
+
+页面不是写死的静态效果图：React + TypeScript + Vite 前端只通过 HTTP 读取配置、注册表和真实 SQL 聚合结果，不直连数据库，不内置业务数字或指标 SQL。生产构建为静态资源，可放在内网网关后；本地 Vite 仅为开发代理。
+
+| 能力 | 页面行为 |
+| :--- | :--- |
+| 四类域工作台 | 启动拉 `GET /m5-08/workspace` 与公开指标注册表，再按当前身份拉已保存看板；内置客户经营、员工日报、投诉、心理四套母版。日期默认落在本地演示数据较完整的观察日，也可用日期控件任选日期；日期会传到配置评估接口，不保留旧口径数值 |
+| 配置驱动渲染 | 严格按 `dashboard.widgets` 顺序映射到 `metrics`；`number` 为原值 KPI，`line/bar` 为 SVG 趋势/柱图，`pie` 为占比环，`table` 为周期明细。同一指标可配多种图，但环形只对百分比类指标开放，不把任意计数冒充占比 |
+| 真实趋势数据 | 当前配置值来自 `GET /m5-08/dashboards/{id}/data`；折线、柱图和明细的历史点由**同一注册指标**的 `GET /m5-08/metrics/evaluate` 按前 5 个自然月/周与当前期逐点读取，再按各返回的 `period` 标注；每次只查该指标，不在浏览器自行造数或本地计算业务指标。缺失值为空点/—，不补零陈述 |
+| 筛选与刷新 | 当前筛选维度为 `report_date`；工具栏展示统计周期、范围和最近取数时间，可手动刷新、选择自动刷新开关。自动刷新间隔取 `refresh_interval_seconds`（0 表示仅手动），保存后按新间隔生效 |
+| 口径可追溯 | “口径说明”抽屉列出当前每个组件的经服务端随值返回的公式、单位、来源表、描述、时间范围和参数化只读 SQL 模板；不展示未注册指标 |
+| 权限体验 | `GET /m5-08/workspace` 仅提供可用于本页面演示切换的 admin/manager 身份下拉（非登录鉴权）；服务端仍按 `X-User-Id` 拒绝越权。经理只读、仅可见其可访问的三类域；员工/心理班主任不在看板身份清单；正式上线仍需接公司统一登录网关 |
+| 新建/编辑看板 | 仅 admin 可见入口；编辑已保存的完整配置，或在确认后新建。可改标题/描述/域/组件标题/绑定指标/图表类型/说明/顺序/增删与刷新秒数，过滤维度固定 `report_date`。先调 `/dashboards/preview` 展示 `persisted=false` 的结构预览，再点确认才 `POST` 或 `PUT`；失败显示业务原因、不乐观写库；无 DELETE 接口 |
+| 按需 AI 解读 | 点击“AI 解读本页”才调用 `POST /m5-08/dashboards/{id}/summary`；不自动定时生成，也不影响看板数字。上游只收当前看板经注册表评估的 5 个字符串输入，返回 `summary` 与运行元数据，页面展示结果；未配置/越权/上游失败分别显式提示，不显示伪造摘要 |
+
+本任务新增的两个服务端点（其余契约见 6.4，均统一 `{code,message,data}` 封套）：
+
+| 方法与路径 | 作用 | 权限/降级 |
+| :--- | :--- | :--- |
+| `GET /m5-08/workspace` | 返回 `actors[{id,real_name,department,role_code,role_name}], report_types, chart_types, max_widgets=24, ai_summary_available, auth_note` | 公开只读；只列 admin 与 manager，不返回密钥、联系方式或权限外数据 |
+| `POST /m5-08/dashboards/{id}/summary` | 可选 body `{report_date:"YYYY-MM-DD"}`；先复用看板读取和指标评估，再以 `dashboard_title/report_type/date_range/sql_stats/metric_definitions` 调用已配置的 Dify 通用工作流，返回 `available=true, summary, dashboard_id, report_date, period, triggered_at` 及工作流 meta（实际返回字段以响应为准） | 需 `X-User-Id`；`DIFY_M5_08_API_URL` 或 `DIFY_M5_08_API_KEY` 缺失返回业务 `code=4004`（`available=false`），不请求上游；上游非成功/超时/错误 JSON 返回 `code=5020` 通用脱敏错误，不把上游原文/密钥回显；超时默认 45 秒，可配 |
+
+**AI 配置边界**：仓库仅提供按需客户端、降级/错误处理和 mock 单测，未内置“M5-08 通用分析工作流”的发布或密钥；本次运行环境的 M5-08 配置为空，因此页面实测看到的是未启用状态，**没有声称真实 Dify 摘要联调成功**。管理员要启用时，单独在 Dify 发布接收上述五个字符串输入、输出 `summary_report` 的工作流，在服务进程/`.env` 配好两项后重启服务。Dify 返回文本由调用方自行评估质量约束，页面只展示，不将其作为新指标或写回业务数据。
+
+面向使用者的完整操作、接口示例、常见问题和验收清单见 `docs/模块功能使用说明/M5-08_指标注册表与自定义看板_使用说明.md`；本 README 保留研发契约与历次验收记录。
+
+开发与静态构建：
+
+```powershell
+cd frontend\junjie_web
+npm.cmd run typecheck
+npm.cmd test
+npm.cmd run build
+npm.cmd run preview   # 构建产物预览，默认 127.0.0.1:4178
+```
+
+`src/api.ts` 是唯一 HTTP 层；`src/types.ts` 对齐后端；`src/utils.ts` 管日期/单位/周期标签；`src/components/Charts.tsx` 负责不同图形，`EditorModal.tsx` 为预览确认编辑流，`ExplanationDrawer.tsx` 为口径说明。自带视觉样式，运行时不请求外部字体/CDN。`scripts/e2e-acceptance.mjs` 为可选的浏览器验收脚本，依赖本机 Edge 和开发依赖中的 Playwright core；会创建名称以 “E2E 验收看板” 开头的临时看板并在 finally 调用同目录 `cleanup-acceptance.py`（按后端 `.env` 连库、仅处理该前缀的 dashboard）定向清理，仅用于本地测试，不应在生产运行。脚本支持 `E2E_BROWSER_PATH`、`E2E_PYTHON`、`E2E_EVIDENCE_DIR` 等环境变量覆盖本机路径。
+
 ## 7. M5-02 员工日报 Dify 输入适配（只读）
 
 `GET /api/junjie/report/m5-02-input?report_date=YYYY-MM-DD` 复用 M5-07 的统一指标与硬校验，一次返回 Dify「M5-02 员工日报汇总（日）」开始节点的四个字符串入参，不需要 `X-User-Id`（与 M5-07 一样是内部只读接口）。它只准备输入，**不调用 Dify/模型、不保存报告、不修改任何数据库表**。
@@ -629,13 +681,15 @@ $r.data | Select-Object date_range, sql_stats, reports_json, unsubmitted_count
 | M5-03/05/01/04 输入或 M5-08 评估：日期非法/缺失、未知报告类型、未注册/跨类型指标、看板配置非法 | 200 | 4001 | `参数校验失败` 及字段定位；看板指标不匹配/未注册含具体 `metric_key`；不返回残缺输入、不写看板 |
 | M5-03/05/01/04 输入、M5-08 评估或看板读取/预览：缺少 `X-User-Id`、员工访问、经理访问心理、非心理班主任访问心理/其它越权 | 200 | 4003 | `缺少 X-User-Id，无法确认操作人` / `当前账号无权访问该类报告材料` / `当前账号无权查看看板` / `仅管理员可以创建或修改看板配置` |
 | M5-03/05/01/04 装配指标与明细计数不一致 | 500 | 5000 | `智能报告服务失败，请稍后重试`（fail-closed，不输出半成品） |
+| M5-08 看板按需 AI 解读但 URL 或 Key 未配置 | 200 | 4004 | `AI 解读服务尚未配置，请联系管理员配置 M5-08 通用分析工作流`；`data.available=false`，不发起上游请求 |
+| M5-08 看板按需 AI 解读时 Dify 网络/超时/非成功状态/错误响应 | 200 | 5020 | `AI 解读服务调用失败，请稍后重试`；只含脱敏原因/状态，不返回上游原文或配置密钥 |
 | 缺少/无效 `X-User-Id`、角色或部门越权（M5-06） | 200 | 4003 | `缺少 X-User-Id，无法确认操作人` / `当前账号无权在该范围生成/重跑此类型报告` / `当前账号无权确认归档该报告` 等具体中文提示 |
 | M5-06 预览/重跑/调度生成时校验拦截或其他生成失败 | 200 或 500 | 原业务错误码/5000 | 已写 `status='failed'` 行并带 `error_message`，`data.report_id` 指向失败行；`data.notification_status` 为 `stub`/`sent`/`failed`/`partial` |
 | 不存在的路由 | 404 | 4001 | `接口不存在` |
 | 非 GET 方法（树/统计等只读接口收到 POST/DELETE） | 405 | 4001 | `请求方法不允许` |
 | 数据库或未预期异常 | 500 / 503 | 5000 | 统一中文错误信息 |
 
-M3-06 与 M5-02 不提供写接口；M5-03/05/01/04 的输入装配和 M5-08 指标评估同样只读，M5-08 只额外提供看板配置预览/保存/更新（写 `report_schedule.config_kind='dashboard'`）；M5-07 原 `POST /daily-summary` 保留兼容，会在 `report_generation` 新增一条非正式留痕快照；M5-06 的预览/确认/重跑/调度写入规则见第 5 节。指标为空或环比告警属于 `code=0` 的业务成功，分别写入 `validation.warnings` / `validation.alerts`；M5-07 指标/摘要接口的硬校验错误以 `code=4001` 拦截且不保存快照，M5-02 同样拦截且不输出四字段，M5-06 生成接口遇到同样拦截会按 5.3 写失败行并通知。M5-06、M5-03/05/01/04 输入及 M5-08 评估/看板按 `X-User-Id` 做服务端角色/部门策略，原 M5-07、M5-02 只读接口和公开注册表不要求该头；均按内部接口设计，部署时应置于公司内网 / 统一网关之后。
+M3-06 与 M5-02 不提供写接口；M5-03/05/01/04 的输入装配和 M5-08 指标评估同样只读，M5-08 只额外提供看板配置预览/保存/更新（写 `report_schedule.config_kind='dashboard'`）；M5-07 原 `POST /daily-summary` 保留兼容，会在 `report_generation` 新增一条非正式留痕快照；M5-06 的预览/确认/重跑/调度写入规则见第 5 节。指标为空或环比告警属于 `code=0` 的业务成功，分别写入 `validation.warnings` / `validation.alerts`；M5-07 指标/摘要接口的硬校验错误以 `code=4001` 拦截且不保存快照，M5-02 同样拦截且不输出四字段，M5-06 生成接口遇到同样拦截会按 5.3 写失败行并通知。M5-06、M5-03/05/01/04 输入及 M5-08 评估/看板/按需 AI 解读按 `X-User-Id` 做服务端角色/部门策略，原 M5-07、M5-02 只读接口、公开注册表和 `/m5-08/workspace` 不要求该头；均按内部接口设计，部署时应置于公司内网 / 统一网关之后，`/workspace` 的身份切换仅用于本页面演示。
 
 ## 10. 测试
 
@@ -646,14 +700,22 @@ python -X utf8 -m unittest discover -s tests -v
 python -m compileall -q .
 ```
 
-本地结果（2026-12-18）：
+0.5.0 初版验收结果（2026-12-18，历史记录）：
 
 - 单元测试：**140 个测试全部通过**（`Ran 140 tests in 0.854s ... OK`，`compileall` 无错误）。其中 M3-06 23 个，覆盖配置、组织树构建与排序、模糊搜索与通配符转义、手机号/邮箱/混合联系方式脱敏、部门详情、统计 SQL 口径、字段白名单/只读静态检查、路由统一响应和错误码；M5-07 30 个，覆盖 7 个指标口径与边界、提交率、应交名单 SQL、六个标量指标环比暴涨/零基数/暴跌/极端归零/阈值边界、空表与无基线/基线无效、缺失值与时间倒挂拦截、统一指标对象字段、钻取同口径与无日期参数 SQL、快照 JSON 结构、写库参数与读回、只读上游静态边界、接口错误码；M5-06 55 个（`tests/test_report_m506_unit.py`），覆盖版本/权限矩阵、模板与默认值、PDF/XLSX 构建、过滤/分页、校验失败写失败行与通知、排程 Cron/永不触发/收件人/严格布尔、调度 CRUD 授权与重载、通知 stub/失败/部分成功、SQL 只读边界等；**M5-02 12 个**（`tests/test_report_input_unit.py`），覆盖四字段契约、`sql_stats` 数值口径、日报白名单/追溯字段、`completed_today` 回退、日期时间归一化、JSON 解析、只读 SQL 限定、条数不一致 fail-closed、硬校验拦截、非法日期与统一响应封套；**M5-08 与四类输入安全 20 个**（`tests/test_report_m5_ext_unit.py`），覆盖 45 个注册指标的静态只读 SQL/实际绑定参数/公开元数据/未注册与跨类型拒绝、自然周/月与跨年边界、标量/中位数评估、角色权限、脱敏与随机盐假名、投诉严格超 72h、周报指标一致、看板 schema 版本/重复组件/非法组件/extra/refresh/filter 边界和写入权限。
 - 真实服务联调（0.4.0 阶段历史记录）：对本机 MySQL 8.0（`127.0.0.1:3307`）+ `http://127.0.0.1:8005` 执行检查。当时服务 `0.4.0`，`/health` 正常，模块包含 M3-06、M5-07、M5-06、M5-02，APScheduler 加载 2 个种子调度作业。M3-06 的 50 项检查全部通过（组织树 15 个部门、搜索与 SQL 对照、通配符转义、部门详情、15/8/11 统计、脱敏、错误方法等）；M5-07 的 54 项实测断言全部通过，包括：2026-11-02 七项指标与独立 SQL 核对、七个钻取 `total` 与指标一致、钻取不返回正文、2026-11-03 校验 ok、2026-11-04 缺失/倒挂日 `GET metrics`/`GET drilldown`/`POST summary` 均 `code=4001` 且不新增行、2026-11-07 空日 `EMPTY_DAILY_REPORT`、2026-11-05 `BASELINE_INVALID`、非法日期/指标键/`generated_by`/未知字段/不存在快照/错误方法、POST 2026-11-03 快照成功且数据库行与 JSON 内容可核对、warning 日快照可保存并读回、上游三张表行数在前后不变。M5-06 联调 **224 项断言全部通过**（脚本 `D:/DSH/_m506_live_check.py` 为临时验收工具，不在仓库内）：`/health` 版本 0.3.0、M5-06 模块和 2 个种子调度作业；无用户/员工/学生拒绝；管理员分页与经理/班主任范围；预览草稿字段与 `sql_caliber`（时间窗口/来源表/7 条公式/时区/比较期）与 HTML/`sql_stats`；2026-11-04 校验失败写 `failed` 行 + `error_message` + `notification_status='stub'`，失败行不出现在正式版；确认草稿→v1 正式当前、重复确认拒绝；PDF（%PDF 签名、附件头）/XLSX（`报告概览/指标明细/未提交名单` 工作表与口径）下载及越权拒绝；重跑生成新草稿并确认 v2 后 v1 保留为历史非当前版且禁止导出、v2 唯一当前；调度 CRUD（非法/永不触发 Cron、非法/空/布尔收件人、学生、越权经理类型变更、越权范围、严格布尔状态）、启停与 `job_count`/`next_run_time` 即时变化、立即运行生成当前正式版并写 `last_run_time`；最后清理测试报告/调度并确认恢复 30/8 行。**M5-02 实测 457 项断言通过**（临时脚本 `D:/DSH/_m502_input_live.py`）：2026-11-02 至 2026-11-06 逐日核对四个字符串字段、与 `/metrics/daily` 相同的 `sql_stats`、已提交日报逐行追溯字段及健康的风险/补交数据，镜像 Dify 的 12000 字符截断逻辑并校验关键信息保留；空日 2026-11-07 返回 `code=0` 且 `reports_json=[]`；非法/缺失日期、错误方法、M5-06 报告列表和 M3-06 组织统计回归正常；验收前后五张相关表哈希与行数不变。
 - M5 扩展真实服务验收（0.5.0）：对本机 MySQL 8.0（`127.0.0.1:3307`）+ `http://127.0.0.1:8005` 执行临时综合脚本，**845 项检查全部通过**、退出码 0。`/health` 返回 `0.5.0`、九个模块、数据库正常、APScheduler 加载 2 个报告作业；公开注册表返回 45 个指标，四类完整评估与样值见 6.1/6.3；四类输入均验角色/部门权限、日期/缺失/未知类型错误封套、白名单/脱敏/匿名/随机盐、样本数和指标对平、空周输出；看板验未授权、仅管理员写入、preview 不落库、非法配置拒绝、创建/读取/经理可读、评估值、PUT 重排组件与刷新周期、非法更新不改；验证期间临时看板已定向删除，看板行不出现在调度列表且不注册调度作业。回归 M3-06、M5-07、M5-02、M5-06 接口正常。脚本与原始证据在仓库外临时目录（`D:/DSH/_m5_ext_live.py`、`_m5_ext_live_result.json`），不作为交付件。
 - 四份 Dify YAML：用 PyYAML 静态契约校验通过并实执行截断 lambda（见 6.2）；**未导入 Dify、未发布、未调用真实模型**，由 companion/用户在 Dify 导入后试运行。
-- 最终本地基线：`report_generation=30`、`report_schedule=8`（全部 `config_kind='report'`，无看板）、`employee_daily_report=105`（M5-02 目标五日 55 + 其他 50）、`sys_user=70`、`sys_organization=15`；M5-08 验收后临时看板清理为 0。M5-08 新增两列已通过 `junjie_ddl.sql` 末尾两个独立幂等 guard 连续执行两遍。
+- M5 扩展阶段本地基线：`report_generation=30`、`report_schedule=8`（全部 `config_kind='report'`，无看板）、`employee_daily_report=105`（M5-02 目标五日 55 + 其他 50）、`sys_user=70`、`sys_organization=15`；M5-08 验收后临时看板清理为 0。M5-08 新增两列已通过 `junjie_ddl.sql` 末尾两个独立幂等 guard 连续执行两遍。
 - SQL 幂等性：`junjie_ddl.sql`（含 M5-07 `report_generation.sql_stats` 列与 M5-06 两张表的新增列）、`junjie_seed.sql`、`junjie_m5_02_seed.sql` 均已连续执行两遍且结果稳定；DDL 已有列第二次跳过。M5-06 验证后 `report_generation`/`report_schedule` 恢复 30/8 行并一直保持不变；M5-02 种子执行前 `employee_daily_report` 为 120 行，连续执行两遍后均为 105 行（目标 2026-11-02..06 每天 11 行 = 55 行，其他日期 50 行不动），`sys_user` 70 行、`sys_organization` 15 行未变。真实 APScheduler 自动触发另见 5.6，已实测并在结束后清理。
+
+M5-08 看板页面与按需 AI 增量验收（2026-12-19，本地重建的验收库）：
+
+- **后端单元测试 152 个全部通过**（`Ran 152 tests in 0.700s ... OK`；日志 `D:/DSH/_m508_tests_final.log`，`compileall` 通过）。在原有 140 个上新增 `tests/test_report_dashboard_ai_unit.py` 12 个：工作区能力/配置检查、先做同一评估鉴权再判断是否未配置、未配置 `4004` 不发上游、摘要输入五键/白名单/仅传服务端评估结果、Dify 请求 Bearer/blocking/超时/用户标识、成功解析与元数据、错误状态/缺输出/HTTP/网络/超时/错误 JSON 的 `5020` 脱敏、权限错误优先于未配置状态且不调上游、演员白名单查询。上游请求全部用替身或本地 mock，**不是实际 Dify 调用**。真实 HTTP 复核：管理员未配置为 `4004`；经理读心理解读、员工尝试解读、缺 `X-User-Id` 均为 `4003`，不借配置状态绕过权限。
+- **前端验证**：`npm.cmd run typecheck`、`npm.cmd test`（2 文件 10 项：金额/单位/空值、严格日期与跨月年、6 个周期标签、提交配置剥离只读版本且不修改原对象）与 `npm.cmd run build` 均通过；生产构建不含外部字体/CDN依赖。
+- **真实浏览器验收**（Edge headless，经 Vite 代理到本机 8005 和真实 MySQL 3307，验收脚本 `frontend/junjie_web/scripts/e2e-acceptance.mjs`；本次证据在仓库外 `D:/DSH/_m508_evidence/`，最终日志 `D:/DSH/_m508_final_e2e.log`）：**55 项检查全部通过，退出码 0**（`E2E OK checks=55 createdId=18`）。实际读取并展示四套母版和其真实数值/历史序列/按配置顺序；经理身份能读允许的三域、无编辑入口；日期切换、手动刷新、轮询用刷新间隔均请求真实数据；口径抽屉展示公式和只读SQL；管理员经预览确认新建（preview persisted=false 不写库），再保存、在页面编辑标题/刷新间隔、调组件顺序/增删，页面与数据库回读一致；刷新整页后配置持久化；AI 按钮在未配置时显示明确未启用提示而非伪造摘要；桌面 1440px 与移动 390px 截图无页面横向溢出。验收后定向清除了本次创建的临时看板（`{"deleted": 1, "id": 18}`，复查 `e2eRows=[]`、`dashboardTotal=4`），母版仍为 4 条。
+- **当前验收库基线**：`report_schedule=12`（4 条 `config_kind='dashboard'` 母版 id 9–12 + 8 条 `config_kind='report'`；无临时 E2E 看板），`report_generation=30`，`employee_daily_report=105`；报告调度仍仅加载 2 个种子作业，看板不注册定时任务。
+- **未验证范围**：未接入正式统一登录，页面身份切换是内部演示机制；未用真实 Dify 验证 M5-08 摘要（本环境无该工作流配置/无凭据）；未做真实生产库或跨浏览器矩阵验收。前四套 Dify 报告的修复/重测记录属于另一项已交付工作，不混入本页面的 AI 摘要验收。
 
 ## 11. 文件清单
 
@@ -667,7 +729,7 @@ backend/junjie_service/
 ├── deps.py
 ├── main.py
 ├── requirements.txt
-├── README.md
+├── README.md / .gitignore
 ├── routers/
 │   ├── __init__.py
 │   ├── org.py
@@ -689,17 +751,31 @@ backend/junjie_service/
 │   ├── report_inputs_ext.py
 │   ├── report_registry.py
 │   ├── dashboard_service.py
+│   ├── dashboard_ai.py
 │   └── notification_client.py
 └── tests/
     ├── test_org_unit.py
     ├── test_report_unit.py
     ├── test_report_m506_unit.py
     ├── test_report_input_unit.py
-    └── test_report_m5_ext_unit.py
+    ├── test_report_m5_ext_unit.py
+    └── test_report_dashboard_ai_unit.py
 sql/
 ├── junjie_ddl.sql
 ├── junjie_seed.sql
-└── junjie_m5_02_seed.sql
+├── junjie_m5_02_seed.sql
+└── junjie_m5_08_seed.sql
+frontend/junjie_web/
+├── index.html
+├── package.json / package-lock.json
+├── tsconfig.json / vite.config.ts
+├── README.md
+├── src/
+│   ├── main.tsx / App.tsx / styles.css
+│   ├── api.ts / types.ts / utils.ts
+│   ├── utils.test.ts / api.test.ts
+│   └── components/Icons.tsx, Charts.tsx, EditorModal.tsx, ExplanationDrawer.tsx
+└── scripts/e2e-acceptance.mjs, cleanup-acceptance.py
 ```
 
-> 本服务当前包含 M3-06、M5-07、M5-06、M5-02 输入适配，以及 M5-03/M5-05/M5-01/M5-04 取数接口、M5-08 指标注册表与看板配置；不包含 M0-04 审计服务代码，不包含 Dify 应用实现。四份 M5 扩展 Dify DSL 已写入 companion 工作区的 `dify/junjie/`，本服务不导入、不发布、不调用模型；Dify / 审计相关历史实现可从 `feat/junjie` 的历史提交或桌面备份查阅。
+> 本服务当前包含 M3-06、M5-07、M5-06、M5-02 输入适配，M5-03/M5-05/M5-01/M5-04 取数接口、M5-08 指标注册表、看板配置与前端页面，以及可选的 M5-08 按需 AI 上游客户端；不包含 M0-04 审计服务代码，也不包含通用 M5-08 解读工作流的 Dify 应用实现。未配置时 M5-08 页面明确显示 AI 未启用，其余取数/看板功能不依赖模型；Dify / 审计相关历史实现可从 `feat/junjie` 的历史提交或桌面备份查阅。
