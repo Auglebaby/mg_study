@@ -220,9 +220,14 @@ def test_chatflow_bound_turn(suite, monkeypatch):
         ).read_text("utf8")
     )
     assert app["app"]["mode"] == "advanced-chat"
-    graph = app["workflow"]["graph"]
+    workflow = app["workflow"]
+    graph = workflow["graph"]
     nodes = {n["id"]: n["data"] for n in graph["nodes"]}
     assert all(e["source"] in nodes and e["target"] in nodes for e in graph["edges"])
+    assert any(v["name"] == "GATEWAY_API_BASE" for v in workflow["environment_variables"])
+    assert nodes["21303"]["url"] == (
+        "{{#env.GATEWAY_API_BASE#}}/api/wenhao/chatflow/turns"
+    )
     assert nodes["21306"]["type"] == "answer"
     ns = {}
     exec(nodes["21304"]["code"], ns)  # noqa: S102
@@ -279,6 +284,23 @@ def test_chatflow_bound_turn(suite, monkeypatch):
         ).raise_for_status()
     assert len(calls) == 1
     assert len(c.get(chat, headers=GUEST).json()["data"]["messages"]) == 3
+
+
+def test_missing_kb_degrades(tmp_path, monkeypatch):
+    monkeypatch.setattr(knowledge, "KB", tmp_path / "missing_kb")
+    knowledge.documents.cache_clear()
+    try:
+        assert knowledge.documents() == {}
+        assert knowledge.retrieve("德国公立大学学费政策") is None
+        store = Store("sqlite:///" + (tmp_path / "no_kb.db").as_posix())
+        store.install()
+        with store.write() as db:
+            assert knowledge.import_master(db) == 0
+        assert (
+            knowledge.lookup(store, "德国公立大学学费政策")["source"] == "fallback"
+        )
+    finally:
+        knowledge.documents.cache_clear()
 
 
 def test_incremental_sql():

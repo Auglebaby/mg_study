@@ -19,7 +19,10 @@ from ..models import Base, now
 from ..quality_codex.service import clean
 from ..schemas.contracts import Input
 
-KB = Path(__file__).resolve().parents[3] / "dify" / "wenhao" / "kb"
+KB = Path(
+    os.getenv("WENHAO_KB_DIR")
+    or Path(__file__).resolve().parents[3] / "dify" / "wenhao" / "kb"
+)
 logger = logging.getLogger(__name__)
 
 
@@ -87,12 +90,16 @@ def save(db, row, values, editor, version):
 
 
 def import_master(db, editor=0):
+    source = KB / "faq/faq_master_v1.csv"
+    if not source.is_file():
+        logger.warning("未找到公开知识库 FAQ 资料，跳过导入: %s", source)
+        return 0
     seen = set(db.scalars(select(Faq.question)))
     seen.update(
         v["question"] for v in db.scalars(select(Revision.value).filter_by(version=1))
     )
     count = 0
-    for row in csv_rows(KB / "faq/faq_master_v1.csv"):
+    for row in csv_rows(source):
         if row["standard_question"] in seen:
             continue
         seen.add(row["standard_question"])
@@ -180,8 +187,12 @@ def match(db, query):
 
 @lru_cache(maxsize=1)
 def documents():
+    source = KB / "kb_catalog_v1.csv"
+    if not source.is_file():
+        logger.warning("未找到公开知识库目录，知识检索降级为兜底: %s", source)
+        return {}
     docs = {}
-    for row in csv_rows(KB / "kb_catalog_v1.csv"):
+    for row in csv_rows(source):
         name = row["file"]
         if (
             row["security"] != "对外公开"
@@ -189,7 +200,11 @@ def documents():
             or not re.fullmatch(r"0[1-5]_[^/\\]+\.md", name)
         ):
             continue
-        text = (KB / "rag_md" / name).read_text("utf-8-sig")
+        try:
+            text = (KB / "rag_md" / name).read_text("utf-8-sig")
+        except FileNotFoundError:
+            logger.warning("缺少公开知识文档，已跳过: %s", name)
+            continue
         docs[name] = (row, text)
     return docs
 

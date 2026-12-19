@@ -15,6 +15,12 @@ from wenhao_service.schemas.contracts import Notice, Run
 
 
 def check(strict):
+    needed = [KB / "kb_catalog_v1.csv", KB / "faq/faq_master_v1.csv"]
+    missing = [str(path) for path in needed if not path.is_file()]
+    if missing:
+        print("缺少外置知识库资料:", ", ".join(missing))
+        print("请按 dify/wenhao/preflight/README.md 放置资料，或用 WENHAO_KB_DIR 指向外置目录")
+        return 1
     rows = csv_rows(KB / "faq/faq_master_v1.csv")
     active = {r["standard_question"] for r in rows if r["status"] == "启用"}
     print(

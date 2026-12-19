@@ -4,7 +4,7 @@
 
 ## 本机演示
 
-先确认本地已有文浩维护的 kb 目录。知识库原文、数据库和密钥均与代码分开管理。新工作区需要先按前置清单放入资料。
+知识库原文、数据库和密钥均与代码分开管理。代码默认读取 `dify/wenhao/kb/`（也可用 `WENHAO_KB_DIR` 指向外部绝对路径）；该目录默认不入库，新工作区缺少时服务仍可启动并降级为兜底，但 `--install` 会跳过 FAQ 导入并告警，需按前置清单放入资料后重启以启用完整检索。
 
 在仓库根目录执行。Python 3.11+，当前工作区已创建模块专用的 3.12 虚拟环境，已有环境时跳过前两行。
 
@@ -32,6 +32,7 @@ wenhao_service/.venv/Scripts/python.exe -m wenhao_service --demo
 | 配置 | 用途 |
 |---|---|
 | DB_DSN | 项目 MySQL 8 education_service 的 SQLAlchemy mysql+pymysql 连接串，字符集 utf8mb4 |
+| WENHAO_KB_DIR | 可选，外置知识库目录（绝对路径）；默认 `dify/wenhao/kb/`，目录缺失时降级启动 |
 | WENHAO_SERVICE_KEY | 业务服务专用的随机密钥，允许登记、更新待办以及发通知和调度。只交给可信后端 |
 | WENHAO_NOTIFY_KEY、WENHAO_REMINDER_KEY | 两个不同的随机密钥，分别只可发通知、执行待办扫描。与 Dify 对应环境变量一致 |
 | MOCK_BASE_SERVICES | 正式环境设为 false，联调无真实外部服务时设 true，启用共享演示身份和外部渠道模拟回执 |
