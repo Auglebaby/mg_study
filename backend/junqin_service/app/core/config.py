@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     audit_mock_use_dify: bool = False
     integration_dependency_mode: Literal["LOCAL_MOCK", "REMOTE_HTTP"] = "LOCAL_MOCK"
     mock_base_services: bool | None = None
+    signup_draft_key: str = Field(default="", repr=False)
     lvqing_port: int = 8003
     lvqing_base_url: str = ""
     junjie_port: int = 8005
@@ -67,6 +68,7 @@ class Settings(BaseSettings):
     wechat_template_id: str = ""
     wechat_public_url: str = ""
     wecom_enabled: bool = False
+    wecom_business_push: bool = True
     wecom_corp_id: str = ""
     wecom_agent_id: int = 0
     wecom_secret: str = Field(default="", repr=False)

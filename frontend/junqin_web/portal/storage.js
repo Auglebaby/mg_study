@@ -35,6 +35,11 @@ export function safeText(value) {
     .replace(/\b0\d{2,3}[- ]?\d{7,8}\b/g, '***')
 }
 
+export function customerTurn(query, answer, signup) {
+  // 报名时用户可能只发姓名。历史和后续客服上下文只保留脱敏回执。
+  return { query: signup ? '活动报名' : safeText(query), answer: safeText(answer) }
+}
+
 function recent(history) {
   return history.slice(-10).map(({ query, answer }) => ({
     query: safeText(query), answer: safeText(answer)
@@ -57,7 +62,7 @@ export function readChat(role) {
       if (role === 'prospect' && sessionStorage.getItem('portal:prospectUpdatedAt') !== String(data.updatedAt)) {
         return { history: [] }
       }
-      return { history: recent(data.history) }
+      return { history: recent(data.history), ...(data.pending_action && { pending_action: data.pending_action }) }
     }
   } catch {
     // 损坏的记录与过期记录统一清理。
@@ -66,12 +71,12 @@ export function readChat(role) {
   return { history: [] }
 }
 
-export function saveChat(role, { history, conversation_id }) {
+export function saveChat(role, { history, conversation_id, pending_action }) {
   if (role === 'student') {
     sessionStorage.setItem('portal:student', JSON.stringify({ conversation_id }))
   } else if (chatRoles.includes(role)) {
     const updatedAt = Date.now()
-    saveLocal('chat:' + role, { history: recent(history), updatedAt })
+    saveLocal('chat:' + role, { history: recent(history), updatedAt, pending_action })
     if (role === 'prospect') sessionStorage.setItem('portal:prospectUpdatedAt', String(updatedAt))
   }
 }

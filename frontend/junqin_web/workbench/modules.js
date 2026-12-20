@@ -100,7 +100,19 @@ export function assistant(root, ctx) {
     rows: 3, required: true, maxLength: 4000, placeholder: '输入问题，按 Ctrl + Enter 发送'
   })
   const send = Object.assign(el('button', 'primary', '发送'), { type: 'submit' })
-  const clear = button('清空会话', () => {
+  const clear = button('清空会话', async () => {
+    if (chat.pending) {
+      clear.disabled = send.disabled = true
+      try {
+        await ctx.api('/api/junqin/dify/chat', { body: { query: '取消', pending_action: chat.pending } })
+      } catch (error) {
+        if (error.status !== 409) {
+          notice.textContent = '取消失败，请稍后重试。'
+          return
+        }
+      } finally { clear.disabled = send.disabled = false }
+      chat.pending = null
+    }
     chat.turns.length = 0
     chat.conversation = null
     input.value = ''
@@ -133,6 +145,17 @@ export function assistant(root, ctx) {
         el('div', 'reply', el('span', source === 'dify' ? 'source' : 'source local',
           source === 'dify' ? 'Dify' : '本地规则'), el('p', '', answer)))
     }
+    if (chat.pending?.stage === 'awaiting_confirm') {
+      const controls = el('div', 'row')
+      for (const text of ['确认执行', '取消']) {
+        controls.append(button(text, () => {
+          if (send.disabled) return
+          input.value = text
+          form.requestSubmit()
+        }, '', text === '确认执行' ? 'primary' : ''))
+      }
+      history.lastElementChild.append(controls)
+    }
     if (!chat.turns.length) history.append(empty('选择常用问题，或在下方输入你的问题。'))
     history.scrollTop = history.scrollHeight
   }
@@ -154,15 +177,20 @@ export function assistant(root, ctx) {
     for (const control of form.elements) control.disabled = true
     notice.textContent = '正在等待回复…'
     try {
-      const result = await ctx.api('/api/junqin/dify/chat', { body: { query, conversation_id: chat.conversation } })
+      const result = await ctx.api('/api/junqin/dify/chat', { body: { query, conversation_id: chat.conversation, pending_action: chat.pending } })
       if (ctx.signal.aborted) return
       if (!result?.answer) throw new Error('未收到回复，请先核实办理结果。')
       chat.turns.push({ query: mask(query), answer: mask(result.answer), source: result.source })
-      if (result.conversation_id) chat.conversation = result.conversation_id
+      chat.pending = result.pending_action
+      chat.conversation = result.conversation_id
       input.value = ''
       notice.replaceChildren()
       render()
     } catch (error) {
+      if (error.status === 409) {
+        chat.pending = null
+        render()
+      }
       if (!ctx.signal.aborted) notice.replaceChildren(el('span', 'danger', error.message))
     } finally {
       for (const control of form.elements) control.disabled = false

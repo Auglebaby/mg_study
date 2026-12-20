@@ -699,3 +699,163 @@ def test_m2_workflow_fallback_and_student_isolation(client, m2, monkeypatch, hea
     assert result["answer"] == "学生答复" and result["followups"] == []
     assert send.call_args.args[2]["query"] == "费用"
     assert send.call_args.args[2]["conversation_id"] == "student-id"
+
+
+@pytest.mark.parametrize("prospect", [False, True])
+def test_signup_turns(client, monkeypatch, prospect):
+    identity = auth(register(client, "18800007081")) if prospect else {}
+    items = [
+        {"id": n, "event_name": title, "start_time": "2027-05-10 13:00", "remaining": 0}
+        for n, title in enumerate(["英国留学讲座", "英国签证说明会"], 1)
+    ]
+
+    def events(url, **kwargs):
+        assert url.endswith("/api/lvqing/events?include_ended=false")
+        return httpx.Response(
+            200,
+            request=httpx.Request("GET", url),
+            json={"code": 0, "data": {"events": items}},
+        )
+
+    monkeypatch.setattr(httpx, "get", events)
+    submit = Mock(
+        return_value=httpx.Response(
+            200,
+            request=httpx.Request("POST", "https://example.invalid"),
+            json={"code": 0, "data": {"status": "waitlisted", "waitlist_position": 3}},
+        )
+    )
+    monkeypatch.setattr(httpx, "post", submit)
+
+    def ask(query, previous=None):
+        return ok(
+            client.post(
+                CHAT,
+                headers=identity,
+                json={"query": query, "pending_action": previous},
+            )
+        )
+
+    options = ask("我想报名英国")["pending_action"]
+    assert "2. 英国签证" in options["summary"]
+    name = ask("2", options)["pending_action"]
+    assert name["stage"] == "collecting" and "姓名" in name["summary"]
+    contact = ask("小明", name)["pending_action"]
+    invalid = ask("不正确", contact)["pending_action"]
+    reply = ask("tester@example.org 备注：晚到", invalid)
+    card = reply["pending_action"]
+    assert card["stage"] == "awaiting_confirm" and "tester" not in str(reply)
+    assert card["fields"]["联系方式"] == "***@***"
+    assert "候补" in card["fields"]["名额"]
+    submit.assert_not_called()
+    assert "第 3 位" in ask("确认报名", card)["answer"]
+    assert submit.call_args.args[0].endswith("/events/2/register")
+    assert submit.call_args.kwargs["json"] == {
+        "customer_name": "小明",
+        "contact_info": "tester@example.org",
+        "remark": "晚到",
+    }
+    assert "失效" in ask("确认", card)["answer"]
+    another = ask("预约签证讲座")["pending_action"]
+    assert "取消" in ask("取消操作", another)["answer"]
+    assert "失效" in ask("确认", another)["answer"]
+    submit.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "query,index,name,phone",
+    [
+        ("选1，我叫测试访客，手机号13800001234", 0, "测试访客", "13800001234"),
+        ("我选第1场，测试访客，13800001234", 0, "测试访客", "13800001234"),
+        ("报名2，我叫张三，13900005678", 1, "张三", "13900005678"),
+        ("我要选 第2个！电话：13900005678，名字：张三。", 1, "张三", "13900005678"),
+    ],
+)
+def test_signup_combined_reply(client, monkeypatch, query, index, name, phone):
+    from app.services import signup
+
+    events = [{"id": 7, "event_name": "春季讲座"}, {"id": 9, "event_name": "秋季讲座"}]
+    monkeypatch.setattr(signup, "catalog", lambda _: events)
+    register = Mock(return_value="报名成功")
+    monkeypatch.setattr(signup, "register", register)
+    options = ok(client.post(CHAT, json={"query": "报名活动"}))["pending_action"]
+    reply = ok(client.post(CHAT, json={"query": query, "pending_action": options}))
+    card = reply["pending_action"]
+    assert card["stage"] == "awaiting_confirm"
+    assert card["fields"]["活动名称"] == events[index]["event_name"]
+    assert card["fields"]["联系方式"] == phone[:3] + "****" + phone[-4:]
+    assert card["fields"]["姓名"] == name[0] + "**"
+    assert phone not in str(reply) and name not in str(reply)
+    register.assert_not_called()
+    ok(client.post(CHAT, json={"query": "确认报名", "pending_action": card}))
+    register.assert_called_once_with(
+        events[index]["id"], {"customer_name": name, "contact_info": phone}
+    )
+
+
+@pytest.mark.parametrize(
+    "choice", ["1", "第1场", "春季", "我想选1号", "选择1", "参加1"]
+)
+def test_signup_selection_only(choice):
+    from app.services import signup
+
+    draft = {
+        "args": {},
+        "options": [{"event_name": "春季讲座"}, {"event_name": "秋季讲座"}],
+    }
+    assert "姓名" in signup.collect(draft, choice)
+    assert draft["event"]["event_name"] == "春季讲座" and not draft["args"]
+
+
+def test_signup_expired_or_unavailable(client, monkeypatch):
+    from app.services import signup
+
+    monkeypatch.setattr(signup, "catalog", lambda _: [])
+    assert "稍后" in ok(client.post(CHAT, json={"query": "报名活动"}))["answer"]
+    monkeypatch.setattr(
+        signup, "catalog", lambda _: [{"id": 1, "event_name": "冬季讲座"}]
+    )
+    draft = ok(client.post(CHAT, json={"query": "报名冬季"}))["pending_action"]
+    import time
+
+    now = time.time()
+    with monkeypatch.context() as patch:
+        patch.setattr(time, "time", lambda: now + 86401)
+        expired = ok(client.post(CHAT, json={"query": "确认", "pending_action": draft}))
+        assert "失效" in expired["answer"] and not expired.get("pending_action")
+
+
+def test_student_chat_transactions(client, headers):
+    student = headers("student")
+
+    def ask(query, previous=None):
+        return ok(
+            client.post(
+                CHAT, headers=student, json={"query": query, "pending_action": previous}
+            )
+        )
+
+    start = ask("我要请假")["pending_action"]
+    assert start["stage"] == "collecting" and start["action_type"] == "leave_create"
+    sick = ask("病假", start)["pending_action"]
+    dates = ask("2027-06-01 09:00 至 2027-06-01 12:00", sick)["pending_action"]
+    preview = ask("复查", dates)
+    card = preview["pending_action"]
+    assert card["fields"]["请假类型"] == "病假" and card["stage"] == "awaiting_confirm"
+    assert "确认" in card["confirm_hint"] and preview["pending_confirmation"]
+    assert "#" in ask("确认执行", card)["answer"]
+    assert (
+        client.post(
+            CHAT, headers=student, json={"query": "确认", "pending_action": card}
+        ).status_code
+        == 409
+    )
+    assert (
+        client.post(CHAT, headers=student, json={"query": "同意请假 #1"}).status_code
+        == 403
+    )
+    complaint = ask("我要投诉")["pending_action"]
+    feedback = ask("宿舍漏水，联系 18800007081", complaint)
+    assert feedback["pending_action"]["action_type"] == "feedback_create"
+    assert "摘要" in feedback["preview"] and "18800007081" not in str(feedback)
+    assert not ask("取消操作", feedback["pending_action"]).get("pending_action")

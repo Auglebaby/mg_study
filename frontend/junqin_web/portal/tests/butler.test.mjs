@@ -246,3 +246,44 @@ test('历史按本地日历分档，兼容时间字段并跨年', () => {
   assert.equal(timeGroup({}, now), 'earlier')
 })
 
+
+
+import { chatPath } from '../butler.js'
+import { studentPage } from '../student.js'
+import { confirmation } from '../confirmation.js'
+
+test('正式学生默认总览，管家仅显式进入且受可见模块限制', () => {
+  for (const hash of ['#student', '#student/overview', '#student/missing']) {
+    assert.equal(studentPage(hash)[0], 'overview')
+  }
+  assert.equal(studentPage('#student/butler')[0], 'butler')
+  assert.equal(studentPage('#student/butler', [['overview']], [])[0], 'overview')
+})
+
+test('管家按事务与追问分流，两套会话各自接续', () => {
+  for (const content of ['我要请假', '查请假记录', '撤销请假 #2', '销假 #3', '我要投诉', '反馈进度', '我的成绩']) {
+    assert.equal(chatPath(content), '/api/junqin/portal/chat')
+  }
+  for (const stage of ['collecting', 'awaiting_confirm']) {
+    for (const content of ['病假', '明天上午', '去医院', '确认执行', '取消']) {
+      assert.equal(chatPath(content, { pending: { stage } }), '/api/junqin/portal/chat')
+    }
+  }
+  assert.equal(chatPath('继续', { followups: ['成绩'] }), '/api/junqin/portal/chat')
+  for (const content of ['最近有点焦虑', '查询申请进度', '考试安排', '怎样租房', 'Explain this lesson']) {
+    assert.equal(chatPath(content, { id: 1 }), '/api/qimei/chat/messages')
+  }
+})
+
+test('仅待确认卡显示操作按钮，点击与文字使用相同指令', () => {
+  assert.equal(confirmation({ stage: 'collecting' }), undefined)
+  for (const [action_type, title] of [['leave_create', '确认执行'], ['event_register', '确认报名']]) {
+    const commands = []
+    const card = confirmation({ stage: 'awaiting_confirm', action_type }, text => commands.push(text))
+    for (const button of card.find('button')) {
+      assert.equal(button.type, 'button')
+      button.onclick()
+    }
+    assert.deepEqual(commands, [title, '取消'])
+  }
+})

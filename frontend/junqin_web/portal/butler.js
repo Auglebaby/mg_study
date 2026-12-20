@@ -1,3 +1,4 @@
+import { confirmation } from './confirmation.js'
 import { api } from './api.js'
 import { createVoice, locales } from './voice.js'
 import { labels } from './butler-labels.js'
@@ -61,7 +62,13 @@ export function needsReplacement(draft, question) {
 const validId = n => Number.isSafeInteger(n) && n > 0
 const busyVoice = state => ['requesting', 'listening', 'recognizing'].includes(state)
 
-export function renderButler({ root, token, signal, back, conversation: state, pages }) {
+export function chatPath(content, state = {}) {
+  const transaction = /请假|病假|事假|销假|请.{1,5}天假|工单|反馈|投诉|提交建议|成绩|查.{0,5}(?:分数|绩点)|我的绩点/
+  const resume = content === '继续' && state.followups?.length
+  return state.pending || resume || transaction.test(content) ? '/api/junqin/portal/chat' : '/api/qimei/chat/messages'
+}
+
+export function renderButler({ root, token, signal, back, expire, conversation: state, pages }) {
   let config = state.config || { language: 'zh', options: [], ui: { welcome: '你好！想从哪里开始？', placeholder: '想聊点什么？' } }
   let t = labels(config.language)
   let popular = [], sessions = [], historyStatus = 'loading'
@@ -134,7 +141,9 @@ export function renderButler({ root, token, signal, back, conversation: state, p
   side.hidden = shade.hidden = true
   menu.setAttribute('aria-expanded', 'false')
   const picker = el('select')
-  top.append(menu, icon('book'), label('brand', 'strong'), picker, control('home', back))
+  const overview = el('a', '', '← 返回总览')
+  overview.href = '#student/overview'
+  top.append(menu, icon('book'), label('brand', 'strong'), overview, picker, control('home', back))
   const latest = control('latest', bottom, 'latest')
   latest.className = 'bt-latest'
   latest.hidden = true
@@ -161,7 +170,7 @@ export function renderButler({ root, token, signal, back, conversation: state, p
     input.readOnly = sending || reading || busyVoice(voice.state)
     submit.disabled = input.readOnly || switching || !input.value.trim() || input.value.length > input.maxLength
     mic.disabled = input.readOnly || switching
-    for (const button of app.querySelectorAll('.bt-chips button, .bt-links button')) button.disabled = input.readOnly
+    for (const button of app.querySelectorAll('.bt-chips button, .bt-links button, .chat-confirm button')) button.disabled = input.readOnly
     create.disabled = sending
     for (const button of recent.querySelectorAll('button')) button.disabled = sending
   }
@@ -176,9 +185,28 @@ export function renderButler({ root, token, signal, back, conversation: state, p
       send()
     }
   }
-  function fill(question) {
+  async function resetTransaction() {
+    if (state.pending) {
+      try {
+        await api('/api/junqin/portal/chat', { token, signal, body: { query: '取消', pending_action: state.pending } })
+      } catch (error) {
+        if (error.status !== 409) throw error
+      }
+      feed.querySelector('.chat-confirm')?.remove()
+    }
+    state.pending = state.conversation = state.followups = null
+  }
+
+  function fill(question, quick = false) {
     if (input.readOnly) return
-    const apply = () => {
+    const apply = async () => {
+      if (quick && state.pending) {
+        sending = true
+        updateInput()
+        try { await resetTransaction() }
+        catch { status.replaceChildren(label('failed')); return }
+        finally { sending = false; updateInput() }
+      }
       replace.replaceChildren()
       input.value = question
       input.oninput()
@@ -224,7 +252,7 @@ export function renderButler({ root, token, signal, back, conversation: state, p
       const index = config.language === 'zh' ? topic(q) : config.ui.suggestions?.indexOf(q)
       btn.title = q
       btn.append(icon(['care', 'schedule', 'life', 'progress'][index] || ['progress', 'schedule', 'life'][i]), el('span', '', q))
-      btn.onclick = () => fill(q)
+      btn.onclick = () => fill(q, true)
       btn.disabled = input.readOnly
       return btn
     }))
@@ -349,9 +377,10 @@ export function renderButler({ root, token, signal, back, conversation: state, p
     replace.replaceChildren()
     status.replaceChildren()
     if (mobile.matches) toggleSide(false)
-    reading = !!id
+    reading = true
     updateInput()
     try {
+      await resetTransaction()
       let rows = []
       if (id) {
         status.append(label('loading'))
@@ -390,8 +419,27 @@ export function renderButler({ root, token, signal, back, conversation: state, p
     byline.append(icon('book'), label('brand', 'strong'))
     // 有些回复末尾带齐镁页面路径，改用下方受控动作。
     const text = display(row.reply).replace(/(?:🔗\s*对应页面：)?\/qimei\/\?view=\w+/g, '').trim()
-    body.append(byline, renderMarkdown(text))
-    renderCards(body, row, { pages, label, control, fill, t: () => t })
+    body.append(byline)
+    if (row.pending?.stage === 'awaiting_confirm') {
+      const card = el('section', 'bt-card')
+      card.append(el('strong', '', display(row.pending.summary)))
+      const fields = el('dl', 'bt-preview')
+      for (const [name, value] of Object.entries(row.pending.fields)) {
+        fields.append(el('dt', '', display(name)), el('dd', '', display(value)))
+      }
+      card.append(fields, el('small', '', display(row.pending.confirm_hint)))
+      body.append(card)
+    } else body.append(renderMarkdown(text))
+    if (!row.transaction) renderCards(body, row, { pages, label, control, fill, t: () => t })
+    if (row.pending && row.pending === state.pending) {
+      const controls = confirmation(row.pending, text => {
+        if (sending || input.readOnly) return
+        input.value = text
+        updateInput()
+        send()
+      })
+      if (controls) body.lastChild.append(controls)
+    }
     const actions = el('div', 'bt-tools')
     const copy = control('copy', async () => {
       try {
@@ -455,6 +503,22 @@ export function renderButler({ root, token, signal, back, conversation: state, p
     feed.append(wait)
     follow()
     try {
+      const path = chatPath(content, state)
+      if (path === '/api/junqin/portal/chat') {
+        const data = await api(path, { token, signal, body: {
+          query: content, conversation_id: state.conversation, pending_action: state.pending
+        } })
+        if (!data?.answer) throw new Error()
+        feed.querySelector('.chat-confirm')?.remove()
+        state.pending = data.pending_action
+        state.conversation = data.conversation_id
+        state.followups = data.followups
+        const row = { role: 'assistant', transaction: true, reply: display(data.answer), pending: state.pending }
+        state.rows.push(question, row)
+        appendRow(row)
+        input.value = ''
+        return
+      }
       const answer = await request('messages', { body: { content, language: config.language, session_id: state.id ?? null } })
       if (typeof answer?.reply !== 'string' || (answer.session_id != null && !validId(answer.session_id))) throw new Error()
       const { message_id, intent, reply, data, actions, suggestions, resources, notice } = answer
@@ -465,9 +529,17 @@ export function renderButler({ root, token, signal, back, conversation: state, p
       state.rows.push(question, row)
       input.value = ''
       loadSessions()
-    } catch {
+    } catch (error) {
       if (signal.aborted) return
+      if (error.status === 401) return expire()
       bubble.remove()
+      if (error.status === 409 && state.pending) {
+        state.pending = null
+        feed.querySelector('.chat-confirm')?.remove()
+        input.value = ''
+        status.textContent = '预览已失效或记录有变，请重新核对。'
+        return
+      }
       welcome.hidden = !!state.rows.length
       status.replaceChildren(label('failed'), control('retry', send))
     } finally {

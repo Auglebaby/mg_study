@@ -25,7 +25,7 @@ from app.repositories import integration as repo
 from app.repositories.business import LEAVE, TICKET, inbox, records
 from app.repositories.clean import clean
 from app.schemas.dify import Chat
-from app.services import assistant, auth, wecom_media
+from app.services import assistant, auth, signup, wecom_media
 from app.services import wecom_portal as portal
 
 logger = logging.getLogger(__name__)
@@ -59,7 +59,6 @@ _features = {
     "integration.manage": "集成管理",
     "assistant.chat": "智能问答",
 }
-_h5 = re.compile(r"/wechat_app/h5/\?view=[a-zA-Z0-9_&=%-]+")
 _changed = "绑定或登录状态已变更，请重新发送。"
 # 同一成员的切换、对话及媒体消息串行执行。
 _locks = [Lock() for _ in range(64)]
@@ -298,6 +297,12 @@ def _chat(sender, text):
         role = user["role_code"] if user else "prospect"
         uid = user["user_id"] if user else None
         module = None
+        if role == "prospect":
+            result = signup.turn(
+                db, repo.conversation_key(sender, uid), text, wecom=True, uid=uid or 0
+            )
+            if result:
+                return result["answer"]
         if text.isdecimal():
             items = _presets(role)
             index = int(text) if len(text) <= 2 else 0
@@ -531,7 +536,7 @@ def _handle(sender, process, *args):
 
 def _text(sender, text):
     answer = _chat(sender, text)
-    link = _h5.search(answer)
+    link = assistant.H5_LINK.search(answer)
     if link and settings.wecom_public_url:
         wecom.push(sender, "镁学助手", answer.replace(link[0], "").strip(), link[0])
         return

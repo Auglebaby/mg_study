@@ -5,7 +5,6 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from itertools import zip_longest
 
-import httpx
 from fastapi import HTTPException
 from pymysql import MySQLError
 
@@ -19,8 +18,8 @@ from app.repositories.business import insert
 from app.repositories.clean import clean
 from app.schemas.dify import Chat
 from app.schemas.portal import Message
-from app.services import assistant, auth, wecom_portal
-from app.services.business import now
+from app.services import assistant, auth, signup, wecom_portal
+from app.services.business import inform_enrollment, now
 
 M2 = "m2_customer_service"
 ACTIVATION_GUIDE = "注册潜客签约后可在个人中心用绑定码或学号+注册手机激活学籍"
@@ -115,7 +114,9 @@ def enroll(db, user, data):
                 "student_no": data.student_no,
             }
         )
-    return profile(repo.promote(db, uid, role_id, student, fields))
+    updated = repo.promote(db, uid, role_id, student, fields)
+    inform_enrollment(db, updated)
+    return profile(updated)
 
 
 def activate(db, user, data):
@@ -138,6 +139,7 @@ def activate(db, user, data):
     if data.preview_only:
         return _preview(target, fields)
     updated = repo.promote(db, uid, role_id, student, fields, record)
+    inform_enrollment(db, updated)
     return auth.issue(db, updated, "web")
 
 
@@ -178,24 +180,8 @@ def _live_facts(db, entry_intent, query):
     if not entry_intent and stem in {"你好", "您好", "嗨"}:
         return ""
 
-    def fetch(resource):
-        url = f"{settings.lvqing_base_url.rstrip('/')}/api/lvqing/{resource}"
-        if resource == "events":
-            url += "?include_ended=false"
-        try:
-            response = httpx.get(url, timeout=1.5, trust_env=False)
-            response.raise_for_status()
-            payload = response.json()
-            if isinstance(payload, dict) and payload.get("code") == 0:
-                data = payload.get("data")
-                if isinstance(data, dict) and isinstance(data.get(resource), list):
-                    return [row for row in data[resource] if isinstance(row, dict)]
-        except (httpx.HTTPError, httpx.InvalidURL, ValueError):
-            pass
-        return []
-
     with ThreadPoolExecutor(max_workers=2) as pool:
-        catalogs = pool.map(fetch, ("projects", "events"))
+        catalogs = pool.map(signup.catalog, ("projects", "events"))
         # 请求游标留在当前线程。FAQ 暂不可用时仍可独立使用两个目录。
         try:
             faqs = list_faqs(db)["faqs"]
@@ -258,7 +244,7 @@ def _local_answer(text):
         )
     if any(word in text for word in ("讲座", "报名", "活动")):
         topics.append(
-            "活动报名请在官网「活动与讲座」选择场次，填写姓名与联系方式，核对后确认报名。满员可申请候补。"
+            "活动报名可直接回复「我要报名活动」，选择场次并核对后确认。满员可申请候补。"
         )
     if any(
         word in text
@@ -272,6 +258,21 @@ def _local_answer(text):
 
 
 def _customer_chat(db, data, visitor):
+    if (
+        data.pending_action
+        or signup.requested(data.query)
+        or signup.decision(data.query)
+    ):
+        result = signup.turn(db, visitor, data.query, data.pending_action)
+        if result:
+            return {
+                "route": "customer_service",
+                "memory_mode": "browser",
+                "source": "local_rule",
+                "conversation_id": "",
+                "cards": [],
+                **result,
+            }
     flow = wecom_portal.get_portal()["flows"].get(M2, {})
     key = settings.wecom_flow_keys.get(M2)
     cards = _cards(data, CUSTOMER_ROUTES)
@@ -311,12 +312,16 @@ def chat(db, token, data, visitor):
         return _customer_chat(db, data, f"prospect_{user['user_id']}")
     if user["role_code"] != "student":
         raise HTTPException(403, "教职工请前往内部员工工作台使用企业助手")
-    body = Chat(query=data.query, conversation_id=data.conversation_id)
+    body = Chat(
+        query=data.query,
+        conversation_id=data.conversation_id,
+        pending_action=data.pending_action,
+    )
     result = assistant.chat(db, user, token, body)
     return {
         "route": "student_service",
         "memory_mode": "server",
-        "answer": result["answer"],
+        **result,
         "conversation_id": result.get("conversation_id"),
         "source": result["source"],
         "followups": result.get("followups", []),

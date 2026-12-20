@@ -4,11 +4,11 @@ import { renderButler } from './butler.js'
 import { renderLifecycle } from './lifecycle-hub.js'
 
 const domains = [
-  ['overview','总览'], ['applications','申请与文书','M4'], ['academic','学业与考务','M4'],
+  ['overview','总览'], ['butler','AI 留学管家'], ['applications','申请与文书','M4'], ['academic','学业与考务','M4'],
   ['fees','费用与授权','M4'], ['life','生活与成长','M4']
 ]
 const pages = [
-  ['overview', '概览'],
+  ['overview', '总览'],
   ['leave', '请假办理', 'leave', 'leave.view'],
   ['feedback', '反馈与投诉', 'feedback', 'feedback.view'],
   ['scores', '我的成绩', 'scores', 'score.view'],
@@ -46,18 +46,20 @@ function publicMessage(row) {
     ['psych_alert', 'student_psych_alert'].includes(String(value).trim().toLowerCase()))
 }
 
+export function studentPage(hash, navigation = domains, available = pages) {
+  return [...navigation, ...available].find(([key]) => address(key) === hash) || pages[0]
+}
+
 export function renderStudent({ root, profile, token, signal, expire, node, button, back, conversation }) {
   const can = action => profile.capabilities.includes(action)
   const available = pages.filter(([, , module, permission]) =>
     (!module || profile.visible_modules.includes(module)) && (!permission || can(permission)))
   const hasHub = profile.visible_modules.includes('M4')
   const navigation = hasHub ? domains : available
-  const selected = [...navigation, ...available].find(([key]) => address(key) === location.hash)
-  if (!selected && hasHub) {
-    if (location.hash !== '#student') history.replaceState(null, '', '#student')
-    return renderButler({ root, token, signal, back, conversation, pages: available.map(([key]) => key) })
+  const [page, label] = studentPage(location.hash, navigation, available)
+  if (page === 'butler') {
+    return renderButler({ root, token, signal, back, expire, conversation, pages: available.map(([key]) => key) })
   }
-  const [page, label] = selected || pages[0]
   if (location.hash !== address(page)) history.replaceState(null, '', address(page))
 
   const center = node('section')
@@ -80,12 +82,14 @@ export function renderStudent({ root, profile, token, signal, expire, node, butt
   const message = node('div', null, 'notice')
   message.setAttribute('role', 'status')
   const content = node('div')
-  if (hasHub) {
-    const link = node('a', '← 返回 AI 留学管家', 'ledger-back')
-    link.href = '#student'
-    center.append(link)
+  center.append(heading, nav)
+  if (hasHub && page === 'overview') {
+    const entry = node('a', null, 'butler-entry')
+    entry.href = address('butler')
+    entry.append(node('strong', 'AI 留学管家'), node('span', '请假、反馈、查成绩，聊天中就能办'), node('b', '开始对话 →'))
+    center.append(entry)
   }
-  center.append(heading, nav, bar, message, content)
+  center.append(bar, message, content)
   root.replaceChildren(center)
   title.focus({ preventScroll: true })
 

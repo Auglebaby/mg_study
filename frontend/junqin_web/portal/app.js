@@ -165,8 +165,8 @@ async function enter(event, destination = '#student') {
   if (!canEnter(profile) || returnPage) return
   const signal = session.signal
   const origin = location.hash
-  const trigger = event.currentTarget
-  trigger.disabled = true
+  const trigger = event?.currentTarget
+  if (trigger) trigger.disabled = true
   try {
     const user = await api('/api/junqin/auth/me', { token, signal })
     if (signal.aborted || returnPage || origin !== location.hash) return
@@ -189,7 +189,7 @@ async function enter(event, destination = '#student') {
     if ([401, 403].includes(error.status)) return expire()
     $('#status').textContent = '暂时无法核验学籍，请稍后重试。'
   } finally {
-    trigger.disabled = false
+    if (trigger) trigger.disabled = false
   }
 }
 
@@ -218,6 +218,12 @@ function route(prefill, fromCard = false) {
   studentView?.abort()
   $('#center').replaceChildren()
   identity.reset()
+  if (!returnPage && /^#student(?:\/|$)/.test(hash)) {
+    history.replaceState(null, '', location.pathname)
+    if (canEnter(profile)) return enter(null, hash)
+    if (!profile) return identity.login()
+    $('#status').textContent = '正式学生登录后可进入学生中心。'
+  }
   if (returnPage && canEnter(profile) && /^#student(?:\/|$)/.test(hash)) {
     $('#public').hidden = $('#account').hidden = true
     studentView = new AbortController()

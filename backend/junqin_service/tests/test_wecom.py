@@ -379,6 +379,7 @@ def test_chat_ack_dedup_and_session_reset(client, sent, monkeypatch):
     assert sent[-1]["touser"] == sender
     assert sent[-1]["textcard"]["url"] == settings.wecom_public_url.rstrip("/") + H5
     assert sent[-1]["textcard"]["btntxt"] == "查看详情"
+    assert "病假、事假还是紧急请假" in sent[-1]["textcard"]["description"]
     monkeypatch.setattr(settings, "wecom_public_url", "")
     post(client, message(sender, "继续"))
     assert H5 in sent[-1]["text"]["content"]
@@ -487,3 +488,44 @@ def test_remote_notification_channel(monkeypatch, sent, enabled, bound):
         "system" if use_wecom else "wechat"
     ]
     assert len(sent) == int(use_wecom)
+
+
+@pytest.mark.parametrize("bound", [False, True])
+def test_signup_before_numeric_menu(client, sent, monkeypatch, bound):
+    sender = uuid4().hex
+
+    def ask(text):
+        post(client, message(sender, text))
+        return sent[-1]["text"]["content"]
+
+    if bound:
+        ask("切换 潜客")
+    monkeypatch.setattr(
+        bridge.signup, "catalog", lambda _: [{"id": 5, "event_name": "夏季讲座"}]
+    )
+    write = Mock(return_value="报名成功")
+    monkeypatch.setattr(bridge.signup, "register", write)
+    assert "1. 夏季" in ask("我要报名活动")
+    assert "姓名" in ask("1")
+    assert "邮箱" in ask("小王")
+    preview = ask("18800007081")
+    assert "188****7081" in preview and "18800007081" not in preview
+    assert "取消" in ask("取消")
+    assert "暂无" in ask("确认")
+    write.assert_not_called()
+    assert "姓名" in ask("我想报名夏季")
+    assert "确认报名" in ask("小王 18800007081")
+    assert "成功" in ask("确认提交")
+    write.assert_called_once_with(
+        5, {"customer_name": "小王", "contact_info": "18800007081"}
+    )
+    assert "暂无" in ask("确认")
+    with transaction() as db:
+        user = integration.find_user_by_wecom(db, sender)
+        assert bool(user) == bound
+        key = integration.conversation_key(sender, user["user_id"] if user else None)
+        db.execute(
+            "SELECT id FROM integration_sync_log WHERE idempotency_key=%s",
+            ("signup:" + bridge.digest(key),),
+        )
+        assert not db.fetchone()

@@ -186,7 +186,18 @@ dd { margin: 0; overflow-wrap: anywhere }
 
 .mast:has(nav[hidden]) #user { margin-left: auto }
 #student { min-height: 85vh; padding-bottom: 140px; overflow-wrap: anywhere }
-#student .ledger-back { margin-top: 12px; font-weight: 600; text-decoration: underline }
+#student nav a[href="#student/butler"] { color: var(--brick); font-weight: 700 }
+.butler-entry {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px;
+  margin-top: 22px; padding: 18px 22px; background: var(--ink); color: var(--paper);
+}
+.butler-entry strong { font: 700 22px/1.4 var(--serif) }
+.butler-entry b { margin-left: auto }
+.butler-entry:hover b { text-decoration: underline }
+.chat-confirm { display: flex; gap: 10px; flex-wrap: wrap; margin-block: 10px }
+.chat-confirm button { min-height: 44px; border: 1px solid var(--ink); border-radius: 8px; padding: 8px 16px }
+.chat-confirm button:first-child { background: var(--ink); color: white }
+.chat-confirm button:disabled { opacity: .55; cursor: wait }
 #student h1 {
   background: url('./campus.svg') no-repeat right bottom / auto 92%;
   padding: 46px 0 30px; font-size: 42px;

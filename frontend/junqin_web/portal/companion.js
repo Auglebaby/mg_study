@@ -1,6 +1,7 @@
 import Mascot from './mascot-adapter.js'
+import { confirmation } from './confirmation.js'
 import { api } from './api.js'
-import { clearChat, readChat, saveChat, readLocal, saveLocal, safeText } from './storage.js'
+import { clearChat, customerTurn, readChat, saveChat, readLocal, saveLocal, safeText } from './storage.js'
 
 const careRules = [
   { hash: '#projects', text: '想比较两个项目？告诉我你的目标和预算。' },
@@ -12,7 +13,7 @@ const careRules = [
 
 const publicActions = [
   ['general_chat', '聊天', '聊聊你的留学计划'],
-  ['event_signup', '活动报名', '查讲座场次与余位', '最近有哪些讲座可以报名？'],
+  ['event_signup', '活动报名', '查讲座场次与余位', '我要报名活动'],
   ['contact_advisor', '联系顾问', '问问怎样预约咨询', '怎样联系留学顾问？'],
   ['business_query', '业务/学籍查询', '了解签约与学籍激活', '如何查询签约和学籍状态？'],
   ['faq', '常见问题', '了解申请与报名流程', '留学申请有哪些常见问题？'],
@@ -163,7 +164,7 @@ function createDrawer(root, actions, session, { navigate, expire }) {
   input.required = true
   input.autocomplete = 'off'
   const send = element(form, 'button', 'primary', '发送')
-  element(dialog, 'p', 'chat-note', '请勿发送密码、绑定码或联系方式。AI 回答仅供参考。')
+  element(dialog, 'p', 'chat-note', '仅在报名时提供联系方式。请勿发送密码或绑定码。')
   let chat = readChat(role)
   for (const { query, answer } of chat.history) {
     element(list, 'p', 'chat-question', safeText(query))
@@ -172,6 +173,12 @@ function createDrawer(root, actions, session, { navigate, expire }) {
   let nextIntent
   let busy = false
   let conversation = new AbortController()
+  function showConfirmation() {
+    list.querySelector('.chat-confirm')?.remove()
+    const controls = confirmation(chat.pending_action, text => ask(text))
+    if (controls) list.append(controls)
+  }
+  showConfirmation()
   function resetChat() {
     conversation.abort()
     conversation = new AbortController()
@@ -184,6 +191,9 @@ function createDrawer(root, actions, session, { navigate, expire }) {
     element(list, 'p', 'chat-reply', welcome)
   }
   function newChat() {
+    if (chat.pending_action) {
+      api('/api/junqin/portal/chat', { token, body: { query: '取消', pending_action: chat.pending_action } }).catch(() => {})
+    }
     clearChat(role)
     resetChat()
     element(list, 'p', 'chat-source', '已开始新对话。')
@@ -221,7 +231,8 @@ function createDrawer(root, actions, session, { navigate, expire }) {
   }
   async function ask(value, intent) {
     open(intent)
-    const query = safeText(value || '').trim().slice(0, 4000)
+    const raw = (value || '').trim().slice(0, 4000)
+    const query = safeText(raw)
     if (!query || busy) {
       if (query) input.value = query
       return
@@ -233,7 +244,10 @@ function createDrawer(root, actions, session, { navigate, expire }) {
     const reply = element(list, 'p', 'chat-reply', '正在思考…')
     scrollEnd()
     icon.setMood('thinking')
-    const body = { query, entry_intent: intent }
+    list.querySelector('.chat-confirm')?.remove()
+    const signup = !student && (chat.pending_action || /报名|预约讲座|参加.*活动/.test(raw))
+    const body = { query: signup && !query.includes('隐私的信息已隐藏') ? raw : query,
+      entry_intent: intent, pending_action: chat.pending_action }
     if (student && chat.conversation_id) body.conversation_id = chat.conversation_id
     if (!student) body.client_history = chat.history.slice(-10).map(({ query, answer }) => ({
       query: safeText(query).slice(0, 160), answer: safeText(answer).slice(0, 160)
@@ -245,7 +259,8 @@ function createDrawer(root, actions, session, { navigate, expire }) {
       const answer = safeText(data.answer || '').trim()
       if (!answer || data.memory_mode !== (student ? 'server' : 'browser')) throw new Error()
       if (student) chat.conversation_id = data.conversation_id || ''
-      else chat.history = [...chat.history, { query, answer }].slice(-10)
+      else chat.history = [...chat.history, customerTurn(query, answer, signup || data.pending_action)].slice(-10)
+      chat.pending_action = data.pending_action
       saveChat(role, chat)
       icon.startTalk()
       await typeText(reply, answer, active, scrollEnd)
@@ -256,17 +271,19 @@ function createDrawer(root, actions, session, { navigate, expire }) {
       if (data.cards?.some(card => card.target === '/portal/#events')) {
         element(list, 'p', 'chat-source', '场次、时间和名额以站内活动页为准。')
       }
-      displayCards(data.cards || [])
+      if (!chat.pending_action) displayCards(data.cards || [])
     } catch (error) {
       if (active.aborted) return
       if (error.status === 401) return expire()
-      reply.textContent = '暂时未能获取回答，请稍后重试。'
+      if (error.status === 409) chat.pending_action = null
+      reply.textContent = error.status === 409 ? '预览已失效，请重新办理。' : '暂时未能获取回答，请核实办理结果。'
       if (!input.value) {
         input.value = query
         nextIntent = intent
       }
     } finally {
       if (!active.aborted) {
+        showConfirmation()
         icon.stopTalk()
         busy = send.disabled = false
         scrollEnd()
@@ -284,8 +301,8 @@ function createDrawer(root, actions, session, { navigate, expire }) {
     if (input.value.trim() && !busy) ask(input.value, nextIntent)
   }
   function choose([intent, , , query]) {
-    if (student && intent !== 'general_chat') go('#student/' + intent)
-    else ask(query, intent)
+    if (student && ['academic', 'progress'].includes(intent)) return go('#student/' + intent)
+    ask(query || { leave: '我要请假', feedback: '我要反馈', scores: '我的成绩' }[intent], intent)
   }
   for (const action of actions) {
     button(choices, action[1], () => choose(action)).dataset.intent = action[0]

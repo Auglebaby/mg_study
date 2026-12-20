@@ -21,6 +21,13 @@ body:has(.butler) main.wrap { width: 100% }
   border-bottom: 1px solid var(--rule);
   font-size: 15px;
 }
+.bt-top a { white-space: nowrap; text-underline-offset: 4px }
+.bt-top a:hover { text-decoration: underline }
+@media (max-width: 560px) {
+  .bt-top strong, .bt-top > svg { display: none }
+  .bt-top a { margin-right: auto }
+  .bt-top select { min-width: 0 }
+}
 .bt-top > svg { width: 30px; height: 30px }
 .bt-top strong { font: 700 20px/1.3 var(--serif); margin-right: auto }
 .butler button { transition: background-color .18s, color .18s, border-color .18s }
@@ -67,6 +74,9 @@ body:has(.butler) main.wrap { width: 100% }
 .bt-table :is(th,td) { padding: 8px 16px; border-bottom: 1px solid var(--rule) }
 .bt-table th { background: var(--sheet) }
 .bt-card { background: var(--sheet); border: 1px solid var(--rule); border-radius: 12px; margin-block: 14px; padding: 16px 20px }
+.bt-preview { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px }
+.bt-preview dt { color: var(--muted) }
+.bt-preview dd { margin: 0; white-space: pre-wrap }
 .bt-card > span { font-weight: 600 }
 .bt-card :is(ul,ol) { list-style: none; padding: 0; margin: 8px 0 0; font-size: 15px }
 .bt-card li { white-space: pre-line; padding-block: 6px }

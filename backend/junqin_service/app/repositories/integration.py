@@ -262,7 +262,7 @@ def _clear_wecom_sessions(db, user_ids):
     )
     db.execute(
         """UPDATE integration_sync_log SET response_payload=NULL
-           WHERE direction='inbound' AND biz_type='wecom_conversation' AND biz_id IN %s""",
+           WHERE direction='inbound' AND connector_code='wecom' AND biz_type IN ('wecom_conversation','event_draft') AND biz_id IN %s""",
         (user_ids,),
     )
 
@@ -270,6 +270,7 @@ def _clear_wecom_sessions(db, user_ids):
 def unbind_wecom(db, sender):
     if not sender:
         return None
+    clear_guest_signup(db, sender)
     db.execute(
         "SELECT u.id FROM sys_user u WHERE BINARY u.wecom_userid = %s FOR UPDATE",
         (sender,),
@@ -291,6 +292,7 @@ def bind_wecom(db, user_id, wecom_id):
     rows = {row["id"]: row["status"] for row in db.fetchall()}
     if not wecom_id or rows.get(user_id) != "normal":
         return ()
+    clear_guest_signup(db, wecom_id)
     user_ids = tuple(rows)
     _clear_wecom_sessions(db, user_ids)
     db.execute(
@@ -299,6 +301,13 @@ def bind_wecom(db, user_id, wecom_id):
     )
     db.execute("UPDATE sys_user SET wecom_userid=%s WHERE id=%s", (wecom_id, user_id))
     return user_ids
+
+
+def clear_guest_signup(db, sender):
+    db.execute(
+        "DELETE FROM integration_sync_log WHERE idempotency_key=%s",
+        ("signup:" + digest(conversation_key(sender, None)),),
+    )
 
 
 def conversation_key(wecom_id, user_id):
