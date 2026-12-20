@@ -1,10 +1,13 @@
 /**
- * 俊杰报告中心：工作台的非侵入式扩展。
+ * 智能报告与看板：工作台的非侵入式扩展。
  *
- * 这里只使用俊杰自己的 /api/junjie/report/* 接口与工作台现有的
+ * 默认使用浏览器内随机生成的答辩演示数据；切到真实数据后只使用
+ * /api/junjie/report/* 接口与工作台现有的
  * sessionStorage 会话。不把令牌放进 URL、DOM、日志或 localStorage。
  * 报告正文仅在禁用脚本的 iframe 中展示；所有服务端文本都以 textContent 写入。
  */
+
+import { DEMO_NOTICE, createDemoReportStore, isDemoMode, resetDemoSeed, setDemoMode } from './demo-data.js';
 
 const API_ROOT = '/api/junjie/report';
 const INTEGRATION_ROOT = '/api/junjie/ui/integration';
@@ -178,7 +181,7 @@ function currentToken() {
   }
 }
 
-async function request(path, { method = 'GET', body, signal } = {}) {
+async function requestRemote(path, { method = 'GET', body, signal } = {}) {
   const token = currentToken();
   if (!token) throw new RequestError('登录状态已失效，请重新登录工作台。', { status: 401 });
   let response;
@@ -195,7 +198,7 @@ async function request(path, { method = 'GET', body, signal } = {}) {
     });
   } catch (error) {
     if (error?.name === 'AbortError') throw error;
-    throw new RequestError('无法连接俊杰服务，请稍后重试。', { status: 0 });
+    throw new RequestError('无法连接报告服务，请稍后重试。', { status: 0 });
   }
   let payload = null;
   try {
@@ -209,7 +212,7 @@ async function request(path, { method = 'GET', body, signal } = {}) {
   return payload.data;
 }
 
-async function requestDownload(path, { signal } = {}) {
+async function requestDownloadRemote(path, { signal } = {}) {
   const token = currentToken();
   if (!token) throw new RequestError('登录状态已失效，请重新登录工作台。', { status: 401 });
   let response;
@@ -221,7 +224,7 @@ async function requestDownload(path, { signal } = {}) {
     });
   } catch (error) {
     if (error?.name === 'AbortError') throw error;
-    throw new RequestError('无法连接俊杰服务，请稍后重试。', { status: 0 });
+    throw new RequestError('无法连接报告服务，请稍后重试。', { status: 0 });
   }
   const contentType = response.headers.get('content-type') || '';
   if (!response.ok || contentType.includes('application/json')) {
@@ -234,6 +237,47 @@ async function requestDownload(path, { signal } = {}) {
     throw errorFromPayload(payload, response.status);
   }
   return response;
+}
+
+/**
+ * 答辩演示模式的本地数据入口：不抓包、不发请求。
+ * 路径形式与真实报告接口一致，所有变更只作用于本次页面内存。
+ */
+async function requestLocal(store, path, { method = 'GET', body } = {}) {
+  const target = new URL(path, 'https://demo.local');
+  const pathname = target.pathname.replace(/\/+$/, '') || '/';
+  const verb = String(method).toUpperCase();
+  let match;
+  try {
+    if (pathname === '/reports' && verb === 'GET') {
+      return store.listReports(target.search.slice(1));
+    }
+    if ((match = /^\/reports\/(\d+)$/.exec(pathname)) && verb === 'GET') {
+      return store.getReport(Number(match[1]));
+    }
+    if ((match = /^\/reports\/(\d+)\/confirm$/.exec(pathname)) && verb === 'POST') {
+      return store.confirmReport(Number(match[1]));
+    }
+    if ((match = /^\/reports\/(\d+)\/rerun$/.exec(pathname)) && verb === 'POST') {
+      return store.rerunReport(Number(match[1]));
+    }
+    if (/^\/reports\/\d+\/export$/.test(pathname)) {
+      throw new RequestError('答辩演示模式不生成 PDF / Excel 文件；需要导出时请切换到真实数据。', { status: 409 });
+    }
+    if (pathname === '/schedules' && verb === 'GET') {
+      return store.listSchedules();
+    }
+    if ((match = /^\/schedules\/(\d+)$/.exec(pathname)) && verb === 'PATCH') {
+      return store.toggleSchedule(Number(match[1]), body?.status);
+    }
+    if ((match = /^\/schedules\/(\d+)\/run$/.exec(pathname)) && verb === 'POST') {
+      return store.runSchedule(Number(match[1]));
+    }
+  } catch (error) {
+    if (error instanceof RequestError) throw error;
+    throw new RequestError(cleanText(error?.message || '演示操作未完成，请重试。', 180), { status: 409 });
+  }
+  throw new RequestError('答辩演示模式暂不支持该操作。', { status: 404 });
 }
 
 let styleInjected = false;
@@ -257,6 +301,12 @@ export function reportCenter(root, ctx = {}) {
   ensureStyle();
   const abortController = new AbortController();
   const signal = abortController.signal;
+  const demoMode = isDemoMode();
+  const demoStore = demoMode ? createDemoReportStore() : null;
+  const request = (path, options) => (demoStore ? requestLocal(demoStore, path, options) : requestRemote(path, options));
+  const requestDownload = (path, options) => (demoStore
+    ? Promise.reject(new RequestError('答辩演示模式不生成 PDF / Excel 文件；需要导出时请切换到真实数据。', { status: 409 }))
+    : requestDownloadRemote(path, options));
   const contextSignal = ctx?.signal;
   if (contextSignal) {
     if (contextSignal.aborted) abortController.abort();
@@ -453,7 +503,7 @@ export function reportCenter(root, ctx = {}) {
       ),
     );
     if (state.reportsLoading) {
-      view.append(stateBox('正在读取报告…', '正在从俊杰服务获取当前账号可见的报告。', { loading: true }));
+      view.append(stateBox('正在读取报告…', demoMode ? '正在生成本页的随机演示报告，不会查询数据库。' : '正在从报告服务获取当前账号可见的报告。', { loading: true }));
       return view;
     }
     if (state.reportsError) {
@@ -733,14 +783,14 @@ export function reportCenter(root, ctx = {}) {
       if (stage === 'formal') view.append(node('p', { class: 'jj-note' }, '当前报告已归档，此账号可查看；确认、重跑和导出入口由服务端权限决定。'));
       else if (stage === 'draft' && detail.status === 'completed') view.append(node('p', { class: 'jj-note' }, '这份草稿当前为只读。后端目前只为“员工日报汇总”开放确认与重跑；其他报告类型可继续查看已有内容。'));
       else if (stage === 'failed') view.append(node('p', { class: 'jj-note jj-note-warn' }, '本次报告生成失败，没有可导出的正式内容。可返回列表查看其它报告。'));
-      else if (stage === 'generating') view.append(node('p', { class: 'jj-note' }, '报告仍在生成中，完成后可回到列表刷新查看。'));
+      else if (stage === 'generating') view.append(node('p', { class: 'jj-note' }, demoMode ? '这是用于展示版式的“生成中”演示状态，不会真正完成后台任务。' : '报告仍在生成中，完成后可回到列表刷新查看。'));
     }
     if (detail.status === 'failed') {
       view.append(node('p', { class: 'jj-note jj-note-warn' }, `失败原因：${cleanText(detail.error_message, 260) || '服务端未提供具体原因，请稍后重试或联系管理员。'}`));
       return view;
     }
     if (detail.status === 'generating') {
-      view.append(stateBox('报告正在生成', '生成期间不能确认或导出，请稍后刷新报告列表。'));
+      view.append(stateBox('报告正在生成', demoMode ? '演示数据保持“生成中”状态以便展示；不会写入数据库，请返回列表查看其它报告。' : '生成期间不能确认或导出，请稍后刷新报告列表。'));
       return view;
     }
     const summaryText = reportSummaryText(detail);
@@ -780,7 +830,9 @@ export function reportCenter(root, ctx = {}) {
   async function confirmReport(detail, trigger) {
     const ok = await confirmAction({
       title: '确认转为正式版本？',
-      body: `将把《${reportDisplayTitle(detail)}》（#${detail.id}）确认为正式版。服务端会分配正式版本号并切换当前版本，历史记录仍会保留；本次操作会真实写入数据库。`,
+      body: demoMode
+        ? `将在当前浏览器会话中把《${reportDisplayTitle(detail)}》（#${detail.id}）模拟确认为正式版，原正式版会变为历史版本。这是答辩演示，不会写入数据库。`
+        : `将把《${reportDisplayTitle(detail)}》（#${detail.id}）确认为正式版。服务端会分配正式版本号并切换当前版本，历史记录仍会保留；本次操作会真实写入数据库。`,
       confirmLabel: '二次确认：转正式版',
       tone: 'accent',
     });
@@ -793,7 +845,7 @@ export function reportCenter(root, ctx = {}) {
         state.detailLoading = false;
         state.detailError = '';
         const versionText = state.detail.version_no ? `，正式版本 v${state.detail.version_no}` : '';
-        setNotice(`报告 #${detail.id} 已确认为正式版${versionText}。`, 'success');
+        setNotice(demoMode ? `演示草稿 #${detail.id} 已在当前会话模拟确认为正式版${versionText}，未写入数据库。` : `报告 #${detail.id} 已确认为正式版${versionText}。`, 'success');
         paintContent();
         loadReports({ background: true });
       } catch (error) {
@@ -805,7 +857,9 @@ export function reportCenter(root, ctx = {}) {
   async function rerunReport(detail, trigger) {
     const ok = await confirmAction({
       title: '按原周期重新生成？',
-      body: `将按《${reportDisplayTitle(detail)}》（#${detail.id}）的相同周期和范围生成一份新的预览草稿，不会覆盖当前正式版本。本次操作会新增一条报告记录。`,
+      body: demoMode
+        ? `将在当前浏览器会话中为《${reportDisplayTitle(detail)}》（#${detail.id}）模拟生成一份新的演示草稿，不会覆盖正式版本，也不会写入数据库。`
+        : `将按《${reportDisplayTitle(detail)}》（#${detail.id}）的相同周期和范围生成一份新的预览草稿，不会覆盖当前正式版本。本次操作会新增一条报告记录。`,
       confirmLabel: '二次确认：重新生成',
       tone: 'primary',
     });
@@ -821,7 +875,7 @@ export function reportCenter(root, ctx = {}) {
           state.detailLoading = false;
           state.detailError = '';
           paintTabs();
-          setNotice(`已生成新的预览草稿报告 #${newId}，当前正式版本未被覆盖。`, 'success');
+          setNotice(demoMode ? `已在本页生成演示草稿 #${newId}，仅本次会话可见，未写入数据库。` : `已生成新的预览草稿报告 #${newId}，当前正式版本未被覆盖。`, 'success');
           paintContent();
           loadReports({ background: true });
         } else {
@@ -865,10 +919,12 @@ export function reportCenter(root, ctx = {}) {
         node('div', {}, node('h3', { id: 'jj-schedules-heading' }, '报告定时调度'), node('span', { class: 'jj-count' }, state.schedulesLoading ? '正在读取…' : `共 ${state.schedulesTotal} 条 · 第 ${state.schedulesPage} / ${Math.max(state.schedulesPages, 1)} 页`)),
         button('刷新调度', { class: 'jj-btn jj-btn-small', onclick: () => loadSchedules() }),
       ),
-      node('p', { class: 'jj-note' }, '这里只管理已有的报告调度：启用、停用或立即执行。接收人、周期和范围的修改仍由原有后端接口负责。启用后调度器会按周期执行；停用不会删除已经生成的报告。'),
+      node('p', { class: 'jj-note' }, demoMode
+        ? '当前展示的是随机生成的演示调度。可体验启用、停用和立即执行的交互；状态只保存在本页内存，刷新或“换一批”后恢复，不会创建真实任务。'
+        : '这里只管理已有的报告调度：启用、停用或立即执行。接收人、周期和范围的修改仍由原有后端接口负责。启用后调度器会按周期执行；停用不会删除已经生成的报告。'),
     );
     if (state.schedulesLoading) {
-      view.append(stateBox('正在读取调度…', '调度配置与最近执行时间由服务端返回。', { loading: true }));
+      view.append(stateBox('正在读取调度…', demoMode ? '正在生成本页的随机演示调度。' : '调度配置与最近执行时间由服务端返回。', { loading: true }));
       return view;
     }
     if (state.schedulesError) {
@@ -986,8 +1042,12 @@ export function reportCenter(root, ctx = {}) {
     const ok = await confirmAction({
       title: enabled ? '停用这条报告调度？' : '启用这条报告调度？',
       body: enabled
-        ? `停用后，“${scheduleTitle(schedule)}”将不再按周期自动执行；已经生成的报告不受影响，可随时重新启用。`
-        : `启用后，“${scheduleTitle(schedule)}”会按周期自动生成报告并通知接收人。本次修改会真实写入数据库。`,
+        ? (demoMode
+          ? `将在当前浏览器会话中模拟停用“${scheduleTitle(schedule)}”；仅改变演示状态，不会操作真实调度或数据库。`
+          : `停用后，“${scheduleTitle(schedule)}”将不再按周期自动执行；已经生成的报告不受影响，可随时重新启用。`)
+        : (demoMode
+          ? `将在当前浏览器会话中模拟启用“${scheduleTitle(schedule)}”；仅改变演示状态，不会创建真实任务或通知。`
+          : `启用后，“${scheduleTitle(schedule)}”会按周期自动生成报告并通知接收人。本次修改会真实写入数据库。`),
       confirmLabel: enabled ? '二次确认：停用' : '二次确认：启用',
       tone: enabled ? 'accent' : 'primary',
     });
@@ -996,7 +1056,8 @@ export function reportCenter(root, ctx = {}) {
       try {
         const updated = await request(`/schedules/${schedule.id}`, { method: 'PATCH', body: { status: nextStatus }, signal });
         state.schedules = state.schedules.map((item) => item.id === schedule.id ? { ...item, ...(updated && typeof updated === 'object' ? updated : {}), status: nextStatus } : item);
-        setNotice(nextStatus === 1 ? `调度 #${schedule.id} 已启用。` : `调度 #${schedule.id} 已停用，已生成的报告不受影响。`, 'success');
+        if (demoMode) setNotice(`演示调度 #${schedule.id} 已在本页模拟${nextStatus === 1 ? '启用' : '停用'}，未写入数据库。`, 'success');
+        else setNotice(nextStatus === 1 ? `调度 #${schedule.id} 已启用。` : `调度 #${schedule.id} 已停用，已生成的报告不受影响。`, 'success');
         paintContent();
         loadSchedules({ background: true });
       } catch (error) {
@@ -1009,7 +1070,9 @@ export function reportCenter(root, ctx = {}) {
     if (!isScheduleRunnable(schedule)) return;
     const ok = await confirmAction({
       title: '立即执行一次调度？',
-      body: `将按“${scheduleTitle(schedule)}”的当前周期与全公司范围立即生成一份正式当前版本，并可能触发站内通知。本次操作会真实写入数据库，生成后请在报告列表核对结果。`,
+      body: demoMode
+        ? `将在当前浏览器会话中模拟立即执行“${scheduleTitle(schedule)}”，并生成一份随机演示报告。不会触发真实任务、通知或数据库写入。`
+        : `将按“${scheduleTitle(schedule)}”的当前周期与全公司范围立即生成一份正式当前版本，并可能触发站内通知。本次操作会真实写入数据库，生成后请在报告列表核对结果。`,
       confirmLabel: '二次确认：立即执行',
       tone: 'accent',
       busyLabel: '确认立即执行',
@@ -1028,11 +1091,11 @@ export function reportCenter(root, ctx = {}) {
           state.filter = 'all';
           state.page = 1;
           paintTabs();
-          setNotice(`调度 #${schedule.id} 已执行，生成正式报告 #${newId}。`, 'success');
+          setNotice(demoMode ? `演示调度 #${schedule.id} 已在本页模拟执行，生成演示报告 #${newId}，未写入数据库。` : `调度 #${schedule.id} 已执行，生成正式报告 #${newId}。`, 'success');
           paintContent();
           loadReports({ background: true });
         } else {
-          setNotice(`调度 #${schedule.id} 已执行完成，请到报告列表查看生成结果。`, 'success');
+          setNotice(demoMode ? `演示调度 #${schedule.id} 已在本页模拟执行，未写入数据库。` : `调度 #${schedule.id} 已执行完成，请到报告列表查看生成结果。`, 'success');
           state.view = 'reports';
           state.selectedId = null;
           state.page = 1;
@@ -1077,29 +1140,48 @@ export function reportCenter(root, ctx = {}) {
   });
   noticeElement = node('div', { class: 'jj-notice', role: 'status', hidden: 'hidden', 'aria-live': 'polite' });
   contentElement = node('div', { id: 'jj-report-panel', role: 'tabpanel' });
+  const switchDemoMode = (enabled) => {
+    setDemoMode(enabled);
+    window.location.reload();
+  };
+  const demoBanner = demoMode ? node(
+    'div',
+    { class: 'jj-demo-banner', role: 'status', dataset: { section: 'demo-banner' } },
+    node('div', { class: 'jj-demo-copy' }, node('strong', {}, '答辩演示模式'), node('span', {}, DEMO_NOTICE)),
+    node(
+      'div',
+      { class: 'jj-demo-actions' },
+      button('换一批', { class: 'jj-btn jj-btn-small', dataset: { action: 'demo-reshuffle' }, onclick: () => { resetDemoSeed(); window.location.reload(); } }),
+      button('切换到真实数据', { class: 'jj-btn jj-btn-small', dataset: { action: 'demo-off' }, onclick: () => switchDemoMode(false) }),
+    ),
+  ) : null;
 
   const shell = node(
     'div',
-    { class: 'jj-shell', dataset: { integration: REPORT_UI_VERSION } },
+    { class: `jj-shell${demoMode ? ' is-demo' : ''}`, dataset: { integration: REPORT_UI_VERSION, demo: demoMode ? 'true' : 'false' } },
     node(
       'section',
       { class: 'jj-hero', 'aria-label': '报告与调度工作台' },
       node(
         'div',
         {},
-        node('p', { class: 'jj-eyebrow' }, 'JUNJIE · M5 报告与看板'),
+        node('p', { class: 'jj-eyebrow' }, demoMode ? '答辩演示 · 随机数据' : 'M5 报告与看板'),
         node('h2', {}, '报告与调度工作台'),
-        node('p', { class: 'jj-lead' }, '查看当前账号可见的报告，预览正文并在二次确认后执行关键操作。看板会直接复用工作台登录态。'),
+        node('p', { class: 'jj-lead' }, demoMode
+          ? '在现有工作台内浏览随机生成的报告与调度，体验确认、重跑和启停流程。所有操作仅在本页演示，不调用报告后端、不写入数据库。'
+          : '查看当前账号可见的报告，预览正文并在二次确认后执行关键操作。看板会直接复用工作台登录态。'),
       ),
       node(
         'div',
         { class: 'jj-hero-actions' },
         node('a', { class: 'jj-btn jj-btn-primary', href: '/api/junjie/ui/app/index.html', dataset: { action: 'open-dashboard' } }, '进入洞察看板 →'),
         button('刷新报告', { class: 'jj-btn', dataset: { action: 'refresh-reports' }, onclick: () => loadReports() }),
+        ...(!demoMode ? [button('演示模式', { class: 'jj-btn jj-btn-small', dataset: { action: 'demo-on' }, title: '切换到随机演示数据，不写入数据库', onclick: () => switchDemoMode(true) })] : []),
       ),
     ),
+    demoBanner,
     noticeElement,
-    node('nav', { class: 'jj-tabs', role: 'tablist', 'aria-label': '俊杰报告功能' }, reportsTab, schedulesTab),
+    node('nav', { class: 'jj-tabs', role: 'tablist', 'aria-label': '报告功能' }, reportsTab, schedulesTab),
     contentElement,
   );
   root.replaceChildren(node('article', { class: 'jj-report-center' }, shell));

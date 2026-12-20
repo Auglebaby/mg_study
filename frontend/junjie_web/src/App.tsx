@@ -26,6 +26,7 @@ import {
   REPORT_META,
   REPORT_ORDER,
 } from './utils'
+import { isDemoMode, resetDemoSeed, setDemoMode } from '../integration/demo-data.js'
 
 interface SeriesEntry {
   points: SeriesPoint[]
@@ -94,6 +95,7 @@ export default function App() {
   const [boot, setBoot] = useState<{ workspace: WorkspaceSetup; registry: RegistryResponse } | null>(null)
   const [bootError, setBootError] = useState<string | null>(null)
   const [bootAttempt, setBootAttempt] = useState(0)
+  const [demoMode] = useState(() => isDemoMode())
   // 会话令牌只保存在当前标签页，不写入 localStorage，也不由前端自报 user_id。
   const [sessionToken, setSessionToken] = useState<string | null>(() => readSessionToken())
   const [viewer, setViewer] = useState<Viewer | null>(null)
@@ -110,7 +112,7 @@ export default function App() {
   const [evalLoading, setEvalLoading] = useState(false)
   const [evalError, setEvalError] = useState<string | null>(null)
   const [seriesMap, setSeriesMap] = useState<Record<string, SeriesEntry>>({})
-  const [autoRefresh, setAutoRefresh] = useState(true)
+  const [autoRefresh, setAutoRefresh] = useState(() => !isDemoMode())
   const [explainOpen, setExplainOpen] = useState(false)
   const [editor, setEditor] = useState<EditorState | null>(null)
   const [aiState, setAiState] = useState<AiState>(null)
@@ -133,9 +135,9 @@ export default function App() {
   }, [bootAttempt])
 
   useEffect(() => {
-    if (!boot || !sessionToken) return
+    if (!boot || (!demoMode && !sessionToken)) return
     const controller = new AbortController()
-    const token = sessionToken
+    const token = sessionToken ?? ''
     setListLoading(true)
     setListError(null)
     api
@@ -145,7 +147,7 @@ export default function App() {
         setViewer(result.viewer)
         try {
           // 共享登录态由主站维护，不在俊杰侧复制一份，避免切换账号后残留旧会话。
-          if (!window.sessionStorage.getItem(WORKBENCH_SESSION_KEY)?.trim()) {
+          if (!demoMode && !window.sessionStorage.getItem(WORKBENCH_SESSION_KEY)?.trim()) {
             window.sessionStorage.setItem(SESSION_STORAGE_KEY, token)
           }
         } catch {
@@ -165,17 +167,19 @@ export default function App() {
         setDashboards([])
         setSelectedId(null)
         setEvaluation(null)
-        try {
-          window.sessionStorage.removeItem(SESSION_STORAGE_KEY)
-        } catch {
-          // 忽略无法清理的浏览器存储。
+        if (!demoMode) {
+          try {
+            window.sessionStorage.removeItem(SESSION_STORAGE_KEY)
+          } catch {
+            // 忽略无法清理的浏览器存储。
+          }
         }
       })
       .finally(() => {
         if (!controller.signal.aborted) setListLoading(false)
       })
     return () => controller.abort()
-  }, [boot, sessionToken, listAttempt])
+  }, [boot, sessionToken, listAttempt, demoMode])
 
   useEffect(() => {
     if (selectedId == null) {
@@ -197,9 +201,9 @@ export default function App() {
   }, [selectedId])
 
   useEffect(() => {
-    if (!boot || !sessionToken || selectedId == null || !reportDate) return
+    if (!boot || (!demoMode && !sessionToken) || selectedId == null || !reportDate) return
     const controller = new AbortController()
-    const token = sessionToken
+    const token = sessionToken ?? ''
     let active = true
     setEvalLoading(true)
     setEvalError(null)
@@ -271,7 +275,7 @@ export default function App() {
     }
     // boot 对象只在初始化时变化；以 sessionToken/selectedId/reportDate/refreshTick 驱动取数。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [boot, sessionToken, selectedId, reportDate, refreshTick])
+  }, [boot, sessionToken, selectedId, reportDate, refreshTick, demoMode])
 
   useEffect(() => {
     if (!evaluation || !autoRefresh) return
@@ -337,6 +341,16 @@ export default function App() {
 
   const retryLoad = useCallback(() => setRefreshTick((tick) => tick + 1), [])
 
+  const switchDemoMode = (enabled: boolean) => {
+    setDemoMode(enabled)
+    window.location.reload()
+  }
+
+  const reshuffleDemo = () => {
+    resetDemoSeed()
+    window.location.reload()
+  }
+
   const handleAskAi = async () => {
     if (!sessionToken || selectedId == null || !reportDate || aiState?.phase === 'loading') return
     const sequence = ++aiSequence.current
@@ -376,7 +390,7 @@ export default function App() {
       <div className="boot-screen">
         <div className="boot-card">
           <BrandMark />
-          <span className="eyebrow">JUNJIE · SMART REPORTING</span>
+          <span className="eyebrow">SMART REPORTING · 智能报告工作台</span>
           <h1>{bootError ? '工作台没能加载出来' : '正在整理你的洞察看板'}</h1>
           {bootError ? (
             <>
@@ -398,7 +412,7 @@ export default function App() {
       <div className="boot-screen">
         <div className="boot-card">
           <BrandMark />
-          <span className="eyebrow">JUNJIE · SMART REPORTING</span>
+          <span className="eyebrow">SMART REPORTING · 智能报告工作台</span>
           <h1>正在验证工作台登录态</h1>
           <p>已复用当前标签页的员工会话，正在读取你有权限查看的看板。</p>
           <div className="boot-loader"><span /><span /><span /></div>
@@ -412,7 +426,7 @@ export default function App() {
       <div className="boot-screen">
         <div className="boot-card session-card">
           <BrandMark />
-          <span className="eyebrow">JUNJIE · SMART REPORTING</span>
+          <span className="eyebrow">SMART REPORTING · 智能报告工作台</span>
           <h1>连接你的洞察看板</h1>
           <p>当前标签页已登录员工工作台时会自动复用登录态；独立调试也可粘贴工作台会话令牌。令牌仅保存在当前标签页，由后端校验真实身份与报告权限。</p>
           {listError && <p className="session-error" role="alert">{listError}</p>}
@@ -449,7 +463,7 @@ export default function App() {
       <aside className="sidebar">
         <div className="brand">
           <BrandMark />
-          <div><strong>junjie</strong><span>智能报告工作台</span></div>
+          <div><strong className="brand-title">智能报告工作台</strong></div>
         </div>
         <div className="sidebar-caption"><span>REPORT COLLECTION</span><i /></div>
         <nav className="board-nav" aria-label="看板列表">
@@ -491,8 +505,15 @@ export default function App() {
           )}
         </nav>
         <div className="sidebar-bottom">
-          <div className="sidebar-seal"><Icon name="shield" size={17} /><div><strong>只读 SQL 驱动</strong><span>指标必须先在注册表登记</span></div></div>
-          <div className="sidebar-version"><span>M5-08 · INSIGHT BOARD</span><span>v0.5</span></div>
+          <div className="sidebar-seal">
+            <Icon name={demoMode ? 'sparkles' : 'shield'} size={17} />
+            <div>
+              {demoMode
+                ? <><strong>答辩演示数据</strong><span>前端随机生成 · 不写数据库</span></>
+                : <><strong>只读 SQL 驱动</strong><span>指标必须先在注册表登记</span></>}
+            </div>
+          </div>
+          <div className="sidebar-version"><span>{demoMode ? 'DEMO · 答辩展示' : 'M5-08 · INSIGHT BOARD'}</span><span>{demoMode ? '随机数据' : 'v0.5'}</span></div>
         </div>
       </aside>
 
@@ -500,14 +521,25 @@ export default function App() {
         <header className="topbar">
           <div className="breadcrumb"><span>智能报告</span><Icon name="chevronRight" size={13} /><span>M5-08</span><Icon name="chevronRight" size={13} /><strong>洞察看板</strong></div>
           <div className="topbar-right">
-            <span className="live-badge"><i />只读聚合 · 实时计算</span>
+            {demoMode ? (
+              <div className="demo-controls" role="status" aria-label="当前为答辩演示模式">
+                <span className="demo-status"><i />答辩演示 · 随机数据</span>
+                <button type="button" onClick={reshuffleDemo}>换一批</button>
+                <button type="button" onClick={() => switchDemoMode(false)}>切换到真实数据</button>
+              </div>
+            ) : (
+              <>
+                <span className="live-badge"><i />只读聚合 · 实时计算</span>
+                <button type="button" className="demo-mode-link" onClick={() => switchDemoMode(true)}>演示模式</button>
+              </>
+            )}
             <div className="actor-control session-control">
-              <span className="actor-avatar">{viewer.real_name.slice(0, 1) || '?'}</span>
+              <span className="actor-avatar">{demoMode ? '演' : viewer.real_name.slice(0, 1) || '?'}</span>
               <label>
-                <small>当前身份 · {roleLabel(viewer.role_code ?? '')}</small>
-                <strong>{viewer.real_name}{viewer.department ? ` · ${viewer.department}` : ''}</strong>
+                <small>{demoMode ? '当前身份 · 答辩演示模式' : `当前身份 · ${roleLabel(viewer.role_code ?? '')}`}</small>
+                <strong>{demoMode ? '模拟管理员 · 可直接浏览' : `${viewer.real_name}${viewer.department ? ` · ${viewer.department}` : ''}`}</strong>
               </label>
-              <button type="button" className="session-exit" onClick={handleLogout}>退出</button>
+              {!demoMode && <button type="button" className="session-exit" onClick={handleLogout}>退出</button>}
               <a className="session-exit" href="/workbench/#reports">返回工作台</a>
             </div>
           </div>
@@ -526,10 +558,11 @@ export default function App() {
                   <div className="hero-meta">
                     {selectedRow && <span className="hero-cadence"><i />{activeMeta?.full} · {activeMeta?.cadence}观察</span>}
                     {evaluation && <span>最近取数 {refreshedAtLabel(evaluation.refreshed_at)}</span>}
+                    {demoMode && <span className="demo-chip">答辩演示 · 随机数据</span>}
                     {!isAdmin && <span className="readonly-badge"><Icon name="lock" size={13} />只读视图</span>}
                   </div>
                 </div>
-                <div className="hero-actions">
+                {!demoMode && <div className="hero-actions">
                   <button type="button" className="btn btn-ai" onClick={handleAskAi} disabled={!evaluation || evalLoading || aiBusy || !reportDate}>
                     {aiBusy ? <Icon name="spinner" size={17} /> : <Icon name="sparkles" size={17} />}
                     {aiBusy ? '正在生成解读…' : 'AI 解读本页'}
@@ -553,7 +586,7 @@ export default function App() {
                       <Icon name="plus" size={16} />新建看板
                     </button>
                   )}
-                </div>
+                </div>}
                 <div className="hero-watermark" aria-hidden="true">{activeMeta?.glyph ?? '报'}</div>
                 <div className="hero-period-mark" aria-hidden="true"><span>PERIOD</span><strong>{evaluation ? rangeLabel(evaluation.period).split(' — ')[0].slice(0, 7) : '—'}</strong></div>
               </section>
@@ -595,14 +628,14 @@ export default function App() {
                   <div className="control-spacer" />
                   <button
                     type="button"
-                    className={`auto-toggle ${autoRefresh && autoInterval > 0 ? 'on' : ''}`}
-                    aria-pressed={autoRefresh && autoInterval > 0}
-                    disabled={autoInterval <= 0}
+                    className={`auto-toggle ${!demoMode && autoRefresh && autoInterval > 0 ? 'on' : ''}`}
+                    aria-pressed={!demoMode && autoRefresh && autoInterval > 0}
+                    disabled={demoMode || autoInterval <= 0}
                     onClick={() => setAutoRefresh((value) => !value)}
-                    title={autoInterval <= 0 ? '该看板配置为仅手动刷新' : `按看板配置每 ${autoInterval} 秒刷新`}
+                    title={demoMode ? '演示数据不轮询后端，可手动刷新或换一批' : autoInterval <= 0 ? '该看板配置为仅手动刷新' : `按看板配置每 ${autoInterval} 秒刷新`}
                   >
                     <span className="toggle-dot" />
-                    <span>{autoInterval <= 0 ? '仅手动刷新' : autoRefresh ? `每 ${autoInterval >= 60 ? `${autoInterval / 60} 分钟` : `${autoInterval} 秒`}自动刷新` : '自动刷新已暂停'}</span>
+                    <span>{demoMode ? '演示数据 · 手动刷新' : autoInterval <= 0 ? '仅手动刷新' : autoRefresh ? `每 ${autoInterval >= 60 ? `${autoInterval / 60} 分钟` : `${autoInterval} 秒`}自动刷新` : '自动刷新已暂停'}</span>
                   </button>
                   <button type="button" className="tool-btn" onClick={retryLoad} disabled={evalLoading} aria-label="立即刷新数据">
                     <Icon name="refresh" size={17} className={evalLoading ? 'spin' : ''} />
@@ -652,7 +685,7 @@ export default function App() {
                   <span className="empty-glyph"><Icon name="grid" size={30} /></span>
                   <h2>这里还没有看板</h2>
                   <p>{isAdmin ? '从导入的种子配置中选择，或新建一块属于你的指标看板。' : '当前身份没有可见的看板，请联系管理员确认看板列表与权限。'}</p>
-                  {isAdmin && <button type="button" className="btn btn-primary" onClick={() => setEditor({ mode: 'create', row: null })}><Icon name="plus" size={17} />新建看板</button>}
+                  {isAdmin && !demoMode && <button type="button" className="btn btn-primary" onClick={() => setEditor({ mode: 'create', row: null })}><Icon name="plus" size={17} />新建看板</button>}
                 </section>
               ) : evalLoading ? (
                 <SkeletonBoard />
@@ -680,6 +713,7 @@ export default function App() {
                           index={index}
                           accent={activeMeta?.color ?? '#0f7b8f'}
                           chartType={chartType}
+                          demoMode={demoMode}
                           series={entry?.points ?? []}
                           seriesLoading={entry?.loading ?? false}
                           seriesError={entry?.error ?? null}
@@ -689,8 +723,8 @@ export default function App() {
                     })}
                   </section>
                   <footer className="board-footer">
-                    <div><span className="footer-mark">§</span><p><strong>{evaluation.dashboard.title}</strong> · 每个周期由数据库按自然{evaluation.period.window_type === 'natural_month' ? '月' : '周'}重新聚合，页面不缓存业务数值。</p></div>
-                    <div className="footer-tags"><span>M5-08</span><span>{boot.registry.total ?? boot.registry.metrics.length} 项注册指标</span><span>只读</span></div>
+                    <div><span className="footer-mark">§</span><p><strong>{evaluation.dashboard.title}</strong> · {demoMode ? '当前为答辩演示模式，指标与走势由浏览器按随机种子生成，不查询数据库。' : `每个周期由数据库按自然${evaluation.period.window_type === 'natural_month' ? '月' : '周'}重新聚合，页面不缓存业务数值。`}</p></div>
+                    <div className="footer-tags">{demoMode ? <><span>演示数据</span><span>随机生成</span><span>不写数据库</span></> : <><span>M5-08</span><span>{boot.registry.total ?? boot.registry.metrics.length} 项注册指标</span><span>只读</span></>}</div>
                   </footer>
                 </>
               ) : null}
@@ -709,7 +743,7 @@ export default function App() {
           title={evaluation.dashboard.title}
         />
       )}
-      {editor && sessionToken && (
+      {editor && sessionToken && !demoMode && (
         <EditorModal
           mode={editor.mode}
           sessionToken={sessionToken}

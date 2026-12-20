@@ -174,6 +174,24 @@
 .jj-dialog h3 { margin: 0; font-family: var(--serif, "Noto Serif SC", "Songti SC", serif); font-size: 1.3rem; }
 .jj-dialog p { margin: 0; color: var(--muted, #496159); line-height: 1.8; overflow-wrap: anywhere; }
 .jj-dialog-actions { justify-content: flex-end; padding-top: .3rem; }
+.jj-demo-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem 1rem;
+  padding: .8rem 1rem;
+  border: 1px solid #d8b982;
+  border-left: 4px solid #a8652c;
+  border-radius: 6px;
+  background: #fff6e6;
+  color: #5b3a17;
+}
+.jj-demo-copy { display: grid; gap: .18rem; flex: 1 1 24rem; min-width: 0; font-size: .84rem; line-height: 1.7; }
+.jj-demo-copy strong { color: #7d4219; font-size: .9rem; letter-spacing: .03em; }
+.jj-demo-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.jj-demo-banner .jj-btn { border-color: #9c6a35; background: #fffaf0; color: #5b3a17; }
+.jj-demo-banner .jj-btn:hover:not(:disabled) { background: #f8e8cd; }
 @media (max-width: 780px) {
   .jj-hero { align-items: start; }
   .jj-hero-actions { width: 100%; }
@@ -192,6 +210,8 @@
   .jj-sched-actions .jj-btn { flex: 1 1 auto; }
   .jj-preview iframe { height: 480px; }
   .jj-dialog-inner { padding: 1rem; }
+  .jj-demo-actions { width: 100%; }
+  .jj-demo-actions .jj-btn { flex: 1 1 auto; }
 }
 @media (prefers-reduced-motion: reduce) {
   .jj-skeleton { animation: none; }

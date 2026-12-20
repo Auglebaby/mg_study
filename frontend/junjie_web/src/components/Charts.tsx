@@ -350,7 +350,7 @@ function TablePlot({
   )
 }
 
-function KpiPlot({ metric, accent, index }: ChartProps & { index: number }) {
+function KpiPlot({ metric, accent, index, demoMode }: ChartProps & { index: number; demoMode: boolean }) {
   const parts = formatValueParts(metric.value, metric.unit, metric.metric_key)
   const numeric = parts.numeric
   const sign = numeric === null ? 0 : Math.sign(numeric)
@@ -359,7 +359,7 @@ function KpiPlot({ metric, accent, index }: ChartProps & { index: number }) {
     <div className={`kpi-main kpi-tone-${index % 4}`} style={{ '--accent': accent } as CSSProperties}>
       <div className="kpi-topline">
         <span className="kpi-index">{String(index + 1).padStart(2, '0')}</span>
-        <span className="kpi-kind">实时聚合</span>
+        <span className="kpi-kind">{demoMode ? '演示数据' : '实时聚合'}</span>
       </div>
       <div className="kpi-value-row">
         <span className="kpi-value" title={parts.full}>
@@ -370,7 +370,7 @@ function KpiPlot({ metric, accent, index }: ChartProps & { index: number }) {
       </div>
       <div className="kpi-foot">
         <span className="kpi-foot-dot" />
-        <span>{growth ? (sign > 0 ? '正向变动' : sign < 0 ? '负向变动' : '与上期持平') : 'SQL 口径实时值'}</span>
+        <span>{growth ? (sign > 0 ? '正向变动' : sign < 0 ? '负向变动' : '与上期持平') : demoMode ? '前端随机生成' : 'SQL 口径实时值'}</span>
         <span className="kpi-metric-key">{metric.metric_key.replaceAll('_', '-')}</span>
       </div>
     </div>
@@ -386,7 +386,8 @@ export function MetricCard({
   seriesError,
   onRetrySeries,
   index,
-}: MetricCardProps & { index: number }) {
+  demoMode = false,
+}: MetricCardProps & { index: number; demoMode?: boolean }) {
   const title = metric.widget_title || metric.label
   const isKpi = chartType === 'number'
   return (
@@ -403,7 +404,7 @@ export function MetricCard({
       </header>
       {isKpi ? (
         <>
-          <KpiPlot metric={metric} accent={accent} index={index} />
+          <KpiPlot metric={metric} accent={accent} index={index} demoMode={demoMode} />
           {metric.description && <p className="kpi-desc">{metric.description}</p>}
         </>
       ) : (

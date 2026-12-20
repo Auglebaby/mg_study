@@ -1,0 +1,134 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  DEMO_MODE_KEY,
+  DEMO_NOTICE,
+  createDemoReportStore,
+  demoDashboardData,
+  demoDashboards,
+  demoMetricSeriesPoint,
+  demoRegistry,
+  demoWorkspace,
+  isDemoMode,
+  resetDemoSeed,
+  setDemoMode,
+} from '../integration/demo-data.js'
+
+function memoryStorage() {
+  const values = new Map()
+  return {
+    getItem: (key) => (values.has(key) ? values.get(key) : null),
+    setItem: (key, value) => values.set(String(key), String(value)),
+    removeItem: (key) => values.delete(key),
+  }
+}
+
+beforeEach(() => {
+  vi.stubGlobal('window', { sessionStorage: memoryStorage() })
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+describe('答辩演示数据', () => {
+  it('默认使用演示模式，可切换真实数据，换一批会更新随机种子', () => {
+    expect(isDemoMode()).toBe(true)
+    expect(DEMO_NOTICE).toContain('前端随机生成')
+    expect(DEMO_NOTICE).toContain('不代表真实经营情况')
+    expect(DEMO_NOTICE).toContain('不写入数据库')
+
+    const first = demoDashboardData(9, '2026-11-18').metrics.map((item) => item.value)
+    resetDemoSeed()
+    const second = demoDashboardData(9, '2026-11-18').metrics.map((item) => item.value)
+    expect(second).not.toEqual(first)
+
+    setDemoMode(false)
+    expect(isDemoMode()).toBe(false)
+    setDemoMode(true)
+    expect(window.sessionStorage.getItem(DEMO_MODE_KEY)).toBe('1')
+  })
+
+  it('注册表和四个看板沿用真实接口结构，并明确标注演示口径', () => {
+    const registry = demoRegistry()
+    expect(registry.total).toBe(45)
+    expect(new Set(registry.metrics.map((item) => `${item.report_type}:${item.metric_key}`)).size).toBe(45)
+    expect(registry.metrics.every((item) => item.sql_template.includes('答辩演示数据：不执行 SQL'))).toBe(true)
+
+    const dashboards = demoDashboards()
+    expect(dashboards.items.map((item) => item.id)).toEqual([9, 10, 11, 12])
+    expect(new Set(dashboards.items.map((item) => item.report_type))).toEqual(
+      new Set(['customer_ops', 'weekly_summary', 'complaint_weekly', 'psych_weekly']),
+    )
+    expect(dashboards.viewer.role_code).toBe('admin')
+    expect(dashboards.demo).toBe(true)
+    expect(demoWorkspace().report_types.length).toBeGreaterThanOrEqual(4)
+  })
+
+  it('同一随机种子下的指标与趋势稳定，不同种子会变化', () => {
+    const first = demoDashboardData(9, '2026-11-18', 42)
+    const repeated = demoDashboardData(9, '2026-11-18', 42)
+    const other = demoDashboardData(9, '2026-11-18', 43)
+    expect(first).toMatchObject({ dashboard: { id: 9 }, report_date: '2026-11-18', demo: true, demo_seed: 42 })
+    expect(first.dashboard.title).toBe('全域客户经营月报')
+    expect(first.metrics).toHaveLength(first.dashboard.widgets.length)
+    expect(first.metrics.map((item) => item.value)).toEqual(repeated.metrics.map((item) => item.value))
+    expect(first.metrics.map((item) => item.value)).not.toEqual(other.metrics.map((item) => item.value))
+    expect(first.metrics.every((item) => item.value === null || Number.isFinite(item.value))).toBe(true)
+
+    const widget = first.dashboard.widgets.find((item) => item.chart_type === 'line')
+    expect(widget).toBeTruthy()
+    const series = demoMetricSeriesPoint(first.dashboard.report_type, '2026-11-18', widget.metric_key, 42)
+    expect(series.metrics).toHaveLength(1)
+    expect(series.metrics[0].metric_key).toBe(widget.metric_key)
+    expect(series.metrics[0].value).toEqual(first.metrics.find((item) => item.widget_id === widget.widget_id).value)
+    expect(demoMetricSeriesPoint('customer_ops', '2026-11-18', 'not_registered')).toBeNull()
+  })
+
+  it('内存报告中心覆盖各类状态、无数字文本和 HTML 预览', () => {
+    const store = createDemoReportStore(42)
+    const page = store.listReports('page=1&page_size=10')
+    expect(page).toMatchObject({ page: 1, page_size: 10 })
+    expect(page.items).toHaveLength(10)
+    expect(page.total).toBeGreaterThan(30)
+    expect(new Set(page.items.map((item) => item.stage)).size).toBeGreaterThan(2)
+
+    const drafts = store.listReports('page=1&page_size=50&is_formal=0')
+    expect(drafts.items.every((item) => !item.is_formal)).toBe(true)
+    expect(drafts.items.some((item) => item.stage === 'generating')).toBe(true)
+    expect(drafts.items.some((item) => item.stage === 'failed')).toBe(true)
+    const draft = drafts.items.find((item) => item.stage === 'draft')
+    expect(draft.report_content.summary).toBeTruthy()
+    expect(draft.report_content.demo).toBe(true)
+    expect(draft.report_html).toContain('<')
+    expect(draft.report_html).not.toMatch(/<script\b/i)
+  })
+
+  it('演示确认、重跑、调度启停与立即执行仅修改当前内存状态', () => {
+    const store = createDemoReportStore(42)
+    const drafts = store.listReports('page=1&page_size=50&is_formal=0').items
+    const draft = drafts.find((item) => item.stage === 'draft')
+    const updated = store.confirmReport(draft.id)
+    expect(updated).toMatchObject({ id: draft.id, stage: 'formal', is_formal: 1, is_current: 1 })
+    expect(updated.version_no).toBeGreaterThan(draft.version_no ?? 0)
+
+    const historical = store.listReports('page=1&page_size=50&is_formal=1&is_current=1').items
+    const formal = historical.find((item) => item.report_type === draft.report_type)
+    const rerun = store.rerunReport(formal.id)
+    expect(rerun.id).not.toBe(formal.id)
+    expect(rerun).toMatchObject({ stage: 'draft', is_formal: 0 })
+    expect(store.getReport(rerun.id).id).toBe(rerun.id)
+
+    const schedules = store.listSchedules()
+    expect(schedules.items).toHaveLength(8)
+    const toggled = store.toggleSchedule(schedules.items[0].id, 0)
+    expect(toggled.status).toBe(0)
+    expect(store.listSchedules().items.find((item) => item.id === toggled.id).status).toBe(0)
+
+    const runnable = schedules.items.find((item) => item.report_type === 'daily_summary' && !item.department_scope)
+    const ran = store.runSchedule(runnable.id)
+    expect(ran).toMatchObject({ stage: 'formal', is_formal: 1, is_current: 1, report_type: 'daily_summary' })
+    expect(store.getReport(ran.id).id).toBe(ran.id)
+    expect(store.listSchedules().items.find((item) => item.id === runnable.id).last_run_time).toBeTruthy()
+    expect(createDemoReportStore().listReports('page=1&page_size=50&is_formal=0').items.some((item) => item.id === ran.id)).toBe(false)
+  })
+})
