@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 from config import Settings
 from services.dashboard_service import evaluate_dashboard
 from services.numeric_guard import assert_summary_numbers_grounded
-from services.report_permissions import Actor
+from services.report_permissions import CODE_FORBIDDEN, Actor
 from services.report_service import ReportServiceError
 
 CODE_UNAVAILABLE = 4004
@@ -193,6 +193,8 @@ def generate_dashboard_summary(
 ) -> dict[str, Any]:
     # 权限、看板归属、注册指标和日期都先由同一评估入口校验；未授权/
     # 参数非法的调用方不应借配置状态探测上游是否启用。
+    if not (actor.is_admin or actor.is_manager):
+        raise ReportServiceError(CODE_FORBIDDEN, "当前账号只读查看看板，不能触发 AI 解读")
     evaluation = evaluate_dashboard(settings, actor, dashboard_id, report_date)
     if not summary_available(settings):
         raise ReportServiceError(

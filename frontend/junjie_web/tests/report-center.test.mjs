@@ -5,6 +5,7 @@ import {
   aiFailureDetails,
   aiRunFromReport,
   auditStatusLabel,
+  canManageReports,
   cleanText,
   describeCron,
   filenameFromDisposition,
@@ -30,6 +31,17 @@ describe('俊杰报告中心纯函数', () => {
       .toBe('员工周报汇总 · #8')
     expect(reportDisplayTitle({ id: 31, report_type: 'daily_summary', report_title: '员工日报汇总（2026-12-19）' }))
       .toBe('员工日报汇总（2026-12-19）')
+  })
+
+  it('真实模式只有管理员与经理可管理报告，演示模式保留完整体验', () => {
+    for (const role of ['admin', 'manager']) {
+      expect(canManageReports(role)).toBe(true)
+      expect(canManageReports(role, true)).toBe(true)
+    }
+    for (const role of ['employee', 'team_leader', 'student', null, undefined, '']) {
+      expect(canManageReports(role)).toBe(false)
+      expect(canManageReports(role, true)).toBe(true)
+    }
   })
 
   it('按服务端字段推导阶段，并保留正式历史版', () => {

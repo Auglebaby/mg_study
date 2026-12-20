@@ -1,7 +1,7 @@
 /**
  * 智能报告与看板：工作台的非侵入式扩展。
  *
- * 默认使用浏览器内随机生成的答辩演示数据；切到真实数据后只使用
+ * 默认真实数据；显式开启答辩演示后才在浏览器内生成随机数据。真实模式只使用
  * /api/junjie/report/* 接口与工作台现有的
  * sessionStorage 会话。不把令牌放进 URL、DOM、日志或 localStorage。
  * 报告正文仅在禁用脚本的 iframe 中展示；所有服务端文本都以 textContent 写入。
@@ -196,6 +196,11 @@ export function formatError(error) {
 
 export function isAiDraftReport(report = {}) {
   return report?.trigger_source === 'ai_draft';
+}
+
+export function canManageReports(roleCode, demoMode = false) {
+  if (demoMode) return true;
+  return roleCode === 'admin' || roleCode === 'manager';
 }
 
 export function validateAiDraftDate(value) {
@@ -439,6 +444,7 @@ export function reportCenter(root, ctx = {}) {
   const signal = abortController.signal;
   const demoMode = isDemoMode();
   const demoStore = demoMode ? createDemoReportStore() : null;
+  const canManage = canManageReports(ctx?.role, demoMode);
   const request = (path, options) => (demoStore ? requestLocal(demoStore, path, options) : requestRemote(path, options));
   const requestDownload = (path, options) => (demoStore
     ? Promise.reject(new RequestError('答辩演示模式不生成 PDF / Excel 文件；需要导出时请切换到真实数据。', { status: 409 }))
@@ -461,7 +467,7 @@ export function reportCenter(root, ctx = {}) {
 
   const state = {
     view: 'reports',
-    filter: 'all',
+    filter: canManage ? 'all' : 'formal',
     page: 1,
     pages: 0,
     total: 0,
@@ -601,8 +607,8 @@ export function reportCenter(root, ctx = {}) {
 
   function paintTabs() {
     reportsTab.setAttribute('aria-selected', String(state.view === 'reports'));
-    schedulesTab.setAttribute('aria-selected', String(state.view === 'schedules'));
-    aiTab.setAttribute('aria-selected', String(state.view === 'ai'));
+    if (schedulesTab) schedulesTab.setAttribute('aria-selected', String(state.view === 'schedules'));
+    if (aiTab) aiTab.setAttribute('aria-selected', String(state.view === 'ai'));
   }
 
   function paintContent() {
@@ -629,7 +635,8 @@ export function reportCenter(root, ctx = {}) {
   function renderReportList() {
     const view = node('section', { class: 'jj-view', 'aria-labelledby': 'jj-reports-heading' });
     const select = node('select', { 'aria-label': '筛选报告', dataset: { action: 'report-filter' } });
-    for (const option of REPORT_FILTERS) {
+    const availableFilters = canManage ? REPORT_FILTERS : REPORT_FILTERS.filter((option) => option.value === 'formal');
+    for (const option of availableFilters) {
       select.append(
         node('option', { value: option.value, selected: option.value === state.filter ? 'selected' : null }, option.label),
       );
@@ -898,6 +905,7 @@ export function reportCenter(root, ctx = {}) {
     const detail = state.detail;
     const stage = stageOf(detail);
     const aiDraft = isAiDraftReport(detail);
+    const sharedReadOnly = !demoMode && !canManage && detail.permissions?.personal_details_redacted === true;
     // AI 草稿只供人工审阅：即使后端对日报返回 can_confirm，也不在工作台提供正式化、重跑或导出。
     const permissions = aiDraft ? {} : (detail.permissions || {});
     const version = aiDraft
@@ -962,11 +970,12 @@ export function reportCenter(root, ctx = {}) {
     );
     const aiRecord = aiDraft ? renderAiRunRecord(detail) : null;
     if (aiRecord) view.append(aiRecord);
+    if (sharedReadOnly) view.append(node('p', { class: 'jj-note jj-note-ai', dataset: { section: 'shared-readonly' } }, '共享只读视图：当前账号仅可查看正式发布的聚合报告，人员姓名、部门与个人明细已隐藏；本页不提供确认、重跑或导出。'));
     if (!actions.childNodes.length) {
       if (aiDraft) view.append(node('p', { class: 'jj-note jj-note-ai' }, demoMode
         ? '这是答辩演示模式下模拟生成的 AI 草稿，只保存在当前页面内存中，未调用工作流、未写入数据库。刷新后恢复初始演示数据。'
         : '这是一份由 AI 工作流生成的预览草稿，已保存为非正式记录，仅供人工审阅。本页不提供确认、正式化、重新生成或导出入口；需要正式报告时，请由管理员在权限范围内走正式报告流程。'));
-      else if (stage === 'formal') view.append(node('p', { class: 'jj-note' }, '当前报告已归档，此账号可查看；确认、重跑和导出入口由服务端权限决定。'));
+      else if (stage === 'formal' && !sharedReadOnly) view.append(node('p', { class: 'jj-note' }, '当前报告已归档，此账号可查看；确认、重跑和导出入口由服务端权限决定。'));
       else if (stage === 'draft' && detail.status === 'completed') view.append(node('p', { class: 'jj-note' }, '这份草稿当前为只读。后端目前只为“员工日报汇总”开放确认与重跑；其他报告类型可继续查看已有内容。'));
       else if (stage === 'failed') view.append(node('p', { class: 'jj-note jj-note-warn' }, '本次报告生成失败，没有可导出的正式内容。可返回列表查看其它报告。'));
       else if (stage === 'generating') view.append(node('p', { class: 'jj-note' }, demoMode ? '这是用于展示版式的“生成中”演示状态，不会真正完成后台任务。' : '报告仍在生成中，完成后可回到列表刷新查看。'));
@@ -1590,7 +1599,7 @@ export function reportCenter(root, ctx = {}) {
     dataset: { tab: 'reports' },
     onclick: () => switchView('reports'),
   });
-  schedulesTab = button('定时调度', {
+  schedulesTab = canManage ? button('定时调度', {
     class: 'jj-tab',
     id: 'jj-tab-schedules',
     role: 'tab',
@@ -1598,8 +1607,8 @@ export function reportCenter(root, ctx = {}) {
     'aria-controls': 'jj-report-panel',
     dataset: { tab: 'schedules' },
     onclick: () => switchView('schedules'),
-  });
-  aiTab = button('AI 草稿', {
+  }) : null;
+  aiTab = canManage ? button('AI 草稿', {
     class: 'jj-tab',
     id: 'jj-tab-ai',
     role: 'tab',
@@ -1607,7 +1616,7 @@ export function reportCenter(root, ctx = {}) {
     'aria-controls': 'jj-report-panel',
     dataset: { tab: 'ai' },
     onclick: () => switchView('ai'),
-  });
+  }) : null;
   noticeElement = node('div', { class: 'jj-notice', role: 'status', hidden: 'hidden', 'aria-live': 'polite' });
   contentElement = node('div', { id: 'jj-report-panel', role: 'tabpanel' });
   const switchDemoMode = (enabled) => {
@@ -1625,6 +1634,12 @@ export function reportCenter(root, ctx = {}) {
       button('切换到真实数据', { class: 'jj-btn jj-btn-small', dataset: { action: 'demo-off' }, onclick: () => switchDemoMode(false) }),
     ),
   ) : null;
+  const readOnlyNotice = !demoMode && !canManage ? node(
+    'div',
+    { class: 'jj-readonly-note', role: 'status', dataset: { section: 'readonly-note' } },
+    node('strong', {}, '共享只读'),
+    node('span', {}, '当前账号仅可查看按业务范围发布的正式当前报告与员工运营看板；不提供草稿、人员明细、生成、确认、导出或调度。'),
+  ) : null;
 
   const shell = node(
     'div',
@@ -1636,10 +1651,12 @@ export function reportCenter(root, ctx = {}) {
         'div',
         {},
         node('p', { class: 'jj-eyebrow' }, demoMode ? '答辩演示 · 随机数据' : 'M5 报告与看板'),
-        node('h2', {}, '报告与调度工作台'),
+        node('h2', {}, canManage ? '报告与调度工作台' : '正式报告与洞察看板'),
         node('p', { class: 'jj-lead' }, demoMode
           ? '在现有工作台内浏览随机生成的报告与调度，体验确认、重跑和启停流程。所有操作仅在本页演示，不调用报告后端、不写入数据库。'
-          : '查看当前账号可见的报告，预览正文并在二次确认后执行关键操作。看板会直接复用工作台登录态。'),
+          : canManage
+            ? '查看当前账号可见的报告，预览正文并在二次确认后执行关键操作。看板会直接复用工作台登录态。'
+            : '查看当前账号获准阅读的正式当前报告与共享洞察看板。共享内容只提供聚合指标的只读查看，不展示人员明细，不开放管理操作。'),
       ),
       node(
         'div',
@@ -1650,8 +1667,9 @@ export function reportCenter(root, ctx = {}) {
       ),
     ),
     demoBanner,
+    readOnlyNotice,
     noticeElement,
-    node('nav', { class: 'jj-tabs', role: 'tablist', 'aria-label': '报告功能' }, reportsTab, schedulesTab, aiTab),
+    node('nav', { class: 'jj-tabs', role: 'tablist', 'aria-label': '报告功能' }, ...[reportsTab, schedulesTab, aiTab].filter(Boolean)),
     contentElement,
   );
   root.replaceChildren(node('article', { class: 'jj-report-center' }, shell));

@@ -88,6 +88,8 @@ function prettySummary(text: string): string {
 function roleLabel(roleCode: string): string {
   if (roleCode === 'admin') return '系统管理员'
   if (roleCode === 'manager') return '部门经理'
+  if (roleCode === 'team_leader') return '班主任'
+  if (roleCode === 'employee') return '内部员工'
   return roleCode
 }
 
@@ -299,6 +301,7 @@ export default function App() {
     [dashboards, selectedId],
   )
   const isAdmin = viewer?.role_code === 'admin'
+  const canManageDashboard = isAdmin || viewer?.role_code === 'manager'
   const activeMeta = selectedRow ? REPORT_META[selectedRow.report_type] : null
 
   const handleLogin = (event: FormEvent<HTMLFormElement>) => {
@@ -562,7 +565,7 @@ export default function App() {
                     {!isAdmin && <span className="readonly-badge"><Icon name="lock" size={13} />只读视图</span>}
                   </div>
                 </div>
-                {!demoMode && <div className="hero-actions">
+                {!demoMode && canManageDashboard && <div className="hero-actions">
                   <button type="button" className="btn btn-ai" onClick={handleAskAi} disabled={!evaluation || evalLoading || aiBusy || !reportDate}>
                     {aiBusy ? <Icon name="spinner" size={17} /> : <Icon name="sparkles" size={17} />}
                     {aiBusy ? '正在生成解读…' : 'AI 解读本页'}

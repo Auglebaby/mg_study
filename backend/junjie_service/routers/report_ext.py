@@ -29,7 +29,7 @@ from services.report_inputs_ext import (
     get_m5_05_input,
     require_ext_input_access,
 )
-from services.report_permissions import Actor
+from services.report_permissions import CODE_FORBIDDEN, Actor, visible_dashboard_types
 from services.report_registry import (
     REGISTRY_SCHEMA_VERSION,
     evaluate_metrics,
@@ -142,7 +142,10 @@ def m5_08_evaluate_metrics(
     settings: Settings = Depends(get_settings),
 ):
     try:
-        require_ext_input_access(actor, report_type)
+        # 这里只评估 M5-08 的聚合指标，与原始材料取数分开鉴权。
+        # 普通员工仅可评估共享 weekly_summary；不能借此访问 M5-03 原始输入。
+        if report_type not in visible_dashboard_types(actor):
+            raise ReportServiceError(CODE_FORBIDDEN, "当前账号无权查看该看板指标")
         return ok(evaluate_metrics(settings, report_type, report_date, metric_keys))
     except ReportServiceError as exc:
         return _business_error(exc)

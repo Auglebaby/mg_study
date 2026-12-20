@@ -31,9 +31,10 @@ function storage() {
 export function isDemoMode() {
   if (typeof window === 'undefined') return false;
   try {
-    return window.sessionStorage.getItem(DEMO_MODE_KEY) !== '0';
+    // 真实数据是默认值；只有用户明确在当前标签页点开演示模式才生成随机数据。
+    return window.sessionStorage.getItem(DEMO_MODE_KEY) === '1';
   } catch {
-    return true;
+    return false;
   }
 }
 

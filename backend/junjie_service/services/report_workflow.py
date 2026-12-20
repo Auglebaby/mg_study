@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 from datetime import date, datetime, timedelta, timezone
@@ -37,6 +38,7 @@ from services.report_permissions import (
     CODE_PARAM as PERMISSION_PARAM,
     MANAGER_REPORT_TYPES,
     REPORT_TYPES,
+    SHARED_REPORT_TYPES,
     TEAM_LEADER_DEPARTMENT_TYPES,
     Actor,
     can_access_report,
@@ -266,6 +268,46 @@ def _decode_report_row(
         else data.get("status")
     )
     return data
+
+
+def _aggregate_list_metrics(node: Any) -> bool:
+    """把只读共享视图中的名单类指标聚合为人数，返回是否发生收敛。"""
+    changed = False
+    if isinstance(node, list):
+        for child in node:
+            changed = _aggregate_list_metrics(child) or changed
+    elif isinstance(node, dict):
+        if isinstance(node.get("metric_key"), str) and isinstance(node.get("value"), list):
+            node["value"] = len(node["value"])
+            node["detail_redacted"] = True
+            changed = True
+        for key, value in node.items():
+            if key not in {"value", "detail_redacted"}:
+                changed = _aggregate_list_metrics(value) or changed
+    return changed
+
+
+def _redact_report_for_readonly_actor(detail: dict[str, Any]) -> dict[str, Any]:
+    """非管理角色只拿聚合报告：清理名单指标并由安全正文重建 HTML。
+
+    原始 HTML 可能包含姓名，不能做字符串替换后继续下发；直接丢弃原件，
+    只从已收敛的 report_content 重建。缺少可信抬头时宁可不展示正文。
+    """
+    safe = copy.deepcopy(detail)
+    content = safe.get("report_content")
+    stats = safe.get("sql_stats")
+    changed = _aggregate_list_metrics(content)
+    changed = _aggregate_list_metrics(stats) or changed
+    if isinstance(content, dict):
+        # 列表接口本来不下发 HTML，不应因脱敏反而把正文塞进列表项。
+        if "report_html" in safe:
+            try:
+                safe["report_html"] = build_report_html(content)
+            except (TypeError, ValueError):
+                safe["report_html"] = ""
+        if changed:
+            content["shared_view_note"] = "仅展示聚合指标，人员明细已按最小权限隐藏。"
+    return safe
 
 
 def _build_daily_payload(
@@ -831,17 +873,38 @@ def list_reports(
             params.append(actor.department)
         else:
             clauses.append("department_scope IS NULL")
-    elif actor.role_code == "team_leader":
-        allowed_types = sorted(TEAM_LEADER_DEPARTMENT_TYPES.get(actor.department or "", ()))
-        if not allowed_types:
-            raise ReportServiceError(CODE_FORBIDDEN, "当前部门/角色无权查看报告")
-        clauses.append(f"report_type IN ({','.join(['%s'] * len(allowed_types))})")
-        params.extend(allowed_types)
-        clauses.append("department_scope = %s")
-        params.append(actor.department)
-        clauses.append("is_formal = 1 AND is_current = 1")
     else:
-        raise ReportServiceError(CODE_FORBIDDEN, "当前账号无权查看内部报告")
+        if actor.user_type != "employee" or actor.role_code not in {"employee", "team_leader"}:
+            raise ReportServiceError(CODE_FORBIDDEN, "当前账号无权查看内部报告")
+        # 与 can_view_shared_report 同口径：只取已发布、完成、正式当前，
+        # 且为全公司或本部门口径的普通员工报告；草稿/历史/敏感类型不在范围内。
+        shared_types = sorted(SHARED_REPORT_TYPES)
+        shared_sql = (
+            f"report_type IN ({','.join(['%s'] * len(shared_types))}) "
+            "AND status = 'completed' AND is_formal = 1 AND is_current = 1 AND "
+        )
+        params.extend(shared_types)
+        if actor.department:
+            shared_sql += "(department_scope IS NULL OR department_scope = %s)"
+            params.append(actor.department)
+        else:
+            shared_sql += "department_scope IS NULL"
+        sensitive_sql = ""
+        if actor.role_code == "team_leader":
+            extra_types = sorted(
+                set(TEAM_LEADER_DEPARTMENT_TYPES.get(actor.department or "", ()))
+                - SHARED_REPORT_TYPES
+            )
+            if extra_types and actor.department:
+                sensitive_sql = (
+                    " OR (report_type IN "
+                    f"({','.join(['%s'] * len(extra_types))}) "
+                    "AND department_scope = %s AND status = 'completed' "
+                    "AND is_formal = 1 AND is_current = 1)"
+                )
+                params.extend(extra_types)
+                params.append(actor.department)
+        clauses.append(f"({shared_sql}{sensitive_sql})")
     if report_type is not None:
         clauses.append("report_type = %s")
         params.append(report_type)
@@ -880,9 +943,14 @@ def list_reports(
             tuple(params + [int(page_size), int(offset)]),
         )
         rows = cur.fetchall() or []
-    items = [
-        _decode_report_row(dict(row), include_html=False, include_stats=False) for row in rows
-    ]
+    items = []
+    for row in rows:
+        item = _decode_report_row(dict(row), include_html=False, include_stats=False)
+        if not (actor.is_admin or actor.is_manager):
+            # 列表项同样可能带 report_content.summary.metrics，不能只脱敏详情。
+            item = _redact_report_for_readonly_actor(item)
+            item.pop("report_html", None)
+        items.append(item)
     return {
         "items": items,
         "total": total,
@@ -920,6 +988,9 @@ def get_report_detail(settings: Settings, actor: Actor, report_id: int) -> dict[
         and report_type in IMPLEMENTED_TYPES
         and scope is None,
     }
+    if not (actor.is_admin or actor.is_manager):
+        detail = _redact_report_for_readonly_actor(detail)
+        detail["permissions"]["personal_details_redacted"] = True
     return detail
 
 

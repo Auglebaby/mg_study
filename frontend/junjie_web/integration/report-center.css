@@ -194,6 +194,22 @@
 .jj-demo-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 .jj-demo-banner .jj-btn { border-color: #9c6a35; background: #fffaf0; color: #5b3a17; }
 .jj-demo-banner .jj-btn:hover:not(:disabled) { background: #f8e8cd; }
+.jj-readonly-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .35rem .8rem;
+  padding: .8rem 1rem;
+  border: 1px solid #a9c2c7;
+  border-left: 4px solid #39717e;
+  border-radius: 6px;
+  background: #eef6f7;
+  color: #234f59;
+  font-size: .84rem;
+  line-height: 1.7;
+}
+.jj-readonly-note strong { flex: none; letter-spacing: .04em; }
+.jj-readonly-note span { flex: 1 1 22rem; min-width: 0; }
 
 /* AI 草稿：只调用同源后端，草稿始终明确标为非正式。 */
 .jj-hint { margin: 0; color: var(--jj-muted); font-size: .8rem; line-height: 1.65; }

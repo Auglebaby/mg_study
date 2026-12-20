@@ -31,8 +31,12 @@ afterEach(() => {
 })
 
 describe('答辩演示数据', () => {
-  it('默认使用演示模式，可切换真实数据，换一批会更新随机种子', () => {
+  it('默认真实数据，只有显式开启才进入演示，换一批会更新随机种子', () => {
+    expect(isDemoMode()).toBe(false)
+    expect(window.sessionStorage.getItem(DEMO_MODE_KEY)).toBeNull()
+    setDemoMode(true)
     expect(isDemoMode()).toBe(true)
+    expect(window.sessionStorage.getItem(DEMO_MODE_KEY)).toBe('1')
     expect(DEMO_NOTICE).toContain('前端随机生成')
     expect(DEMO_NOTICE).toContain('不代表真实经营情况')
     expect(DEMO_NOTICE).toContain('不写入数据库')
@@ -44,8 +48,10 @@ describe('答辩演示数据', () => {
 
     setDemoMode(false)
     expect(isDemoMode()).toBe(false)
-    setDemoMode(true)
-    expect(window.sessionStorage.getItem(DEMO_MODE_KEY)).toBe('1')
+    expect(window.sessionStorage.getItem(DEMO_MODE_KEY)).toBe('0')
+    // 异常/不可用的会话存储不能把真实入口悄悄降级成随机数据。
+    vi.stubGlobal('window', { sessionStorage: { getItem() { throw new Error('storage denied') } } })
+    expect(isDemoMode()).toBe(false)
   })
 
   it('注册表和四个看板沿用真实接口结构，并明确标注演示口径', () => {

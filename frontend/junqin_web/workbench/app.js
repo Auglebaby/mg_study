@@ -63,7 +63,9 @@ function enter(profile) {
       ['lifecycle','留学档案',qimeiHub],
     has('M1') && ['leads', '客户研判', leads],
     has('M5') && ['org', '组织与报告', org],
-    has('M5') && ['admin', 'manager'].includes(profile.role_code) && ['reports', '智能报告与看板', junjieReports],
+    // 已登录的内部员工都可进入报告模块；能看哪些报告、看板与操作由俊杰后端按角色逐次校验。
+    // 普通员工的基础模块清单未含 M5，因此这里不再以 M5 作为员工只读入口的前端前置条件。
+    ['admin', 'manager', 'team_leader', 'employee'].includes(profile.role_code) && ['reports', '智能报告与看板', junjieReports],
     can('integration.manage') && ['integration', '集成与对账', integration, 'integration.manage']
   ].filter(Boolean)
   const tabs = [

@@ -424,6 +424,40 @@ class GenerateSummaryTests(unittest.TestCase):
         self.assertEqual(caught.exception.data, {"available": True, "reason": "TimeoutError"})
 
 
+class SharedDashboardReadOnlyTests(unittest.TestCase):
+    def test_non_management_readonly_roles_cannot_trigger_ai_summary(self):
+        readonly_actors = [
+            Actor(
+                id=4,
+                real_name="陈顾问",
+                user_type="employee",
+                role_code="employee",
+                role_status=1,
+                department="双元制与新加坡项目组",
+                status="normal",
+            ),
+            Actor(
+                id=12,
+                real_name="杨老师",
+                user_type="employee",
+                role_code="team_leader",
+                role_status=1,
+                department="学生心理关怀中心",
+                status="normal",
+            ),
+        ]
+        for readonly in readonly_actors:
+            with self.subTest(actor=readonly.id), patch.object(
+                dashboard_ai, "evaluate_dashboard"
+            ) as evaluate, patch.object(dashboard_ai, "_call_dify") as upstream:
+                with self.assertRaises(ReportServiceError) as caught:
+                    dashboard_ai.generate_dashboard_summary(make_settings(), readonly, 10, "2026-11-08")
+                self.assertEqual(caught.exception.code, 4003)
+                self.assertEqual(caught.exception.message, "当前账号只读查看看板，不能触发 AI 解读")
+                evaluate.assert_not_called()
+                upstream.assert_not_called()
+
+
 class WorkspaceActorsTests(unittest.TestCase):
     def test_actor_list_has_only_safe_fields_and_filters_viewer_roles(self):
         captured = {}
