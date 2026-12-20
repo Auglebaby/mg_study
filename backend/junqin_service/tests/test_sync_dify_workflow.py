@@ -21,17 +21,28 @@ def database():
 
 
 @pytest.fixture
-def console(tmp_path, monkeypatch):
+def workflow():
+    return "m4-01"
+
+
+@pytest.fixture
+def published():
+    return []
+
+
+@pytest.fixture
+def console(tmp_path, monkeypatch, workflow, published):
     monkeypatch.setattr(sync, "BACKUPS", tmp_path / "backups")
     monkeypatch.setenv("DIFY_CONSOLE_URL", "https://console.invalid")
     monkeypatch.setenv("DIFY_CONSOLE_TOKEN", TOKEN)
     monkeypatch.setenv("DIFY_CONSOLE_CSRF_TOKEN", CSRF)
-    draft = yaml.safe_load(sync.DSL.read_text(encoding="utf-8"))["workflow"]
+    dsl, prefix = sync.WORKFLOWS[workflow]
+    draft = yaml.safe_load(dsl.read_text(encoding="utf-8"))["workflow"]
     draft.update(id=str(uuid4()), hash="old", features={"opening_statement": "remote"})
-    nodes = sync.checked_nodes(draft["graph"])
-    nodes["2002"]["model"].update(provider="example", name="chat")
-    nodes["2004"]["url"] = "https://gateway.invalid/prefix" + sync.CALLBACK
-    nodes["2007"]["code"] = "old version"
+    nodes = sync.checked_nodes(draft["graph"], workflow)
+    nodes[prefix + "02"]["model"].update(provider="example", name="chat")
+    nodes[prefix + "04"]["url"] = "https://gateway.invalid/prefix" + sync.CALLBACK
+    nodes[prefix + "07"]["code"] = "old version"
     calls = []
 
     def handle(request):
@@ -82,6 +93,7 @@ def console(tmp_path, monkeypatch):
             draft["hash"] = "concurrent" if draft.get("changed") else "saved"
             return httpx.Response(200, json={"result": "success", "hash": "saved"})
         assert path == BASE + "/workflows/publish"
+        published.append(json.loads(request.content)["marked_name"])
         return httpx.Response(200, json={"result": "success"})
 
     client_cls = httpx.Client
@@ -116,24 +128,43 @@ def test_dry_run_password_login(console, monkeypatch, capsys):
     assert TOKEN not in output and CSRF not in output
 
 
-def test_sync_and_rollback(console):
+@pytest.mark.parametrize("workflow", ["m4-01", "m3-08"])
+def test_sync_and_rollback(console, workflow, published):
     draft, calls = console
-    original = sync.DSL.read_bytes()
-    old = sync.checked_nodes(draft["graph"])
-    sync.main(CLI + ["--sync"])
-    new = sync.checked_nodes(draft["graph"])
-    assert new["2002"]["model"] == old["2002"]["model"]
-    assert new["2004"]["url"] == old["2004"]["url"]
-    assert new["2007"]["code"] != old["2007"]["code"]
+    cli = CLI if workflow == "m4-01" else CLI + ["--workflow", workflow]
+    dsl, prefix = sync.WORKFLOWS[workflow]
+    original = dsl.read_bytes()
+    old = sync.checked_nodes(draft["graph"], workflow)
+    sync.main(cli + ["--sync"])
+    new = sync.checked_nodes(draft["graph"], workflow)
+    assert new[prefix + "02"]["model"] == old[prefix + "02"]["model"]
+    assert new[prefix + "04"]["url"] == old[prefix + "04"]["url"]
+    assert new[prefix + "07"]["code"] != old[prefix + "07"]["code"]
     assert draft["features"] == {"opening_statement": "remote"}
-    assert sync.DSL.read_bytes() == original
+    assert dsl.read_bytes() == original
     assert calls[-1] == ("POST", BASE + "/workflows/publish")
     (path,) = sync.BACKUPS.glob("*.draft.json")
     calls.clear()
-    sync.main(CLI + ["--rollback", str(path)])
-    assert sync.checked_nodes(draft["graph"]) == old
+    sync.main(cli + ["--rollback", str(path)])
+    assert sync.checked_nodes(draft["graph"], workflow) == old
     assert len(list(sync.BACKUPS.glob("*.draft.json"))) == 2
     assert calls[-1] == ("POST", BASE + "/workflows/publish")
+    assert published == [f"{workflow.upper()} sync", f"{workflow.upper()} rollback"]
+
+
+@pytest.mark.parametrize("workflow", ["m3-08"])
+def test_reject_mixed_workflows(console, workflow):
+    draft, calls = console
+    cli = CLI + ["--workflow", workflow]
+    with pytest.raises(SystemExit, match="M4-01"):
+        sync.main(CLI + ["--sync"])
+    with pytest.raises(SystemExit, match="M3-08"):
+        sync.main(cli + ["--sync", "--dsl", str(sync.DSL)])
+    nodes = sync.checked_nodes(draft["graph"], workflow)
+    nodes["3006"]["outputs"][0]["value_selector"] = ["2005", "answer"]
+    with pytest.raises(SystemExit, match="3006 输出契约"):
+        sync.main(cli + ["--dry-run"])
+    assert all(method == "GET" for method, _ in calls)
 
 
 @pytest.mark.parametrize("key", ["2001", "2006", "2011"])
@@ -176,9 +207,10 @@ def test_other_app_backup_rejected(console, tmp_path):
     assert all(method == "GET" for method, _ in calls)
 
 
-def test_draft_changed_before_publish(console):
+@pytest.mark.parametrize("workflow", ["m4-01", "m3-08"])
+def test_draft_changed_before_publish(console, workflow):
     draft, calls = console
     draft["changed"] = True
     with pytest.raises(SystemExit, match="版本不一致"):
-        sync.main(CLI + ["--sync"])
+        sync.main(CLI + ["--workflow", workflow, "--sync"])
     assert ("POST", BASE + "/workflows/publish") not in calls

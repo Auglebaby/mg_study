@@ -32,7 +32,7 @@
 | `permissions_json` | `conversation.permissions_json` | 每轮按最新动作码裁剪提示词和待办 |
 | `intent_queue` | `conversation.intent_queue` | 副意图 JSON 数组，回复「继续」按序处理 |
 | `active_slot` | `conversation.active_slot` | 当前动作、已填字段、缺项与轮次 |
-| `preview_action` | `conversation.preview_action` | 成功预览后仅下一轮可单独确认 |
+| `preview_action` | `conversation.preview_action` | 记录待办动作，是否可确认由后端会话中的最新预览决定 |
 
 主流程每轮调用 `POST /api/junqin/internal/dify/verify-session`，校验身份与对话权限，刷新 `basic_profile_json` 与 `permissions_json`。会话或角色变化后清空队列、槽位和待确认动作。明确查询及「确认」「取消」「继续」跳过模型。写操作置信度低于 0.75 时先澄清，连续三轮缺项时转到 H5 表单。取消或切换话题会清空槽位。
 
@@ -46,9 +46,23 @@
 - 预览后可依次说「改成上午」「改成后天」「事由改成复查」。每次核对新卡片，五分钟内单独发「确认提交」「确认执行」「确认」之一，或发「取消操作」放弃。只有确认并通过业务审计后才提交申请、通知班主任。
 - 工单保留 `content`，可带 `ticket_type`（`complaint`、`suggestion`、`consult`）。撤销、销假、补充、评价可以省略 `id`。明确最近时带 `latest: true`。服务端按本人和可办状态选单，有多条且未指定最近时先回复编号。成绩可按 `course_name`、`semester`、`keyword` 组合查询。
 
-### 同步和回滚现有学生工作流
+## M3-08 员工综管
 
-适用于 Dify 1.20.0 已绑定模型和回调的学生应用。先核对工作室中学生 **Workflow 的 App ID** 和未发布草稿，保存他人的待发布修改后再协调操作。请勿使用工具 ID、路由 App ID 或应用 API Key。脚本不新建应用、不重绑工具、不修改本地 DSL。
+3007 生成北京时间和未来七天对照表，按当前身份裁剪动作。3002 只接收可见能力和当前槽位。3003 直接返回闲聊的 `reply`，保留追问或预览，不经过 3004。员工只看本人负责的工单，经理只能跟进所管部门二级升级的工单。查询和写操作由后端复核权限。
+
+| 试用语句 | 预期处理 |
+| --- | --- |
+| 查看张明宇已通过的请假、查已升级工单、查张明宇的商业统计成绩 | 按姓名、状态、关键词、升级标记、课程或学期组合查询，显示总数和最多 8 条 |
+| 同意张明宇的请假 → 改为驳回，原因是材料不齐 | 仅待审单可选。驳回必填意见，改稿后重新核对 |
+| 解决张明宇的班车工单，方案是已补班 | 仅选可转为已解决的工单，解决必填方案 |
+| 给张明宇录入历史成绩，学期2027-1，85分 → 分数调到90 | 重名先按学号核对学生编号。改稿保留原学生 |
+| 把张明宇的商业统计成绩改成89分，原因是复核 | 多条先按课程、学期、当前分核对成绩记录编号 |
+
+多条候选回复列表中的 `#编号`。仅请假审批和工单跟进接受明确指定最近一条的 `latest: true`。预览中修改只透传原动作与变更字段，附 `preview: true`，旧版本失效。五分钟内单独回复「确认」「确认提交」「确认执行」或「取消」「取消操作」「取消提交」「取消本次操作」。本轮升级只在本机验证，远端需另行发布验收。
+
+## 同步和回滚现有工作流
+
+适用于 Dify 1.20.0 已绑定模型和回调的应用。先核对工作室中目标 **Workflow 的 App ID** 和未发布草稿，保存他人的待发布修改后再协调操作。请勿使用工具 ID、路由 App ID 或应用 API Key。脚本不新建应用、不重绑工具、不修改本地 DSL。
 
 在仓库根目录 PowerShell 中运行。将占位符替换为本机实际值，凭据由安全渠道注入进程环境。设置 `DIFY_CONSOLE_TOKEN`，或在未提供令牌时设置 `DIFY_CONSOLE_EMAIL` 和 `DIFY_CONSOLE_PASSWORD`。普通会话若要求 CSRF 校验，还需同一会话的 `DIFY_CONSOLE_CSRF_TOKEN`。管理员令牌按需配 `DIFY_WORKSPACE_ID`。脚本不加载 `.env`，地址可从环境变量 `DIFY_BASE_URL` 回退读取。默认验证证书，仅自签名测试实例可加 `--insecure`。
 
@@ -60,13 +74,23 @@ python $tool --app-id $id --dry-run
 python $tool --app-id $id --backup-only
 ```
 
-`--dry-run` 读取远端草稿并校验，不保存草稿、不发布、不写备份。`--backup-only` 导出 DSL 和草稿。确认预检通过、草稿可覆盖后执行同步。可选 `--dsl <路径>` 仅使用经复核的学生 DSL。
+`--dry-run` 读取远端草稿并校验，不保存草稿、不发布、不写备份。`--backup-only` 导出 DSL 和草稿。省略 `--workflow` 默认使用 `m4-01`。员工应用在每条命令中指定 `--workflow m3-08`，自动加载员工 DSL。可选 `--dsl <路径>` 覆盖同组 DSL。确认预检通过、草稿可覆盖后再执行对应的同步命令。
 
 ```powershell
 python $tool --app-id $id --sync
 ```
 
-同步和回滚都先在 `tmp/dify_backups/` 生成同名 `.yml`、`.draft.json`，仅在本机受限保存。同步在内存中沿用远端 2002 模型、2004 回调，校验两条出口和入口后按当前草稿版本保存，再核对版本并发布。失败时先看控制台中的草稿和已发布版本，保存成功但发布失败时线上仍可能是旧版。
+员工应用预检和备份可单独执行。下方两条注释命令分别用于发布和恢复，按需选择一条，替换占位符后再去掉注释。
+
+```powershell
+$staff = '<员工工作流 UUID>'
+python $tool --workflow m3-08 --app-id $staff --dry-run
+python $tool --workflow m3-08 --app-id $staff --backup-only
+# python $tool --workflow m3-08 --app-id $staff --sync
+# python $tool --workflow m3-08 --app-id $staff --rollback 'tmp/dify_backups/<员工应用及时间戳>.draft.json'
+```
+
+同步和回滚都先在 `tmp/dify_backups/` 生成同名 `.yml`、`.draft.json`，仅在本机受限保存。同步沿用远端模型、回调（学生 2002、2004，员工 3002、3004）。校验同组 11 个节点、七入与两组四出后，携带草稿 hash 保存，再读取并比对 hash 才发布。员工版本标记为 `M3-08 sync` 或 `M3-08 rollback`。控制台请求禁用环境代理。保存成功但发布失败时线上仍可能是旧版。
 
 如需回滚，选择目标操作**之前**打印的同一应用草稿路径。回滚会重新发布备份时的草稿，可能包含当时尚未上线的编辑。不会恢复历史环境变量。执行后在原路由验证问候、查询、请假预览及取消。
 

@@ -271,6 +271,154 @@ def test_student_optional_fields(query, action, params):
     assert result["preview_action"] == ("" if action == "score_list" else action)
 
 
+@pytest.mark.parametrize("role", ["employee", "manager", "team_leader", "admin"])
+def test_staff_chat_keeps_visible_context(role):
+    pre = fast(role, "你好")
+    actions = json.loads(pre["actions"])
+    assert "北京时间" in pre["current_time"] and pre["current_time"].count(" 周") == 8
+    prompt = NODES["3002"]["prompt_template"][0]["text"]
+    assert "{{#3007.current_time#}}" in prompt and "{{#3007.actions#}}" in prompt
+    if role == "employee":
+        assert all(word not in pre["actions"] for word in ("请假", "成绩"))
+    assert ("仅跟进已升级" in actions["feedback_update"]) == (role == "manager")
+    model = {"action": "feedback_update", "confidence": 1}
+    state = turn(role, "处理工单", model=model)
+    chat = {"action": "chat", "reply": "你好，可以帮你查询工单。"}
+    result = turn(role, "你能做什么？", state, chat)
+    assert not result["request"] and result["answer"] == chat["reply"]
+    assert result["active_slot"] == state["active_slot"]
+    model["params"] = {"status": "processing"}
+    preview = turn(role, "接单", result, model)
+    result = turn(role, "你好", preview, chat)
+    assert not result["request"] and result["preview_action"] == "feedback_update"
+    for query in (" 确认提交 ", "确认执行"):
+        assert json.loads(turn(role, query, result)["request"])["action"] == "confirm"
+        assert not turn(role, query)["request"]
+    for query in ("取消操作", "取消提交", "取消本次操作"):
+        assert json.loads(turn(role, query, result)["request"])["action"] == "cancel"
+
+
+@pytest.mark.parametrize(
+    "role,hidden", [("employee", "请假和成绩"), ("manager", "请假审批和改分")]
+)
+def test_staff_chat_does_not_repeat_hidden_capabilities(role, hidden):
+    model = {"action": "chat", "reply": f"我不能帮你办理{hidden}。"}
+    result = turn(role, "能做什么", model=model)
+    assert not result["request"] and "工单" in result["answer"]
+    assert all(word not in result["answer"] for word in hidden.split("和"))
+
+
+@pytest.mark.parametrize(
+    "action,params",
+    [
+        ("leave_list", {"student_name": "张明宇", "status": "pending"}),
+        ("feedback_list", {"keyword": "住宿", "escalated_only": True}),
+        (
+            "score_list",
+            {"student_name": "张明宇", "course_name": "英语", "semester": "秋季"},
+        ),
+    ],
+)
+def test_staff_filters(action, params):
+    model = {"action": action, "params": {**params, "latest": True, "id": 3}}
+    result = turn("manager", "按条件查询", model=model)
+    assert json.loads(result["request"])["params"] == params
+    assert not result["preview_action"]
+
+
+@pytest.mark.parametrize(
+    "action,params,query,change",
+    [
+        (
+            "leave_preview",
+            {"status": "approved", "student_name": "张明宇", "latest": True},
+            "改为驳回，缺材料",
+            {"status": "rejected", "approval_comment": "缺材料"},
+        ),
+        (
+            "feedback_update",
+            {"status": "resolved", "keyword": "住宿", "solution": "调宿"},
+            "方案换成退款",
+            {"solution": "退款"},
+        ),
+        (
+            "score_create",
+            {
+                "student_name": "张明宇",
+                "course_name": "英语",
+                "semester": "秋季",
+                "score": 80,
+                "remark": "期末",
+            },
+            "分数调到 85",
+            {"score": 85},
+        ),
+        (
+            "score_preview",
+            {"course_name": "英语", "semester": "秋季", "score": 90, "remark": "复核"},
+            "改成 95",
+            {"score": 95},
+        ),
+    ],
+)
+def test_staff_preview_selection_and_edit(action, params, query, change):
+    role = "team_leader"
+    model = {"action": action, "confidence": 0.75, "params": params.copy()}
+    if action.startswith("score"):
+        model["params"]["latest"] = True
+    result = turn(role, "办理", model=model)
+    assert json.loads(result["request"])["params"] == params
+    assert result["preview_action"] == action
+    choice = json.loads(turn(role, " #12 ", result)["request"])
+    key = "student_id" if action == "score_create" else "id"
+    assert choice["action"] == action and choice["params"] == {key: 12}
+    model["params"] = change
+    edit = turn(role, query, result, model)
+    assert json.loads(edit["request"]) == {
+        "query": query,
+        "action": action,
+        "params": {**change, "preview": True},
+    }
+    model["confidence"] = 0.74
+    assert not turn(role, query, result, model)["request"]
+
+
+def test_staff_rejection_comment_reaches_backend_draft():
+    state = {"preview_action": "leave_preview"}
+    model = {
+        "action": "leave_preview",
+        "params": {"approval_comment": "材料不足"},
+        "confidence": 0.9,
+    }
+    result = turn("team_leader", "材料不足", state, model)
+    assert result["request"]
+    assert json.loads(result["request"]) == {
+        "query": "材料不足",
+        "action": "leave_preview",
+        "params": {"approval_comment": "材料不足"},
+    }
+
+
+@pytest.mark.parametrize(
+    "action,params,missing",
+    [
+        ("leave_preview", {"status": "rejected"}, "approval_comment"),
+        ("feedback_update", {"status": "resolved"}, "solution"),
+        (
+            "score_create",
+            {"course_name": "英语", "semester": "秋季", "score": 0},
+            "student_id",
+        ),
+        ("score_preview", {"score": 80}, "remark"),
+    ],
+)
+def test_staff_required_fields(action, params, missing):
+    model = {"action": action, "confidence": 1, "params": params}
+    result = turn("admin", "办理", model=model)
+    assert not result["request"]
+    assert json.loads(result["active_slot"])["missing"] == [missing]
+
+
 @pytest.mark.parametrize("role", CAPABILITIES)
 def test_only_authorized_actions_reach_model(role):
     actions = json.loads(fast(role, "测试")["actions"])

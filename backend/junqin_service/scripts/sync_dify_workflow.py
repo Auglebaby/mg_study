@@ -1,4 +1,4 @@
-"""在同一 Dify 1.20 应用内备份、校验、发布或恢复 M4-01。"""
+"""在原 Dify 1.20 应用内备份、校验、发布或恢复 M4-01 或 M3-08。"""
 
 import argparse
 import base64
@@ -14,6 +14,23 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 DSL = ROOT / "dify/junqin/M4-01_student_workflow.yml"
+WORKFLOWS = {
+    "m4-01": (DSL, "20"),
+    "m3-08": (ROOT / "dify/junqin/M3-08_enterprise_workflow.yml", "30"),
+}
+NODE_TYPES = {
+    "01": "start",
+    "02": "llm",
+    "03": "code",
+    "04": "http-request",
+    "05": "code",
+    "06": "end",
+    "07": "code",
+    "08": "if-else",
+    "09": "variable-aggregator",
+    "10": "if-else",
+    "11": "end",
+}
 BACKUPS = ROOT / "tmp/dify_backups"
 CALLBACK = "/api/junqin/internal/dify/execute"
 INPUTS = [
@@ -90,32 +107,31 @@ def authenticate(client):
         client.headers["X-CSRF-Token"] = csrf
 
 
-def checked_nodes(graph):
+def checked_nodes(graph, workflow="m4-01"):
+    _, prefix = WORKFLOWS[workflow]
     nodes = {node["id"]: node["data"] for node in graph["nodes"]}
     if len(nodes) != len(graph["nodes"]) or not graph["edges"]:
         raise SystemExit("节点重复或工作流缺少连线。")
-    for kind, ids in [
-        ("start", {"2001"}),
-        ("end", {"2006", "2011"}),
-        ("http-request", {"2004"}),
-    ]:
-        if {i for i, node in nodes.items() if node["type"] == kind} != ids:
-            raise SystemExit("节点与 M4-01 不符。")
-    inputs = nodes["2001"]["variables"]
+    expected = {prefix + key: kind for key, kind in NODE_TYPES.items()}
+    if {key: node["type"] for key, node in nodes.items()} != expected:
+        raise SystemExit(f"节点与 {workflow.upper()} 不符。")
+    inputs = nodes[prefix + "01"]["variables"]
     if [
         (v["variable"], v["type"], v["required"], v["max_length"]) for v in inputs
     ] != INPUTS:
-        raise SystemExit("2001 输入契约不符。")
-    for key in ("2006", "2011"):
+        raise SystemExit(f"{prefix}01 输入契约不符。")
+    for key, sources in [
+        (prefix + "06", ("05", "03", "03", "05")),
+        (prefix + "11", ("03",) * 4),
+    ]:
         outputs = nodes[key]["outputs"]
-        sources = ("2005", "2003", "2003", "2005") if key == "2006" else ("2003",) * 4
         if [(v["variable"], v["value_type"], v["value_selector"]) for v in outputs] != [
-            (name, "string", [source, name])
+            (name, "string", [prefix + source, name])
             for name, source in zip(OUTPUTS, sources, strict=True)
         ]:
             raise SystemExit(f"{key} 输出契约不符。")
-    if nodes["2002"]["type"] != "llm" or nodes["2004"]["method"].lower() != "post":
-        raise SystemExit("模型或 HTTP 节点类型不符。")
+    if nodes[prefix + "04"]["method"].lower() != "post":
+        raise SystemExit(f"{prefix}04 回调必须使用 POST。")
     return nodes
 
 
@@ -136,10 +152,12 @@ def backup(client, app, draft):
 
 
 def run(client, args):
+    default_dsl, prefix = WORKFLOWS[args.workflow]
+    llm, callback = prefix + "02", prefix + "04"
     authenticate(client)
     base = f"apps/{args.app_id}/workflows"
     draft = request(client, f"{base}/draft")
-    remote = checked_nodes(draft["graph"])
+    remote = checked_nodes(draft["graph"], args.workflow)
     if not args.dry_run:
         backup(client, args.app_id, draft)
     if args.backup_only:
@@ -150,26 +168,25 @@ def run(client, args):
         if source["app_id"] != str(args.app_id) or source["id"] != draft["id"]:
             raise SystemExit("备份与当前应用或草稿 ID 不符。")
         graph = source["graph"]
-        nodes = checked_nodes(graph)
     else:
         source = draft
-        graph = yaml.safe_load(args.dsl.read_text(encoding="utf-8"))["workflow"][
-            "graph"
-        ]
-        nodes = checked_nodes(graph)
-        nodes["2002"]["model"] = remote["2002"]["model"]
-        nodes["2004"]["url"] = remote["2004"]["url"]
+        dsl = args.dsl or default_dsl
+        graph = yaml.safe_load(dsl.read_text(encoding="utf-8"))["workflow"]["graph"]
+    nodes = checked_nodes(graph, args.workflow)
+    if not args.rollback:
+        nodes[llm]["model"] = remote[llm]["model"]
+        nodes[callback]["url"] = remote[callback]["url"]
 
-    model = nodes["2002"]["model"]
-    url = urlsplit(nodes["2004"]["url"])
+    model = nodes[llm]["model"]
+    url = urlsplit(nodes[callback]["url"])
     if not model.get("provider") or not model.get("name"):
-        raise SystemExit("2002 未绑定模型。")
+        raise SystemExit(f"{llm} 未绑定模型。")
     if (
         url.scheme not in {"http", "https"}
         or not url.hostname
         or not url.path.endswith(CALLBACK)
     ):
-        raise SystemExit("2004 回调地址不符合学生执行接口。")
+        raise SystemExit(f"{callback} 回调地址不符合执行接口。")
     if not draft.get("hash"):
         raise SystemExit("缺少草稿版本，禁止覆盖。")
     # 1.20 使用增量环境变量补丁。省略补丁保留原值，避免覆盖被掩码的变量。
@@ -188,10 +205,11 @@ def run(client, args):
         or request(client, f"{base}/draft")["hash"] != saved["hash"]
     ):
         raise SystemExit("保存后草稿版本不一致，已停止发布。")
+    operation = "rollback" if args.rollback else "sync"
     result = request(
         client,
         f"{base}/publish",
-        {"marked_name": "M4-01 rollback" if args.rollback else "M4-01 sync"},
+        {"marked_name": f"{args.workflow.upper()} {operation}"},
     )
     print("已发布，控制台有告警，请检查。" if result.get("warning") else "已发布。")
 
@@ -204,7 +222,10 @@ def main(argv=None):
     modes.add_argument("--sync", action="store_true")
     modes.add_argument("--rollback", type=Path, metavar="BACKUP.draft.json")
     parser.add_argument("--app-id", type=UUID, required=True)
-    parser.add_argument("--dsl", type=Path, default=DSL)
+    parser.add_argument(
+        "--workflow", choices=WORKFLOWS, default="m4-01", help="默认 m4-01"
+    )
+    parser.add_argument("--dsl", type=Path, help="覆盖所选工作流的默认 DSL 路径")
     parser.add_argument(
         "--insecure", action="store_true", help="仅自签名测试环境跳过证书校验"
     )

@@ -62,30 +62,54 @@ CHOICES = {
 }
 
 
-def help_text(actions):
+def help_text(actions, *, escalated=False):
     topics = [name for name, action in TOPICS.items() if action in actions]
     text = "可查询" + "、".join(topics) + "。" if topics else "请说明要办理的事项。"
     if "leave_preview" in actions:
         text += "输入「同意请假 #单号」查看审批预览。"
     if "feedback_update" in actions:
-        text += "可输入「接单 工单 #单号」或「解决工单 #单号 方案」。"
+        text += "可跟进二级升级工单。" if escalated else "可接单、解决工单或结案。"
+    if "score_create" in actions:
+        text += "可录入成绩。"
+    if "score_preview" in actions:
+        text += "可修改成绩。"
     return text
 
 
-def student_scores(rows, params):
-    def matches(row, key, *fields):
-        value = str(params.get(key) or "").strip().casefold()
-        return not value or any(
-            value in str(row.get(f) or "").casefold() for f in fields
-        )
+def matches(row, params, key, *fields):
+    value = str(params.get(key) or "").strip().casefold()
+    return not value or any(
+        value in str(row.get(f) or "").casefold() for f in fields or (key,)
+    )
 
-    rows = [
-        r
-        for r in rows
-        if matches(r, "course_name", "course_name")
-        and matches(r, "semester", "semester")
-        and matches(r, "keyword", "course_name", "semester", "remark")
-    ]
+
+def filtered(rows, table, params):
+    keyword_fields = {
+        LEAVE: ("reason", "approval_comment"),
+        TICKET: ("title", "content", "detail", "category", "solution"),
+        SCORE: ("student_name", "course_name", "semester", "remark"),
+    }
+    for row in rows:
+        if not matches(row, params, "student_name") or not matches(
+            row, params, "keyword", *keyword_fields[table]
+        ):
+            continue
+        if table == SCORE:
+            if not all(matches(row, params, k) for k in ("course_name", "semester")):
+                continue
+        elif params.get("status") and row["status"] != params["status"]:
+            continue
+        if (
+            table == TICKET
+            and params.get("escalated_only") is True
+            and row["escalated_level"] < 2
+        ):
+            continue
+        yield row
+
+
+def student_scores(rows, params):
+    rows = list(filtered(rows, SCORE, params))
     if not rows:
         return "暂时没有找到符合条件的成绩，请核对课程或学期。"
     scores = [r["score"] for r in rows if r["score"] is not None]
@@ -106,26 +130,38 @@ def student_scores(rows, params):
 
 def listing(db, user, table, params):
     rows = records(db, user, table)
-    if table == SCORE and user["role_code"] == "student":
+    student = user["role_code"] == "student"
+    if student and table == SCORE:
         return student_scores(rows, params)
-    if params.get("status") == "pending" and table != SCORE:
-        rows = [row for row in rows if row["status"] == "pending"]
-    lines = (
-        [f"共 {len(rows)} 条记录，以下为最近 {min(5, len(rows))} 条。"]
-        if rows
-        else ["暂无记录。"]
-    )
-    for r in rows[:5]:
-        desc = (
-            r.get("course_name")
-            or r.get("title")
-            or r.get("reason")
-            or r.get("content")
-            or ""
+    rows = list(filtered(rows, table, params))
+    limit = 5 if student else 8
+    if student:
+        summary = (
+            f"共 {len(rows)} 条记录，以下为最近 {min(limit, len(rows))} 条。"
+            if rows
+            else "暂无记录。"
         )
-        value = r["score"] if table == SCORE else STATES.get(r["status"], "待核对")
+    else:
+        topic = {SCORE: "成绩", TICKET: "工单", LEAVE: "请假"}[table]
+        summary = f"共 {len(rows)} 条{topic}记录。" if rows else "暂无记录（共 0 条）。"
+    lines = [summary]
+    for r in rows[:limit]:
+        if table == SCORE:
+            lines.append(score_label(r))
+            continue
+        desc = r.get("title") or r.get("reason") or r.get("content") or ""
+        value = STATES.get(r["status"], "待核对")
+        if not student and table == TICKET and r["escalated_level"] >= 2:
+            value += " · 已升级"
         lines.append(f"#{r['id']} {r['student_name']} · {desc[:32]} · {value}")
+    if not student and len(rows) > limit:
+        lines.append("仅展示前 8 条，请增加筛选条件或到工作台查看全部记录。")
     return "\n".join(lines)
+
+
+def score_label(row):
+    score = f"{row['score']:g} 分" if row["score"] is not None else "分数待核对"
+    return f"#{row['id']} · {row['student_name']} · {row['course_name']} · {row['semester']} · {score}"
 
 
 def confirm(db, user, token):
@@ -133,9 +169,7 @@ def confirm(db, user, token):
     if not saved["chat"] or saved["action"].startswith("collect:"):
         raise HTTPException(409, "请返回原表单确认")
     action, item_id, params = saved["action"], saved["id"], saved["params"]
-    intent = {"approve": "leave_preview", "correct": "score_preview"}.get(
-        action, action
-    )
+    intent = draft_intent(action)
     if intent not in allowed_actions(user["capabilities"]):
         raise HTTPException(403, "当前身份没有此操作权限")
     if action in ("approve", "correct"):
@@ -198,12 +232,125 @@ def select_record(db, user, token, action, table, args):
     return "\n".join(lines)
 
 
+def draft_intent(action):
+    return {"approve": "leave_preview", "correct": "score_preview"}.get(
+        action, action
+    ).removeprefix("collect:")
+
+
+def staff_candidates(db, user, action, args):
+    if action == "score_create":
+        rows = students(db, user)
+        return [r for r in rows if matches(r, args, "student_name", "real_name")]
+    table = {"leave_preview": LEAVE, "feedback_update": TICKET, "score_preview": SCORE}[
+        action
+    ]
+    filters = {
+        k: args[k]
+        for k in ("student_name", "keyword", "course_name", "semester")
+        if k in args
+    }
+    if table == LEAVE:
+        filters["status"] = "pending"
+    if table == TICKET:
+        filters["escalated_only"] = "feedback.follow" not in user["capabilities"]
+    # records 已限定行权限并按编号倒序，工单参数中的 status 是目标状态。
+    return [
+        r
+        for r in filtered(records(db, user, table), table, filters)
+        if table != TICKET or business.NEXT.get(r["status"]) == args["status"]
+    ]
+
+
+def candidate_label(action, row):
+    if action == "score_create":
+        return (
+            f"#{row['id']} · {row['real_name']} · {row['student_no'] or '学号未登记'}"
+        )
+    if action == "score_preview":
+        return score_label(row)
+    desc = row.get("reason") or row.get("title") or row.get("content") or ""
+    return f"#{row['id']} · {row['student_name']} · {desc[:40]}"
+
+
+def prepare_staff(db, user, token, action, args, query):
+    saved = preview.chat_state(db, token)
+    creating = action == "score_create"
+    key = "student_id" if creating else "id"
+    patch = args.pop("preview", False) is True
+    editing = saved and saved["action"] == slots.STAFF_DRAFTS[action]
+    if patch and not editing:
+        raise HTTPException(409, "预览已失效，请重新办理")
+    if editing and (patch or slots.EDIT.search(query)):
+        # 仅能改业务字段，记录、学生和版本始终取自原预览。
+        changes = {
+            k: v
+            for k, v in args.items()
+            if k in saved["params"]
+            and k not in ("student_id", "version", "idempotency_key")
+        }
+        if not changes:
+            raise HTTPException(422, "请说明要修改的字段和值。")
+        args.clear()
+        args.update(saved["params"], **changes)
+        if not creating:
+            args["id"] = saved["id"]
+    elif saved and saved["action"] == "collect:" + action:
+        previous = saved["params"]
+        if choices := previous.get("_choices"):
+            if args.get(key) not in (None, ""):
+                chosen = TypeAdapter(PositiveInt).validate_python(args[key])
+                if chosen not in choices:
+                    return "请从上次列出的候选中选择编号。"
+                args.clear()
+                args[key] = chosen
+            elif args.get("latest") is True and not action.startswith("score_"):
+                args.clear()
+                args["latest"] = True
+            else:
+                return "请从上次列出的候选中选择编号。"
+        elif previous.get(key):
+            args[key] = previous[key]
+        args.update(
+            {k: v for k, v in previous.items() if k not in args and k != "_choices"}
+        )
+    elif slots.NUMBER.fullmatch(query):
+        raise HTTPException(409, "请先选择要办理的事项")
+    if question := slots.staff_question(action, args):
+        preview.save(db, token, "collect:" + action, None, args, chat=True)
+        return question
+    latest = args.pop("latest", False) is True and not action.startswith("score_")
+    if args.get(key) in (None, ""):
+        rows = staff_candidates(db, user, action, args)
+        if not rows:
+            preview.cancel_chat(db, token)
+            return "暂无符合条件的可办理记录，请核对筛选条件。"
+        if len(rows) > 1 and not latest:
+            args["_choices"] = [r["id"] for r in rows]
+            preview.save(db, token, "collect:" + action, None, args, chat=True)
+            prompt = "有多名学生" if creating else "有多条记录"
+            return "\n".join(
+                [
+                    prompt + "，请回复对应的 #编号。",
+                    *(candidate_label(action, r) for r in rows),
+                ]
+            )
+        args[key] = rows[0]["id"]
+    for field in ("student_name", "keyword", "escalated_only"):
+        args.pop(field, None)
+    if not creating:
+        args.pop("course_name", None)
+        args.pop("semester", None)
+
+
 def execute(db, user, token, action, params, query):
     actions = allowed_actions(user["capabilities"])
     if action not in actions:
         raise HTTPException(403, "当前身份没有此操作权限")
     if action == "help":
-        return help_text(actions)
+        return help_text(
+            actions, escalated="feedback.follow" not in user["capabilities"]
+        )
     if action in LISTS:
         return listing(db, user, LISTS[action], params)
     if action == "cancel":
@@ -214,6 +361,14 @@ def execute(db, user, token, action, params, query):
             raise HTTPException(422, "请单独回复「确认」")
         row = confirm(db, user, token)
         return f"已确认并更新记录 #{row['id']}。"
+    if action in slots.STAFF_DRAFTS:
+        params = {
+            k: v.strip() if isinstance(v, str) else v
+            for k, v in params.items()
+            if k != "_choices"
+        }
+        if question := prepare_staff(db, user, token, action, params, query):
+            return question
     if action in CREATES:
         table, model, title = CREATES[action]
         if action == "leave_create" and slots.is_leave_edit(query):
@@ -255,6 +410,8 @@ def execute(db, user, token, action, params, query):
     current = business.detail(db, user, table, item_id)
     if student_update and not eligible(current, action):
         raise HTTPException(409, "当前状态不支持此操作")
+    if "version" in args and args["version"] != current["version"]:
+        raise HTTPException(409, "该记录已变更，请重新预览")
     args["version"] = current["version"]
     if action in ("leave_preview", "score_preview"):
         data = schema.Approval(**args) if table == LEAVE else schema.Correction(**args)
@@ -271,6 +428,8 @@ def execute(db, user, token, action, params, query):
             and current["escalated_level"] < 2
         ):
             raise HTTPException(403, "只可处理已升级工单")
+        if business.NEXT.get(current["status"]) != args["status"]:
+            raise HTTPException(409, "当前工单状态不支持此操作")
     else:
         require(user, "student", "admin")
     model, _, title = UPDATES[action]
@@ -281,7 +440,7 @@ def command(*args):
     try:
         return execute(*args)
     except ValidationError:
-        raise HTTPException(422, "请核对单号、时间、分数和必填信息") from None
+        raise HTTPException(422, "请核对编号和必填信息") from None
 
 
 def local_topics(token, query, actions):
@@ -306,11 +465,11 @@ def local_topics(token, query, actions):
 
 
 def card(db, user, saved, summary, question=None):
-    action = {"approve": "leave_preview", "correct": "score_preview"}.get(
-        saved["action"], saved["action"]
-    ).removeprefix("collect:")
+    action = draft_intent(saved["action"])
     values = clean(saved["params"])
     fields = {}
+    if action == "score_create" and values.get("student_id") and not question:
+        fields["学生"] = clean(students(db, user, values["student_id"])["real_name"])
     if saved["id"]:
         fields["编号"] = saved["id"]
         table = (
@@ -328,6 +487,7 @@ def card(db, user, saved, summary, question=None):
             "end_time",
             "title",
             "course_name",
+            "semester",
         ):
             if row.get(key):
                 fields["学生" if key == "student_name" else slots.LABELS[key]] = clean(
@@ -354,7 +514,7 @@ def card(db, user, saved, summary, question=None):
     }
 
 
-def small_talk(query, actions):
+def small_talk(query, actions, *, student=True, escalated=False):
     if re.fullmatch(r"(?:谢谢|多谢|辛苦了)[你您啦啊呀！!。~～]*", query):
         return "不客气，祝你今天一切顺利！"
     if re.fullmatch(
@@ -363,7 +523,12 @@ def small_talk(query, actions):
         re.IGNORECASE,
     ):
         return "你好，我在！今天有什么想聊的，或需要我帮忙的吗？"
-    if re.search("能(?:帮我)?做什么|能帮我什么|会什么|你是谁|有什么功能", query):
+    if re.search(
+        "能(?:帮我)?做什么|能帮我什么|会什么|你是谁|有什么功能|能做啥|能办什么|有哪些功能|可以做什么|能干什么|你能帮我",
+        query,
+    ):
+        if not student:
+            return "我是你的工作助手。" + help_text(actions, escalated=escalated)
         return (
             "我是你的学生助手。"
             + help_text(actions)
@@ -410,21 +575,43 @@ def chat(db, user, token, body):
         return {**response, "answer": command(db, user, token, cmd, {}, query)}
 
     student = user["role_code"] == "student"
-    editing = (
+    intent = slots.intent(query, student=student)
+    student_edit = (
         student
         and current
         and current["action"] == "leave_create"
         and slots.is_leave_edit(query)
     )
-    intent = slots.intent(query, student=student)
-    if student and collecting and intent and current["action"] != "collect:" + intent:
+    staff_edit = (
+        not student
+        and current
+        and current["action"] in slots.STAFF_DRAFTS.values()
+        and (
+            not intent
+            or intent == draft_intent(current["action"])
+            or (current["action"] == "score_create" and intent == "score_preview")
+        )
+        and slots.EDIT.search(query)
+    )
+    if collecting and (
+        (intent and current["action"] != "collect:" + intent)
+        or (
+            not student
+            and not intent
+            and re.search("查|看看|列表|多少|哪些", query)
+            and re.search("工单|反馈|投诉|请假|成绩", query)
+        )
+    ):
         collecting = False
     action = (
-        current["action"].removeprefix("collect:") if collecting or editing else intent
+        draft_intent(current["action"])
+        if collecting or student_edit or staff_edit
+        else intent
     )
-    if query in ("请假", "反馈", "投诉") and not student and not collecting:
-        action = None
+    escalated = "feedback.follow" not in user["capabilities"]
     if action and action not in actions:
+        if not student:
+            return {**response, "answer": help_text(actions, escalated=escalated)}
         raise HTTPException(403, "当前身份没有此操作权限")
     params = {
         "inputs": {"session_token": token},
@@ -434,15 +621,17 @@ def chat(db, user, token, body):
     if body.conversation_id:
         params["conversation_id"] = body.conversation_id
     # 修改预览、选单均以当前会话为准，模型无需重建原稿。
-    selecting = (
-        student
-        and collecting
-        and action in ELIGIBLE
-        and re.fullmatch(r"(?:#?\s*\d+|最近那条|最新一条|刚请的)", query)
+    selecting = collecting and (
+        (
+            student
+            and action in ELIGIBLE
+            and re.fullmatch(r"(?:#?\s*\d+|最近那条|最新一条|刚请的)", query)
+        )
+        or (action in slots.STAFF_DRAFTS and slots.NUMBER.fullmatch(query))
     )
     result = (
         {}
-        if editing or selecting
+        if student_edit or selecting
         else invoke("chat-messages", settings.dify_chat_api_key, params)
     )
     answer = result.get("answer")
@@ -452,7 +641,7 @@ def chat(db, user, token, body):
         response.update(source="dify", conversation_id=result.get("conversation_id"))
     if saved and saved != current:
         title = remote or "请核对本次办理信息"
-    elif remote and (remote != GENERIC if student else not action):
+    elif remote and remote != GENERIC:
         local_topics(token, "", actions)
         # 企微会把裸链接移到卡片按钮，给没有说明的旧表单入口补上用途。
         if (
@@ -465,13 +654,17 @@ def chat(db, user, token, body):
                 + remote
             )
         return {**response, "answer": remote}
-    elif student and not intent and (greeting := small_talk(query, actions)):
+    elif not intent and (
+        greeting := small_talk(query, actions, student=student, escalated=escalated)
+    ):
         return {**response, "answer": greeting, "source": "local_rule"}
     elif action:
-        values = current["params"].copy() if collecting else {}
-        question = (
-            None if editing else slots.collect(action, values, query, student=student)
-        )
+        values = current["params"].copy() if collecting or staff_edit else {}
+        question = None
+        if staff_edit:
+            values = slots.staff_values(action, query, values, editing=True)
+        elif not student_edit:
+            question = slots.collect(action, values, query, student=student)
         if question:
             local_topics(token, "", actions)
             preview.save(db, token, "collect:" + action, None, values, chat=True)
@@ -491,7 +684,7 @@ def chat(db, user, token, body):
         if not saved:
             return {**response, "answer": title}
     else:
-        answer = help_text(actions)
+        answer = help_text(actions, escalated=escalated)
         intents = local_topics(token, query, actions)
         if intents:
             preview.cancel_chat(db, token)
@@ -499,6 +692,8 @@ def chat(db, user, token, body):
             filters = {"status": status}
             if student and intents[0] == "成绩":
                 filters.update(slots.score_filters(query))
+            elif not student:
+                filters = slots.staff_filters(TOPICS[intents[0]], query)
             answer = command(db, user, token, TOPICS[intents[0]], filters, query)
             response["followups"] = intents[1:]
             if len(intents) > 1:

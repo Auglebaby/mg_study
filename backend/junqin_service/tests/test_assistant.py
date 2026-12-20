@@ -4,6 +4,7 @@ import pytest
 
 from app.clients.dify import strip_think
 from app.core.auth import CAPABILITIES
+from app.core.db import transaction
 from app.services import assistant
 
 CHAT = "/api/junqin/dify/chat"
@@ -424,3 +425,303 @@ def test_student_scores_filters_and_summary(client, headers):
         ).json()["data"]["answer"]
         assert "法语 · 2026-1 · 89 分" in result and "写作优秀" not in result
     assert "没有找到" in chat(client, headers("other"), "查我的法语成绩")["answer"]
+
+
+def execute(client, session, action, query, **params):
+    body = {"action": action, "query": query, "params": params}
+    response = client.post(EXECUTE, headers=session, json=body)
+    assert response.status_code == 200, response.text
+    return response.json()["data"]["answer"]
+
+
+@pytest.mark.parametrize("role", ["employee", "manager", "team_leader", "admin"])
+def test_staff_chat_only_advertises_visible_actions(client, headers, monkeypatch, role):
+    staff = headers(role)
+    for query in ("你好", "谢谢你", "想聊聊", "你能做什么？"):
+        answer = chat(client, staff, query)["answer"]
+        assert answer and answer != assistant.GENERIC
+        if role == "employee":
+            assert all(word not in answer for word in ("请假", "审批", "成绩"))
+        if role == "manager":
+            assert all(
+                word not in answer for word in ("审批", "录入", "改分", "修改成绩")
+            )
+    assert "工单" in answer
+    if role != "employee":
+        assert "请假" in answer and "成绩" in answer
+    if role in ("team_leader", "admin"):
+        assert "审批" in answer and "录入" in answer and "修改成绩" in answer
+    if role == "manager":
+        assert "升级" in answer
+    remote = {"answer": "好的，请告诉我你想跟进哪一件事。"}
+    monkeypatch.setattr(assistant, "invoke", lambda *args: remote)
+    reply = chat(client, staff, "接单 工单")
+    assert reply["source"] == "dify" and reply["answer"] == remote["answer"]
+
+
+@pytest.mark.parametrize(
+    "query,action,filters",
+    [
+        ("有哪些待审请假", "leave_list", {"status": "pending"}),
+        ("帮我看一下待审请假", "leave_list", {"status": "pending"}),
+        ("有哪些升级工单", "feedback_list", {"escalated_only": True}),
+        ("有没有待处理工单", "feedback_list", {"status": "pending"}),
+        ("已接单工单", "feedback_list", {"status": "processing"}),
+        ("已解决工单", "feedback_list", {"status": "resolved"}),
+        ("已通过的请假", "leave_list", {"status": "approved"}),
+        (
+            "查看张明宇已通过的请假",
+            "leave_list",
+            {"student_name": "张明宇", "status": "approved"},
+        ),
+    ],
+)
+def test_staff_status_queries(query, action, filters):
+    assert assistant.slots.intent(query, student=False) is None
+    assert assistant.slots.staff_filters(action, query) == filters
+
+
+def test_staff_colloquial_queries_and_approval(client, headers):
+    teacher = headers("team_leader")
+    leaves = chat(client, teacher, "有哪些待审请假")["answer"]
+    assert "急性肠胃炎" in leaves and "校医院复诊" not in leaves
+    tickets = chat(client, teacher, "有没有待处理工单")["answer"]
+    assert "签证进度查询" in tickets and "宿舍入住安排" not in tickets
+    preview = chat(client, teacher, "同意待审请假 #1")["preview"]
+    assert preview["编号"] == 1 and preview["处理结果"] == "已通过"
+    chat(client, teacher, "取消")
+
+
+def test_staff_colloquial_actions():
+    query = "把张明宇刚请的病假批了"
+    assert assistant.slots.intent(query, student=False) == "leave_preview"
+    assert assistant.slots.staff_values("leave_preview", query) == {
+        "student_name": "张明宇",
+        "latest": True,
+        "status": "approved",
+    }
+    query = "接单待处理工单 #5"
+    assert assistant.slots.intent(query, student=False) == "feedback_update"
+    assert assistant.slots.staff_values("feedback_update", query) == {
+        "id": 5,
+        "status": "processing",
+    }
+
+
+def test_staff_leave_selection_edit_and_confirm(client, headers):
+    student, teacher = headers("student"), headers("team_leader")
+    path = "/api/junqin/leave/requests"
+    form = {
+        "leave_type": "sick",
+        "start_time": "2027-03-01T09:00",
+        "end_time": "2027-03-01T12:00",
+        "reason": "复核化验单",
+    }
+    item = client.post(path, headers=student, json=form).json()["data"]["id"]
+    choices = chat(client, teacher, "同意张明宇的请假")
+    assert choices["pending_action"]["stage"] == "collecting"
+    assert f"#{item} · 张明宇 · 复核化验单" in choices["answer"]
+    assert "采集指纹" in choices["answer"] and "校医院复诊" not in choices["answer"]
+    first = chat(client, teacher, f"#{item}")["pending_action"]
+    final = chat(client, teacher, "改为驳回，原因是材料不齐")["pending_action"]
+    assert final["fields"]["编号"] == item
+    assert final["fields"]["处理结果"] == "已驳回"
+    assert final["fields"]["审批意见"] == "材料不齐"
+    assert first["revision"] != final["revision"]
+    old = {"query": "确认", "pending_action": first}
+    assert client.post(CHAT, headers=teacher, json=old).status_code == 409
+    url = f"{path}/{item}"
+    assert client.get(url, headers=student).json()["data"]["status"] == "pending"
+    chat(client, teacher, "确认执行")
+    assert client.get(url, headers=student).json()["data"]["status"] == "rejected"
+    with transaction() as db:
+        db.execute(
+            """SELECT audit_status,payload_snapshot->>'$.confirmed_by_human' AS confirmed
+            FROM ai_audit_log WHERE target_table='student_admin_service' AND target_id=%s
+            AND payload_snapshot->>'$.action'='reject'""",
+            (item,),
+        )
+        assert list(db.fetchall()) == [{"audit_status": "approved", "confirmed": "1"}]
+    notices = client.get("/api/junqin/notifications", headers=student).json()["data"]
+    assert [
+        n["title"]
+        for n in notices
+        if n["related_type"] == "student_admin_service" and n["related_id"] == item
+    ] == ["请假已驳回"]
+
+
+def test_staff_leave_latest_and_list_filters(client, headers):
+    teacher = headers("team_leader")
+    params = {"student_name": "张明宇", "status": "approved"}
+    preview = execute(
+        client, teacher, "leave_preview", "同意张明宇最近的请假", **params, latest=True
+    )
+    assert "采集指纹" in preview and "急性肠胃炎" not in preview
+    result = execute(client, teacher, "leave_list", "查看张明宇已通过的请假", **params)
+    assert (
+        "校医院复诊" in result and "采集指纹" not in result and "李欣怡" not in result
+    )
+    hidden = execute(
+        client, headers("teacher2"), "leave_preview", "同意张明宇的请假", **params
+    )
+    assert "暂无" in hidden and "采集指纹" not in hidden
+
+
+def test_staff_partial_rejection_stays_on_original_leave(client, headers):
+    teacher = headers("team_leader")
+    first = chat(client, teacher, "同意张明宇最新一条请假")["pending_action"]
+    prompt = chat(client, teacher, "改为驳回")["pending_action"]
+    assert prompt["stage"] == "collecting" and "意见" in prompt["summary"]
+    assert "补齐" in chat(client, teacher, "确认")["answer"]
+    final = chat(client, teacher, "材料不足")["pending_action"]
+    assert final["stage"] == "awaiting_confirm"
+    assert final["fields"]["编号"] == first["fields"]["编号"]
+    assert final["fields"]["审批意见"] == "材料不足"
+    chat(client, teacher, "取消提交")
+
+
+def test_staff_ticket_choices_and_manager_escalation(client, headers):
+    student, teacher = headers("student"), headers("team_leader")
+    manager = headers("manager")
+    path = "/api/junqin/feedback/tickets"
+    first, second = [
+        client.post(path, headers=student, json={"content": content}).json()["data"][
+            "id"
+        ]
+        for content in ("班车晚点", "班车改道")
+    ]
+    params = {"student_name": "张明宇", "keyword": "班车", "status": "processing"}
+    choices = execute(
+        client, teacher, "feedback_update", "受理张明宇的班车工单", **params
+    )
+    assert all(f"#{n}" in choices for n in (first, second)) and "签证" not in choices
+    assert chat(client, teacher, f"#{second}")["preview"]["编号"] == second
+    chat(client, teacher, "取消")
+    # 临时将教务部门交给张经理，仅升级较早那条，验证 latest 不能绕过升级限制。
+    with transaction() as db:
+        db.execute("UPDATE sys_organization SET manager_id=2 WHERE id=3")
+        db.execute(
+            "UPDATE student_feedback_ticket SET escalated_level=2 WHERE id=%s", (first,)
+        )
+    try:
+        escalated = chat(client, teacher, "有哪些升级工单")["answer"]
+        assert "班车晚点" in escalated and "班车改道" not in escalated
+        filters = {"status": "pending", "escalated_only": True, "keyword": "班车"}
+        result = execute(client, manager, "feedback_list", "查升级工单", **filters)
+        assert "班车晚点" in result and "班车改道" not in result
+        preview = execute(
+            client,
+            manager,
+            "feedback_update",
+            "接单最新的班车工单",
+            **params,
+            latest=True,
+        )
+        assert f"#{first}" in preview and f"#{second}" not in preview
+        chat(client, manager, "确认提交")
+        resolution = {"status": "resolved", "keyword": "班车", "solution": "已协调"}
+        execute(client, manager, "feedback_update", "解决班车工单", **resolution)
+        execute(client, manager, "feedback_update", "方案换成已补班", solution="已补班")
+        chat(client, manager, "确认")
+        assert (
+            client.get(f"{path}/{first}", headers=student).json()["data"]["solution"]
+            == "已补班"
+        )
+        assert (
+            client.get(f"{path}/{second}", headers=student).json()["data"]["status"]
+            == "pending"
+        )
+    finally:
+        with transaction() as db:
+            db.execute("UPDATE sys_organization SET manager_id=3 WHERE id=3")
+
+
+def test_staff_score_names_and_duplicates_never_guess(client, headers):
+    teacher = headers("team_leader")
+    target = {
+        "student_name": "张明宇",
+        "course_name": "历史",
+        "semester": "2027-1",
+    }
+    params = {**target, "score": 80}
+    with transaction() as db:
+        db.execute(
+            "UPDATE sys_user SET real_name='张明宇' WHERE username='stu_lixinyi'"
+        )
+    try:
+        choices = execute(
+            client, teacher, "score_create", "录入张明宇历史成绩", **params, latest=True
+        )
+        for sid in (1, 2):
+            assert f"#{sid} · 张明宇 · SG202600{sid}" in choices
+        assert chat(client, teacher, "#3")["pending_action"]["stage"] == "collecting"
+        selected = chat(client, teacher, "#2")["preview"]
+        assert selected["学生编号"] == "2" and selected["课程"] == "历史"
+        chat(client, teacher, "取消")
+    finally:
+        with transaction() as db:
+            db.execute(
+                "UPDATE sys_user SET real_name='李欣怡' WHERE username='stu_lixinyi'"
+            )
+    execute(client, teacher, "score_create", "给张明宇录入历史成绩", **params)
+    execute(client, teacher, "score_create", "分数调到85", score=85, student_id=2)
+    chat(client, teacher, "确认")
+    result = execute(client, teacher, "score_list", "查询张明宇历史成绩", **target)
+    assert "历史" in result and "85 分" in result and "学术英语" not in result
+    change = {
+        "student_name": "张明宇",
+        "latest": True,
+        "score": 90,
+        "remark": "卷面复查",
+    }
+    choices = execute(client, teacher, "score_preview", "改张明宇的成绩", **change)
+    assert "#1 · 张明宇 · 学术英语写作 I · 2026-2027-1 · 86.5" in choices
+    assert "商业统计" in choices and "雅思听说强化" not in choices
+    selected = chat(client, teacher, "#1")["preview"]
+    assert selected["编号"] == 1 and selected["备注"] == "卷面复查"
+    chat(client, teacher, "取消")
+    execute(
+        client,
+        teacher,
+        "score_preview",
+        "历史改成90",
+        **target,
+        score=90,
+        remark="复查",
+    )
+    execute(client, teacher, "score_preview", "改成91", score=91, id=1)
+    chat(client, teacher, "确认")
+    result = execute(client, teacher, "score_list", "查历史成绩", **target)
+    assert "91 分" in result and "85 分" not in result
+
+
+def test_staff_score_query_limits_results_after_filtering(client, headers):
+    teacher = headers("team_leader")
+    result = chat(client, teacher, "查询张明宇的成绩")["answer"]
+    assert "学术英语" in result and "雅思听说强化" not in result
+    assert chat(client, teacher, "查张明宇成绩")["answer"] == result
+    with transaction() as db:
+        db.executemany(
+            """INSERT INTO student_score (student_id,course_name,semester,score,recorded_by)
+                       VALUES (2,%s,'2027-1',90,3)""",
+            [(f"实践课{n}",) for n in range(9)],
+        )
+    result = execute(client, teacher, "score_list", "查询实践课成绩", keyword="实践课")
+    assert "9 条" in result and result.count("实践课") == 8
+    assert "工作台" in result and "筛选" in result
+
+
+def test_staff_local_score_and_changes(client, headers):
+    teacher = headers("team_leader")
+    draft = chat(client, teacher, "给张明宇录入历史成绩，学期2027-1，85分")
+    assert draft["preview"]["学生"] == "张明宇"
+    assert draft["preview"]["课程"] == "历史"
+    updated = chat(client, teacher, "成绩改成90分")["preview"]
+    assert updated["分数"] == "90.0" and updated["学生编号"] == "1"
+    assert chat(client, teacher, "备注换成复核")["preview"]["备注"] == "复核"
+    chat(client, teacher, "取消本次操作")
+    preview = chat(client, teacher, "把张明宇的商业统计成绩改成89分，原因是复核")
+    assert preview["preview"]["备注"] == "复核"
+    assert preview["preview"]["课程"] == "商业统计"
+    updated = chat(client, teacher, "分数调到90")["preview"]
+    assert updated["分数"] == "90.0" and updated["编号"] == preview["preview"]["编号"]
