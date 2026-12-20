@@ -10,8 +10,9 @@ from app.adapters import wechat
 from app.adapters.base import DeliveryFailure
 from app.core.config import settings
 from app.core.db import transaction
+from app.repositories import accounts
 from app.repositories.business import LEAVE, SCORE, TICKET
-from app.services import business
+from app.services import auth, business
 from app.services.integration import process_one
 
 PATH = "/api/junqin/leave/requests"
@@ -33,7 +34,11 @@ FORM = {
         (SCORE, "scores", "business"),
     ],
 )
-def test_business_inbox(monkeypatch, table, view, kind):
+@pytest.mark.parametrize(
+    "role,prefix",
+    [("student", "/portal/#student/"), ("team_leader", "/workbench/#manage/")],
+)
+def test_business_inbox(monkeypatch, table, view, kind, role, prefix):
     monkeypatch.setattr(settings, "mock_base_services", False)
     monkeypatch.setattr(settings, "wenhao_notify_key", secrets.token_hex())
     post = Mock(
@@ -43,7 +48,8 @@ def test_business_inbox(monkeypatch, table, view, kind):
     )
     monkeypatch.setattr(httpx, "post", post)
     with transaction() as db:
-        business.inform(db, 5, table, 12, "业务提醒", "查看详情", kind)
+        uid = accounts.find_account(db, username=auth.ACCOUNTS[role])["user_id"]
+        business.inform(db, uid, table, 12, "业务提醒", "查看详情", kind)
         post.assert_not_called()
     assert process_one()
     post.assert_called_once()
@@ -53,12 +59,12 @@ def test_business_inbox(monkeypatch, table, view, kind):
     assert args["json"] == {
         "title": "业务提醒",
         "content": "查看详情",
-        "user_id": 5,
+        "user_id": uid,
         "notification_type": kind,
         "related_type": table,
         "related_id": 12,
         "channels": ["system"],
-        "target_url": f"/wechat_app/h5/?view={view}&id=12",
+        "target_url": prefix + view,
         "idempotency_key": args["headers"]["Idempotency-Key"],
     }
 

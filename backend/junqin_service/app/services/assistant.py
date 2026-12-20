@@ -18,7 +18,9 @@ from app.schemas import business as schema
 from app.services import business, slots
 from app.services.signup import decision
 
-H5_LINK = re.compile(r"/wechat_app/h5/\?view=[a-zA-Z0-9_&=%-]+")
+H5_LINK = re.compile(
+    r"(?:https?://[\w.:-]+)?/wechat_app/h5/\?view=[a-zA-Z0-9_&=%+.:/?~-]+"
+)
 LISTS = {"leave_list": LEAVE, "feedback_list": TICKET, "score_list": SCORE}
 CREATES = {
     "leave_create": (LEAVE, schema.Leave, "申请请假"),

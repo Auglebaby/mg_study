@@ -7,15 +7,26 @@ export const readLocal = key => JSON.parse(localStorage.getItem('portal:' + key)
 export const saveLocal = (key, value) => localStorage.setItem('portal:' + key, JSON.stringify(value))
 
 export function clearChat(role) {
-  if (role === 'prospect') sessionStorage.removeItem('portal:prospectUpdatedAt')
   sessionStorage.removeItem('portal:' + role)
   sessionStorage.removeItem('portal:chat:' + role)
   if (chatRoles.includes(role)) localStorage.removeItem('portal:chat:' + role)
 }
 
-export function clearSession() {
+export function clearCredential() {
   sessionStorage.removeItem('portal:session')
-  for (const role of [...chatRoles, 'student']) clearChat(role)
+  clearChat('student')
+}
+
+export function clearSession({ preserveProspect = false, prospectId } = {}) {
+  clearCredential()
+  clearChat('visitor')
+  if (preserveProspect && prospectId != null) {
+    try {
+      if (readLocal('chat:prospect')?.userId !== prospectId) clearChat('prospect')
+    } catch {
+      clearChat('prospect')
+    }
+  } else if (!preserveProspect) clearChat('prospect')
 }
 
 export function safeText(value) {
@@ -38,7 +49,7 @@ function recent(history) {
   }))
 }
 
-export function readChat(role) {
+export function readChat(role, userId) {
   try {
     if (role === 'student') {
       const data = JSON.parse(sessionStorage.getItem('portal:student'))
@@ -50,10 +61,8 @@ export function readChat(role) {
     if (Number.isFinite(data?.updatedAt) && age >= 0 && age < chatTTL &&
         Array.isArray(data.history) && data.history.every(turn =>
           typeof turn?.query === 'string' && typeof turn?.answer === 'string')) {
-      // 同源的两个标签页可登录不同潜客，仅恢复当前会话写过的那份记录。
-      if (role === 'prospect' && sessionStorage.getItem('portal:prospectUpdatedAt') !== String(data.updatedAt)) {
-        return { history: [] }
-      }
+      // 其他标签页可能仍在使用这份记录，读取时只做隔离。
+      if (role === 'prospect' && data.userId !== userId) return { history: [] }
       return { history: recent(data.history), ...(data.pending_action && { pending_action: data.pending_action }) }
     }
   } catch {
@@ -63,12 +72,13 @@ export function readChat(role) {
   return { history: [] }
 }
 
-export function saveChat(role, { history, conversation_id, pending_action }) {
+export function saveChat(role, { history, conversation_id, pending_action }, userId) {
   if (role === 'student') {
     sessionStorage.setItem('portal:student', JSON.stringify({ conversation_id }))
   } else if (chatRoles.includes(role)) {
-    const updatedAt = Date.now()
-    saveLocal('chat:' + role, { history: recent(history), updatedAt, pending_action })
-    if (role === 'prospect') sessionStorage.setItem('portal:prospectUpdatedAt', String(updatedAt))
+    saveLocal('chat:' + role, {
+      history: recent(history), updatedAt: Date.now(), pending_action,
+      userId: role === 'prospect' ? userId : undefined
+    })
   }
 }

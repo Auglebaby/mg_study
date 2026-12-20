@@ -10,11 +10,11 @@ from pymysql.err import IntegrityError, MySQLError
 from app.clients.audit import audit, reason_for_rejection
 from app.clients.dify import summarize
 from app.clients.notification import notify
-from app.core.auth import require
+from app.core.auth import STAFF_ROLES, require
 from app.core.config import settings
 from app.core.security import digest
+from app.repositories import accounts, preview
 from app.repositories import business as repo
-from app.repositories import preview
 from app.repositories.business import LEAVE, SCORE, TICKET
 from app.repositories.clean import clean
 from app.services.integration import enqueue
@@ -32,15 +32,17 @@ def inform(db, uid, table, item_id, title, text, kind="business") -> bool:
     """返回本地入队结果，最终送达由通知中心确认。"""
     if not uid:
         raise HTTPException(409, "请先配置负责老师")
-    url = (
-        "/portal/#student"
-        if table == "student_info"
-        else f"/wechat_app/h5/?view={VIEWS[table]}&id={item_id}"
-    )
     # 真实收件箱只展示 system。站内投递不依赖微信绑定状态。
     db.execute("SAVEPOINT before_notice")
     queued = False
     try:
+        url = "/portal/#student"
+        if table in VIEWS:
+            recipient = accounts.find_by_id(db, uid)
+            staff = recipient and recipient["role_code"] in STAFF_ROLES
+            url = ("/workbench/#manage/" if staff else "/portal/#student/") + VIEWS[
+                table
+            ]
         notify(
             db,
             uid,

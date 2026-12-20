@@ -11,6 +11,7 @@ import pytest
 from app.clients import dify
 from app.core.config import BASE, settings
 from app.core.db import transaction
+from app.schemas.portal import ButlerChat
 from app.services import assistant, portal
 from app.services import auth as auth_service
 
@@ -860,3 +861,124 @@ def test_student_chat_transactions(client, headers):
     assert feedback["pending_action"]["action_type"] == "feedback_create"
     assert "摘要" in feedback["preview"] and "18800007081" not in str(feedback)
     assert not ask("取消操作", feedback["pending_action"]).get("pending_action")
+
+
+def test_visitor_cookie_renews(client, headers, m2):
+    previous = None
+    for _ in range(2):
+        response = client.post(CHAT, json={"query": "你好"})
+        ok(response)
+        cookie = response.headers["set-cookie"]
+        assert "Max-Age=86400" in cookie and "HttpOnly" in cookie
+        assert "SameSite=lax" in cookie and f"Path={CHAT}" in cookie
+        current = response.cookies["portal_visitor"]
+        assert current and (previous is None or current == previous)
+        previous = current
+    response = client.post(CHAT, headers=headers("student"), json={"query": "成绩"})
+    assert "set-cookie" not in response.headers
+
+
+BUTLER = API + "/portal/butler/chat"
+
+
+@pytest.mark.parametrize("field", ["content", "reply", "answer"])
+def test_butler_messages(client, headers, monkeypatch, field):
+    monkeypatch.setattr(settings, "mock_base_services", False)
+    text = "<think>内部</think><!--dify-deepseek-reasoning-->Hello"
+    post = Mock(
+        return_value=httpx.Response(
+            200,
+            request=httpx.Request("POST", "https://demo.invalid"),
+            json={"code": 0, "data": {field: text, "conversation_id": "next"}},
+        )
+    )
+    monkeypatch.setattr(httpx, "post", post)
+    history = [{"query": "old", "answer": "old"}] * 10 + [
+        {"role": "user", "content": "x" * 5000},
+        {"role": "assistant", "content": "ok"},
+        {"query": "计划", "answer": "了解"},
+    ]
+    body = {
+        "language": "en",
+        "client_history": history,
+        "query": " hi ",
+        "conversation_id": "first",
+    }
+    student = headers("student")
+    result = ok(client.post(BUTLER, headers=student, json=body))
+    assert result == {
+        "source": "lvqing_m0_06",
+        "conversation_id": "next",
+        "answer": "Hello",
+    }
+    assert (
+        post.call_args.args[0]
+        == settings.lvqing_base_url.rstrip("/") + "/api/lvqing/llm/invoke"
+    )
+    assert post.call_args.kwargs["timeout"] == 45
+    payload = post.call_args.kwargs["json"]
+    assert payload["user_id"].startswith("student_") and payload["allow_fallback"]
+    assert (
+        payload["scene"] == "student_butler" and payload["conversation_id"] == "first"
+    )
+    messages = payload["messages"]
+    assert len(messages) == 20 and len(messages[-5]["content"]) == 800
+    assert messages[0]["role"] == "system" and "English" in messages[0]["content"]
+    assert messages[-1] == {"role": "user", "content": "hi"}
+    assert [m["content"] for m in messages[-4:-1]] == ["ok", "计划", "了解"]
+    assert "student_no" not in messages[0]["content"]
+
+
+def test_butler_auth_mock_and_backup(client, headers, monkeypatch):
+    body = {"query": "你好"}
+    post = Mock(side_effect=httpx.ReadTimeout("unavailable"))
+    invoke = Mock(
+        return_value={
+            "answer": "<think>内部</think><!--dify-deepseek-reasoning-->你好呀"
+        }
+    )
+    monkeypatch.setattr(httpx, "post", post)
+    monkeypatch.setattr(dify, "invoke", invoke)
+    monkeypatch.setattr(settings, "dify_butler_api_key", "placeholder")
+    assert client.post(BUTLER, json=body).status_code == 401
+    assert (
+        client.post(BUTLER, headers=headers("employee"), json=body).status_code == 403
+    )
+    student = headers("student")
+    assert (
+        ok(client.post(BUTLER, headers=student, json=body))["source"]
+        == "local_fallback"
+    )
+    post.assert_not_called()
+    invoke.assert_not_called()
+    monkeypatch.setattr(settings, "mock_base_services", False)
+    result = ok(client.post(BUTLER, headers=student, json=body))
+    assert result["source"] == "dify_m0_06" and result["answer"] == "你好呀"
+    assert "conversation_id" not in post.call_args.kwargs["json"]
+    assert invoke.call_args.args[0] == "chat-messages"
+    invoke.return_value = {}
+    result = ok(client.post(BUTLER, headers=student, json=body))
+    assert result["source"] == "local_fallback" and result["answer"]
+    assert client.post(BUTLER, headers=student, json={"query": " "}).status_code == 422
+
+
+def test_butler_only_uses_basic_student_fields():
+    user = {
+        "real_name": "小明",
+        "phone": "private",
+        "psych_alert": "private",
+        "basic_profile": {
+            "school": "示例学校",
+            "major": "物理",
+            "grade": "大三",
+            "abroad_country": "新加坡",
+            "student_no": "private",
+            "negative_tags": "private",
+            "risk_score": "private",
+        },
+    }
+    messages = portal._butler_messages(user, ButlerChat(query="你好"))
+    prompt = messages[0]["content"]
+    for field in ("小明", "示例学校", "物理", "大三", "新加坡"):
+        assert field in prompt
+    assert "private" not in prompt

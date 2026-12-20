@@ -34,7 +34,7 @@ test('客服仅保存最近十轮，保留联系方式并移除思考内容，�
   assert.equal(localStorage.getItem('portal:chat:visitor'), null)
   assert.equal(readChat('prospect').history.length, 10)
   globalThis.sessionStorage = memoryStorage()
-  assert.deepEqual(readChat('prospect').history, [])
+  assert.equal(readChat('prospect').history.length, 10)
 })
 
 test('满 24 小时、JSON 损坏或结构异常时清除记录', t => {
@@ -107,13 +107,40 @@ test('报名卡随访客记忆到期，换身份和新对话均清除', t => {
   const pending_action = { stage: 'collecting', action_type: 'event_register', payload: { revision: 'example' } }
   for (const role of ['visitor', 'prospect']) {
     saveChat(role, { history, pending_action })
+    globalThis.sessionStorage = memoryStorage()
+    assert.equal(readChat(role).history.length, 10)
     assert.deepEqual(readChat(role).pending_action, pending_action)
     now += 86400000
+    assert.deepEqual(readChat(role).history, [])
     assert.equal(readChat(role).pending_action, undefined)
     for (const clear of [clearChat, clearSession]) {
       saveChat(role, { history, pending_action })
-      clear(role)
-      assert.equal(readChat(role).pending_action, undefined)
+      if (clear === clearSession) clearSession()
+      else clearChat(role)
+      assert.deepEqual(readChat(role), { history: [] })
     }
   }
+})
+
+test('潜客重新登录仅保留同一账号的历史和待确认卡', () => {
+  const pending_action = { stage: 'awaiting_confirm' }
+  saveChat('prospect', { history, pending_action }, 17)
+  globalThis.sessionStorage = memoryStorage()
+  saveChat('visitor', { history })
+  clearSession({ preserveProspect: true, prospectId: 17 })
+  assert.equal(readChat('visitor').history.length, 0)
+  const restored = readChat('prospect', 17)
+  assert.equal(restored.history.length, 10)
+  assert.deepEqual(restored.pending_action, pending_action)
+  delete restored.pending_action
+  saveChat('prospect', restored, 17)
+  assert.deepEqual(readChat('prospect', 17), restored)
+  assert.deepEqual(readChat('prospect', 18), { history: [] })
+  assert.deepEqual(readChat('prospect', 17), restored)
+  clearSession({ preserveProspect: true, prospectId: 18 })
+  assert.deepEqual(readChat('prospect', 18), { history: [] })
+  assert.deepEqual(readChat('prospect', 17), { history: [] })
+  saveChat('prospect', { history }, 18)
+  clearSession()
+  assert.equal(localStorage.getItem('portal:chat:prospect'), null)
 })

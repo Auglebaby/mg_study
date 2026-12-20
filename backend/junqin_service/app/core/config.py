@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     dify_api_key_junqin: str = Field(default="", repr=False)
     dify_api_key: str = Field(default="", repr=False)
     dify_chat_api_key: str = Field(default="", repr=False)
+    dify_butler_api_key: str = Field(default="", repr=False)
     dify_summary_api_key: str = Field(default="", repr=False)
     dify_audit_api_key: str = Field(default="", repr=False)
     dify_timeout: float = Field(default=4, gt=0)

@@ -7,7 +7,7 @@ from collections import OrderedDict
 from pathlib import Path
 from threading import Lock
 from time import monotonic
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
 from fastapi import HTTPException
@@ -101,6 +101,7 @@ def exchange_h5_ticket(db, ticket):
     result = auth.issue(db, account, "wecom_h5")
     result["identity"] = {k: result[k] for k in IDENTITY_FIELDS}
     result["view"] = entry["view"]
+    result["target_path"], result["target_hash"] = _web_target(result, entry["view"])
     return result
 
 
@@ -348,17 +349,45 @@ def _chat(sender, text):
     return clean(dify.strip_think(result["answer"]))
 
 
-def _send_h5(sender, user, view, title, description, attachment=""):
-    base = settings.wecom_public_url.rstrip("/")
-    if not base:
-        wecom.send_text(sender, f"{title}\n{description}\n请登录工作台办理。")
+def _web_target(user, view):
+    role = user["role_code"]
+    if role == "prospect":
+        return "/portal/", "#account"
+    if view == "upload":
+        view = "feedback"
+    if role == "student":
+        if view in ("butler", "chat"):
+            return "/portal/", "#student/butler"
+        page = view if view in ("leave", "feedback", "scores") else "overview"
+        return "/portal/", f"#student/{page}"
+    if view in ("leave", "feedback", "scores"):
+        return "/workbench/", f"#manage/{view}"
+    return "/workbench/", "#assistant" if view in ("assistant", "chat") else "#today"
+
+
+def _web_url(user, view, attachment="", item_id=None, *, ticket=""):
+    path, fragment = _web_target(user, view)
+    params = {"wecom_ticket": ticket} if ticket else {}
+    if user["role_code"] != "prospect":
+        if attachment:
+            params["attach"] = attachment
+        if item_id is not None:
+            params["id"] = item_id
+    query = "?" + urlencode(params) if params else ""
+    return settings.wecom_public_url.rstrip("/") + path + query + fragment
+
+
+def _send_h5(sender, user, view, title, description, attachment="", item_id=None):
+    if not settings.wecom_public_url.rstrip("/"):
+        wecom.send_text(sender, f"{title}\n{description}\n请登录网页办理。")
         return
-    params = {"view": view}
+    ticket = ""
     if settings.wecom_h5_bridge_enabled:
-        params["ticket"] = create_h5_ticket(user["user_id"], sender, view)
-    if attachment:
-        params["attach"] = attachment
-    url = f"{base}/wechat_app/h5/?{urlencode(params)}"
+        ticket = create_h5_ticket(user["user_id"], sender, view)
+    url = _web_url(user, view, attachment, item_id, ticket=ticket)
+    if len(description.encode()) > 512:
+        wecom.send_text(sender, description)
+        description = "点击查看详情"
     if settings.wecom_card_mode == "rich":
         card = {
             "card_type": "text_notice",
@@ -537,10 +566,25 @@ def _handle(sender, process, *args):
 def _text(sender, text):
     answer = _chat(sender, text)
     link = assistant.H5_LINK.search(answer)
-    if link and settings.wecom_public_url:
-        wecom.push(sender, "镁学助手", answer.replace(link[0], "").strip(), link[0])
-        return
-    return answer
+    if not link:
+        return answer
+    description = assistant.H5_LINK.sub("", answer).strip() or "点击查看详情"
+    if not settings.wecom_public_url:
+        return description + "\n请登录网页办理。"
+    with transaction() as db:
+        user = repo.find_user_by_wecom(db, sender)
+    if not user:
+        return description + "\n请先绑定账号。"
+    params = parse_qs(urlsplit(link[0]).query)
+    _send_h5(
+        sender,
+        user,
+        params.get("view", ["inbox"])[0],
+        "镁学助手",
+        description,
+        params.get("attach", [""])[0],
+        params.get("id", [None])[0],
+    )
 
 
 def handle_text(sender, text):

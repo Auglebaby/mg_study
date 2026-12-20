@@ -1,5 +1,5 @@
 import { api } from './api.js'
-import { safeText, sessionToken, setSession, clearSession } from './storage.js'
+import { safeText, sessionToken, setSession, clearSession, clearCredential } from './storage.js'
 import { createCompanion } from './companion.js'
 import { createIdentity } from './identity.js'
 import { renderGuardian } from './lifecycle-hub.js'
@@ -78,7 +78,7 @@ document.addEventListener('click', event => {
   if (menu && !menu.contains(event.target)) menu.open = false
 })
 
-function clearIdentity() {
+function clearIdentity(options) {
   session.abort()
   studentView?.abort()
   companion.reset()
@@ -86,7 +86,7 @@ function clearIdentity() {
   signup.close()
   registration.reset()
   search.reset()
-  clearSession()
+  clearSession(options)
   $('#center').replaceChildren()
   $('#user').replaceChildren()
   $('#status').textContent = ''
@@ -110,17 +110,19 @@ function mountCompanion() {
 }
 
 function expire() {
-  clearIdentity()
+  clearIdentity({ preserveProspect: !profile || profile.role_code === 'prospect' })
   history.replaceState(null, '', location.pathname)
   mount()
   $('#status').textContent = '会话已失效，请重新登录。'
   identity.login()
 }
 
-async function accept(data) {
+async function accept(data, entry) {
   const activated = profile?.role_code === 'prospect' && data.role_code === 'student'
     && profile.user_id === data.user_id
-  clearIdentity()
+  const sameProspect = data.role_code === 'prospect' &&
+    (!profile || (profile.role_code === 'prospect' && profile.user_id === data.user_id))
+  clearIdentity({ preserveProspect: sameProspect && data.user_id != null, prospectId: data.user_id })
   if (!data.session_token || (!guardian(data) && !['prospect', 'student'].includes(data.role_code))) return expire()
   const { session_token, ...user } = data
   if (location.hash === '#account/activate' && user.role_code === 'student') {
@@ -129,12 +131,46 @@ async function accept(data) {
   if (guardian(user)) history.replaceState(null, '', '#guardian')
   else if (location.hash === '#guardian') history.replaceState(null, '', location.pathname)
   if (activated) return restore(session_token)
+  if (entry && canEnter(user) && /^#student(?:\/|$)/.test(location.hash)) {
+    returnPage = { hash: '', y: 0, conversation: { rows: [], draft: '' }, entry }
+  }
   mount(user, session_token)
 }
 
 async function restore(credential = sessionToken()) {
-  if (!credential) return mount()
+  const params = new URLSearchParams(location.search)
+  const ticket = params.get('wecom_ticket')
   const signal = session.signal
+  if (ticket !== null) {
+    const entry = { attach: params.get('attach'), id: params.get('id') }
+    const hash = location.hash
+    history.replaceState(null, '', location.pathname + hash)
+    clearCredential()
+    let data
+    try {
+      data = await api('/api/junqin/wecom/h5-bridge/exchange', { signal, body: { ticket } })
+      if (!data?.session_token) throw new Error()
+    } catch {
+      if (signal.aborted) return
+      history.replaceState(null, '', location.pathname)
+      mount()
+      $('#status').textContent = '企微免密链接已失效或已使用，请从企业微信重新打开。'
+      return
+    }
+    if (!['student', 'prospect'].includes(data.role_code)) {
+      history.replaceState(null, '', location.pathname)
+      mount()
+      const link = node('a', '前往员工工作台')
+      link.href = '/workbench/'
+      $('#status').replaceChildren('这是员工账号，请在工作台登录。', link)
+      return
+    }
+    const target = data.role_code === 'prospect' ? '#account' :
+      [hash, data.target_hash].find(value => /^#student(?:\/|$)/.test(value)) || '#student/overview'
+    history.replaceState(null, '', location.pathname + target)
+    return accept(data, entry)
+  }
+  if (!credential) return mount()
   try {
     const user = await api('/api/junqin/auth/me', { token: credential, signal })
     if (!guardian(user) && !['student', 'prospect'].includes(user.role_code)) return expire()

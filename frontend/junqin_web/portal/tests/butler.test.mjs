@@ -248,7 +248,7 @@ test('历史按本地日历分档，兼容时间字段并跨年', () => {
 
 
 
-import { chatPath } from '../butler.js'
+import { chatPath, shouldFallbackToButler, butlerRequest } from '../butler.js'
 import { studentPage } from '../student.js'
 import { confirmation } from '../confirmation.js'
 
@@ -260,7 +260,7 @@ test('正式学生默认总览，管家仅显式进入且受可见模块限制',
   assert.equal(studentPage('#student/butler', [['overview']], [])[0], 'overview')
 })
 
-test('管家按事务与追问分流，两套会话各自接续', () => {
+test('管家事务优先、专项分流、开放问题走自然对话', () => {
   for (const content of ['我要请假', '查请假记录', '撤销请假 #2', '销假 #3', '我要投诉', '反馈进度', '我的成绩']) {
     assert.equal(chatPath(content), '/api/junqin/portal/chat')
   }
@@ -270,8 +270,12 @@ test('管家按事务与追问分流，两套会话各自接续', () => {
     }
   }
   assert.equal(chatPath('继续', { followups: ['成绩'] }), '/api/junqin/portal/chat')
-  for (const content of ['最近有点焦虑', '查询申请进度', '考试安排', '怎样租房', 'Explain this lesson']) {
+  for (const content of ['最近有点焦虑', '查询申请进度', '考试安排', '怎样租房', '转介绍', '转人工',
+    '东京明天天气', '查一下天气', '3*(5+6)', '换算汇率', '我的Offer', 'DDL', '同学社区', '我不想活了']) {
     assert.equal(chatPath(content, { id: 1 }), '/api/qimei/chat/messages')
+  }
+  for (const content of ['你好，今天天气不错，随便聊聊吧', '去新加坡读研一般要准备哪些材料？', 'Explain this lesson', '继续']) {
+    assert.equal(chatPath(content, { id: 1 }), '/api/junqin/portal/butler/chat')
   }
 })
 
@@ -286,4 +290,28 @@ test('仅待确认卡显示操作按钮，点击与文字使用相同指令', ()
     }
     assert.deepEqual(commands, [title, '取消'])
   }
+})
+
+test('只接续专项模板回复，保护关怀与高危响应', () => {
+  for (const reply of ['没有可核实的当期资料。', '暂时没有可核实的答案', '请提供一个明确城市，以便查询当地天气。']) {
+    assert.equal(shouldFallbackToButler({ reply }), true)
+    for (const care of [{ intent: 'emotion_chat' }, { intent: 'psych_support' }, { risk: { level: 'high' } },
+      { data: { high_risk: true } }, { notice: '请联系老师' }]) {
+      assert.equal(shouldFallbackToButler({ reply, ...care }), false)
+    }
+  }
+  assert.equal(shouldFallbackToButler({ reply: '你有两项待办' }), false)
+})
+
+test('自然对话只使用最近六轮可见问答和自己的会话编号', () => {
+  const rows = Array.from({ length: 8 }, (_, i) => [
+    { role: 'user', content: 'q' + i },
+    { role: 'assistant', reply: 'a' + i, intent: i === 5 ? 'psych_support' : 'academic_query' }
+  ]).flat()
+  const request = butlerRequest('hello', 'en', { rows, id: 1, conversation: 'other', butlerConversation: 'current' })
+  assert.equal(request.language, 'en')
+  assert.equal(request.query, 'hello')
+  assert.equal(request.conversation_id, 'current')
+  assert.deepEqual(request.client_history.map(t => t.answer), ['a2', 'a3', 'a4', 'a6', 'a7'])
+  assert.equal(butlerRequest('hi', 'en', { rows: [] }).conversation_id, '')
 })

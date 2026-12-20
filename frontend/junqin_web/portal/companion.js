@@ -150,7 +150,6 @@ function createDrawer(root, actions, session, { navigate, expire }) {
   const welcome = student
     ? '你好，今天想了解哪项学生服务？'
     : '你好，我是镁学助手。告诉我你的升学目标，或从下方功能清单开始。'
-  element(list, 'p', 'chat-reply', welcome)
   const tools = element(dialog, 'details', 'chat-tools')
   element(tools, 'summary', '', '功能清单')
   const choices = element(tools, 'div', 'chat-options')
@@ -165,10 +164,17 @@ function createDrawer(root, actions, session, { navigate, expire }) {
   input.autocomplete = 'off'
   const send = element(form, 'button', 'primary', '发送')
   element(dialog, 'p', 'chat-note', '仅在报名时提供联系方式。请勿发送密码或绑定码。')
-  let chat = readChat(role)
-  for (const { query, answer } of chat.history) {
-    element(list, 'p', 'chat-question', safeText(query))
-    element(list, 'p', 'chat-reply', safeText(answer))
+  const userId = session.profile?.user_id
+  let chat = readChat(role, userId)
+  function renderHistory() {
+    list.replaceChildren()
+    element(list, 'p', 'chat-reply', welcome)
+    for (const { query, answer } of chat.history) {
+      element(list, 'p', 'chat-question', safeText(query))
+      element(list, 'p', 'chat-reply', safeText(answer))
+    }
+    showConfirmation()
+    scrollEnd()
   }
   let nextIntent
   let busy = false
@@ -178,7 +184,7 @@ function createDrawer(root, actions, session, { navigate, expire }) {
     const controls = confirmation(chat.pending_action, text => ask(text))
     if (controls) list.append(controls)
   }
-  showConfirmation()
+  renderHistory()
   function resetChat() {
     conversation.abort()
     conversation = new AbortController()
@@ -187,8 +193,7 @@ function createDrawer(root, actions, session, { navigate, expire }) {
     nextIntent = undefined
     input.value = ''
     chat = { history: [] }
-    list.replaceChildren()
-    element(list, 'p', 'chat-reply', welcome)
+    renderHistory()
   }
   function newChat() {
     if (chat.pending_action) {
@@ -201,14 +206,22 @@ function createDrawer(root, actions, session, { navigate, expire }) {
   }
   if (!student) {
     window.addEventListener('storage', event => {
-      if (event.key === 'portal:chat:' + role && !event.newValue) resetChat()
+      if (event.key !== 'portal:chat:' + role) return
+      if (!event.newValue) return resetChat()
+      if (!busy) {
+        chat = readChat(role, userId)
+        renderHistory()
+      }
     }, { signal })
   }
   function scrollEnd() {
     list.scrollTop = list.scrollHeight
   }
   function open(intent) {
-    if (!student && chat.history.length && !readChat(role).history.length) resetChat()
+    if (!student && !busy && (chat.history.length || chat.pending_action)) {
+      const saved = readChat(role, userId)
+      if (!saved.history.length && !saved.pending_action) resetChat()
+    }
     tools.open = false
     nextIntent = intent
     if (!dialog.open) dialog.showModal()
@@ -260,8 +273,8 @@ function createDrawer(root, actions, session, { navigate, expire }) {
       if (!answer || data.memory_mode !== (student ? 'server' : 'browser')) throw new Error()
       if (student) chat.conversation_id = data.conversation_id || ''
       else chat.history = [...chat.history, customerTurn(query, answer, signup || data.pending_action)].slice(-10)
-      chat.pending_action = data.pending_action
-      saveChat(role, chat)
+      chat.pending_action = answer.includes('报名预览已失效') ? undefined : data.pending_action
+      saveChat(role, chat, userId)
       icon.startTalk()
       await typeText(reply, answer, active, scrollEnd)
       if (active.aborted) return
@@ -275,7 +288,10 @@ function createDrawer(root, actions, session, { navigate, expire }) {
     } catch (error) {
       if (active.aborted) return
       if (error.status === 401) return expire()
-      if (error.status === 409) chat.pending_action = null
+      if (error.status === 409 && chat.pending_action) {
+        delete chat.pending_action
+        saveChat(role, chat, userId)
+      }
       reply.textContent = error.status === 409 ? '预览已失效，请重新办理。' : '暂时未能获取回答，请核实办理结果。'
       if (!input.value) {
         input.value = query

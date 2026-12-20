@@ -11,6 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import Mock
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import httpx
@@ -377,12 +378,15 @@ def test_chat_ack_dedup_and_session_reset(client, sent, monkeypatch):
     post(client, query)
     assert len(calls) == 1 and calls[0]["query"] == "我要请假"
     assert sent[-1]["touser"] == sender
-    assert sent[-1]["textcard"]["url"] == settings.wecom_public_url.rstrip("/") + H5
+    url = urlsplit(sent[-1]["textcard"]["url"])
+    assert url.path == "/portal/" and url.fragment == "student/leave"
+    params = parse_qs(url.query)
+    assert params["wecom_ticket"] and params["id"] == ["1"]
     assert sent[-1]["textcard"]["btntxt"] == "查看详情"
     assert "病假、事假还是紧急请假" in sent[-1]["textcard"]["description"]
     monkeypatch.setattr(settings, "wecom_public_url", "")
     post(client, message(sender, "继续"))
-    assert H5 in sent[-1]["text"]["content"]
+    assert H5 not in sent[-1]["text"]["content"]
     assert calls[1]["conversation_id"] == conversation
     token = calls[0]["inputs"]["session_token"]
     assert calls[1]["inputs"]["session_token"] == token
@@ -530,3 +534,54 @@ def test_signup_before_numeric_menu(client, sent, monkeypatch, bound):
             ("signup:" + bridge.digest(key),),
         )
         assert not db.fetchone()
+
+
+@pytest.mark.parametrize(
+    "role,path,fragment",
+    [
+        ("student", "/portal/", "student/feedback"),
+        ("team_leader", "/workbench/", "manage/feedback"),
+    ],
+)
+def test_web_ticket_legacy_exchange(client, monkeypatch, sent, role, path, fragment):
+    sender = uuid4().hex
+    with transaction() as db:
+        user = accounts.find_account(db, username=auth.ACCOUNTS[role])
+        assert integration.bind_wecom(db, user["user_id"], sender)
+    link = "/wechat_app/h5/?view=feedback&id=7&attach=https%3A%2F%2Fdemo.invalid%2Fa"
+    monkeypatch.setattr(bridge, "_chat", lambda *_: "查看工单 " + link)
+    bridge.handle_text(sender, "工单")
+    url = urlsplit(sent[-1]["textcard"]["url"])
+    assert (url.netloc, url.path, url.fragment) == ("demo.invalid", path, fragment)
+    params = parse_qs(url.query)
+    assert params["id"] == ["7"] and params["attach"] == ["https://demo.invalid/a"]
+    endpoint = API + "/h5-bridge/exchange"
+    body = {"ticket": params["wecom_ticket"][0]}
+    result = client.post(endpoint, json=body).json()["data"]
+    assert result["role_code"] == role and result["view"] == "feedback"
+    assert result["target_hash"] == "#" + fragment
+    assert result["identity"]["user_id"] == user["user_id"]
+    assert (
+        result["session_token"] and result["visible_modules"] and result["capabilities"]
+    )
+    assert client.post(endpoint, json=body).status_code == 403
+    monkeypatch.setattr(settings, "wecom_h5_bridge_enabled", False)
+    bridge.handle_text(sender, "工单")
+    assert "wecom_ticket" not in sent[-1]["textcard"]["url"]
+    bridge.handle_text(uuid4().hex, "工单")
+    assert "绑定" in sent[-1]["text"]["content"]
+
+
+@pytest.mark.parametrize(
+    "role,view,target",
+    [
+        ("prospect", "chat", "/portal/#account"),
+        ("student", "chat", "/portal/#student/butler"),
+        ("student", "scores", "/portal/#student/scores"),
+        ("admin", "assistant", "/workbench/#assistant"),
+        ("manager", "leave", "/workbench/#manage/leave"),
+        ("employee", "other", "/workbench/#today"),
+    ],
+)
+def test_web_target(role, view, target):
+    assert bridge._web_url({"role_code": role}, view) == "https://demo.invalid" + target

@@ -39,14 +39,33 @@ async function logout() {
 export async function start(enter) {
   const token = sessionToken()
   let feedback = ''
-  if (token) {
+  const ticket = new URLSearchParams(location.search).get('wecom_ticket')
+  if (ticket !== null) {
+    history.replaceState(null, '', location.pathname + location.hash)
+    resetSession()
+    const signal = sessionSignal()
+    try {
+      const profile = await api('/api/junqin/wecom/h5-bridge/exchange', { signal, body: { ticket } })
+      if (!profile?.session_token) throw new Error()
+      if (Object.hasOwn(roles, profile.role_code)) {
+        if (!location.hash && profile.target_hash?.startsWith('#')) {
+          history.replaceState(null, '', location.pathname + profile.target_hash)
+        }
+        return accept(profile, profile.session_token, enter)
+      }
+      feedback = '此账号请前往官网登录。'
+    } catch {
+      if (signal.aborted) return
+      feedback = '企微免密链接已失效或已使用，请从企业微信重新打开或手动登录。'
+    }
+  } else if (token) {
     try {
       return accept(await api('/api/junqin/auth/me'), token, enter)
     } catch (error) {
       feedback = error.status === 403 ? '请使用员工账号登录。' : '未能恢复会话，请重新登录。'
     }
   }
-  if (location.hash === '#logout-unverified') {
+  if (ticket === null && location.hash === '#logout-unverified') {
     feedback = '本机已退出，服务端撤销未确认，请联系管理员。'
     history.replaceState(null, '', location.pathname)
   }
@@ -58,6 +77,7 @@ export async function start(enter) {
   const form = el('form', 'stack')
   const notice = el('p', 'danger', feedback)
   notice.role = 'status'
+  if (ticket !== null) notice.append(home.cloneNode(true))
   const methods = el('div', 'tabs')
   const submit = el('button', 'primary', '登录工作台')
   submit.type = 'submit'

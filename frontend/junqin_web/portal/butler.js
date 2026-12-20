@@ -62,10 +62,46 @@ export function needsReplacement(draft, question) {
 const validId = n => Number.isSafeInteger(n) && n > 0
 const busyVoice = state => ['requesting', 'listening', 'recognizing'].includes(state)
 
+const transactions = '/api/junqin/portal/chat'
+const specialized = '/api/qimei/chat/messages'
+const naturalChat = '/api/junqin/portal/butler/chat'
+const studentIntents = [
+  /学业|截止|ddl|考试|考务|准考证|论文|答辩|提醒/i,
+  /申请进度|进度|网申|文书|offer|录取|签证|材料审核/i,
+  /心情|压力|焦虑|难过|难受|郁闷|失眠|睡不着|孤独|想家|情绪|崩溃|想哭|抑郁|心累|很累|好累|自伤|自杀|不想活|轻生/,
+  /就医|医院|医保|看病|租房|地铁|公交|交通|使馆|领事|紧急电话|报警|急救|海外生活|同学社区|社区/,
+  /转介绍|老带新|优惠码|增值|续费|转人工|找老师|联系班主任|联系顾问/,
+  /几点|现在时间|汇率|换算|计算器|^\s*[\d.+\-*/()\s=]{3,}$|查.{0,4}天气|天气预报/,
+  /(?:北京|上海|广州|深圳|香港|伦敦|柏林|慕尼黑|新加坡|东京|纽约|悉尼|多伦多|巴黎|首尔).{0,6}天气/
+]
+
 export function chatPath(content, state = {}) {
   const transaction = /请假|病假|事假|销假|请.{1,5}天假|工单|反馈|投诉|提交建议|成绩|查.{0,5}(?:分数|绩点)|我的绩点/
-  const resume = content === '继续' && state.followups?.length
-  return state.pending || resume || transaction.test(content) ? '/api/junqin/portal/chat' : '/api/qimei/chat/messages'
+  if (state.pending || (content === '继续' && state.followups?.length) || transaction.test(content)) return transactions
+  return studentIntents.some(intent => intent.test(content)) ? specialized : naturalChat
+}
+
+function isCare(message) {
+  return [message, message?.data].some(item => item && (
+    /psych|emotion|care|handover|emergency|crisis|high.risk/i.test(item.intent) ||
+    item.notice || item.high_risk || item.is_high_risk || item.risk?.high_risk ||
+    /high|critical|urgent|severe|高/i.test(item.risk?.level || item.risk_level || item.risk)
+  ))
+}
+
+export function shouldFallbackToButler(data) {
+  return !isCare(data) && /没有可核实的当期资料|暂时没有可核实的答案|请提供一个明确城市/.test(data?.reply)
+}
+
+export function butlerRequest(content, language, state) {
+  const client_history = []
+  const rows = state.rows.slice(-12)
+  for (let i = 1; i < rows.length; i++) {
+    const [question, response] = [rows[i - 1], rows[i]]
+    if (question.role !== 'user' || response.role !== 'assistant' || response.privateCare || isCare(response)) continue
+    client_history.push({ query: display(question.content).slice(0, 800), answer: display(response.reply).slice(0, 800) })
+  }
+  return { query: content, language, conversation_id: state.butlerConversation || '', client_history }
 }
 
 export function renderButler({ root, token, signal, back, expire, conversation: state, pages }) {
@@ -391,6 +427,7 @@ export function renderButler({ root, token, signal, back, expire, conversation: 
             { role: m.role, reply: display(m.content), message_id: m.id, intent: m.intent,
               question: display(list[i-1]?.content) })
       }
+      state.butlerConversation = ''
       state.id = id
       state.rows = rows
       input.value = ''
@@ -504,7 +541,7 @@ export function renderButler({ root, token, signal, back, expire, conversation: 
     follow()
     try {
       const path = chatPath(content, state)
-      if (path === '/api/junqin/portal/chat') {
+      if (path === transactions) {
         const data = await api(path, { token, signal, body: {
           query: content, conversation_id: state.conversation, pending_action: state.pending
         } })
@@ -519,16 +556,27 @@ export function renderButler({ root, token, signal, back, expire, conversation: 
         input.value = ''
         return
       }
-      const answer = await request('messages', { body: { content, language: config.language, session_id: state.id ?? null } })
-      if (typeof answer?.reply !== 'string' || (answer.session_id != null && !validId(answer.session_id))) throw new Error()
-      const { message_id, intent, reply, data, actions, suggestions, resources, notice } = answer
-      const row = { role: 'assistant', question: question.content,
-        message_id, intent, reply, data, actions, suggestions, resources, notice }
+      let row
+      if (path === specialized) {
+        const answer = await request('messages', { body: { content, language: config.language, session_id: state.id ?? null } })
+        if (typeof answer?.reply !== 'string' || (answer.session_id != null && !validId(answer.session_id))) throw new Error()
+        state.id = answer.session_id ?? state.id
+        loadSessions()
+        if (!shouldFallbackToButler(answer)) {
+          const { message_id, intent, reply, data, actions, suggestions, resources, notice } = answer
+          row = { role: 'assistant', question: question.content, privateCare: isCare(answer),
+            message_id, intent, reply, data, actions, suggestions, resources, notice }
+        }
+      }
+      if (!row) {
+        const result = await api(naturalChat, { token, signal, body: butlerRequest(content, config.language, state) })
+        if (!display(result?.answer)) throw new Error()
+        state.butlerConversation = result.conversation_id || ''
+        row = { role: 'assistant', reply: display(result.answer) }
+      }
       appendRow(row)
-      state.id = answer.session_id ?? state.id
       state.rows.push(question, row)
       input.value = ''
-      loadSessions()
     } catch (error) {
       if (signal.aborted) return
       if (error.status === 401) return expire()

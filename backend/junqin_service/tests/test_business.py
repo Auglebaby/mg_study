@@ -158,10 +158,7 @@ def test_leave_lifecycle_and_concurrency(client, headers):
         == "cancelled"
     )
     notices = ok(client.get(API + "/notifications", headers=s))
-    assert any(
-        n["target_url"] == f"/wechat_app/h5/?view=leave&id={results[0]['id']}"
-        for n in notices
-    )
+    assert any(n["target_url"] == "/portal/#student/leave" for n in notices)
     with transaction() as db:
         db.execute(
             "SELECT connector_code FROM integration_sync_log WHERE biz_type='student_admin_service' AND biz_id=%s",
