@@ -12,14 +12,13 @@ from sqlalchemy.orm import Session
 from ..config import Settings
 from ..errors import AppError
 from ..models import ChatMessage, ChatSession, LvqingChatSessionChannel
-from ..utils import mask_text, now_shanghai
+from ..utils import mask_contact, mask_text, now_shanghai
 from .event_service import EventService, phone_or_email
 from .customer_service_dify import CustomerDifyError, CustomerServiceDify
 from .external import ExternalClients
 from .handoff_service import HandoffService
-from .intent_service import CUSTOMER_INTENTS, classify
+from .intent_service import CUSTOMER_INTENTS, classify, split_multi_intents
 from .knowledge_service import KnowledgeService
-from .llm_service import LlmService
 from .recommend_service import recommend
 from .slot_service import clarify_question, extract_slots, missing_for_event
 
@@ -41,6 +40,14 @@ FOLLOW_UP_INTENTS = {
     "faq",
     "casual_chat",
 }
+RESTORABLE_PROFILE_KEYS = (
+    "education",
+    "country",
+    "major",
+    "budget",
+    "budget_max",
+    "timeline",
+)
 
 
 def _pending_secondary_intents(classification: Dict[str, Any], primary: str) -> List[Dict[str, str]]:
@@ -53,6 +60,17 @@ def _pending_secondary_intents(classification: Dict[str, Any], primary: str) -> 
         if code in FOLLOW_UP_INTENTS and code != primary
     ]
 
+
+def _primary_intent_query(message: str, primary: str) -> str:
+    """Keep a separate secondary question out of the current business call."""
+    clauses = split_multi_intents(message)
+    if len(clauses) < 2:
+        return message
+    for clause in clauses:
+        if classify(clause)["primary"] == primary:
+            return clause
+    return message
+
 CRISIS_REPLY = (
     "很抱歉听到您现在这么难受。您并不孤单，有人愿意听您说。\n"
     "全国 24 小时心理援助热线：400-161-9995；北京心理危机研究与干预中心：010-82951332。\n"
@@ -61,12 +79,6 @@ CRISIS_REPLY = (
 )
 SENSITIVE_REPLY = (
     "抱歉，这类内容我无法协助。我们可以聊留学规划、院校专业、签证政策、活动报名或课程项目等合规问题。"
-)
-PERSONA_SYSTEM = (
-    "你叫吕青，是广东教育服务有限公司的年轻化 AI 顾问，语气亲切、活泼、可爱，符合年轻人的交流习惯，"
-    "可以适度使用网络用语和轻松表达，但回答要简短（不超过 80 字）。"
-    "红线：不索取隐私、不引导线下单独见面、不承诺录取/签证/退费、不讨论违法违规内容。"
-    "如果用户表达情绪危机，要建议其联系人工顾问并告知心理援助热线。"
 )
 CASUAL_REPLIES = [
     "哈喽～我是吕青，留学路上有啥想了解的都可以问我呀 😊",
@@ -115,7 +127,6 @@ class ChatService:
     def __init__(
         self,
         settings: Settings,
-        llm: LlmService,
         knowledge: KnowledgeService,
         event: EventService,
         handoff: HandoffService,
@@ -123,7 +134,6 @@ class ChatService:
         customer_dify: Optional[CustomerServiceDify] = None,
     ):
         self.settings = settings
-        self.llm = llm
         self.knowledge = knowledge
         self.event = event
         self.handoff = handoff
@@ -140,6 +150,11 @@ class ChatService:
         with self._lock:
             state = self._sessions.get(session_id)
             if state is None:
+                session_row = (
+                    db.query(ChatSession)
+                    .filter(ChatSession.session_id == session_id)
+                    .first()
+                )
                 persisted_channel = (
                     db.query(LvqingChatSessionChannel)
                     .filter(LvqingChatSessionChannel.session_id == session_id)
@@ -150,7 +165,7 @@ class ChatService:
                 )
                 state = {
                     "session_id": session_id,
-                    "user_id": user_id,
+                    "user_id": user_id if user_id is not None else (session_row.user_id if session_row else None),
                     "source_channel": source_channel,
                     "last_channel": channel,
                     "history": [],
@@ -165,6 +180,41 @@ class ChatService:
                     "lead_id": None,
                     "created_at": _now_iso(),
                 }
+                if session_row is not None and session_row.status != "closed":
+                    rows = (
+                        db.query(ChatMessage)
+                        .filter(ChatMessage.session_id == session_id)
+                        .order_by(ChatMessage.id.desc())
+                        .limit(30)
+                        .all()
+                    )
+                    rows.reverse()
+                    state["history"] = [
+                        {"role": row.role, "content": mask_text(row.content)}
+                        for row in rows
+                    ]
+                    for item in state["history"]:
+                        if item["role"] == "user":
+                            extracted = extract_slots(item["content"], state["slots"])
+                            state["slots"].update(
+                                {
+                                    key: extracted[key]
+                                    for key in RESTORABLE_PROFILE_KEYS
+                                    if extracted.get(key) is not None
+                                }
+                            )
+                    latest_user = next(
+                        (
+                            item["content"]
+                            for item in reversed(state["history"])
+                            if item["role"] == "user"
+                        ),
+                        None,
+                    )
+                    if latest_user:
+                        state["context"]["last_intent"] = classify(latest_user)[
+                            "primary"
+                        ]
                 self._sessions[session_id] = state
             elif user_id is not None:
                 state["user_id"] = user_id
@@ -189,6 +239,11 @@ class ChatService:
         state["history"].append({"role": role, "content": mask_text(content)})
         if len(state["history"]) > 30:
             state["history"] = state["history"][-30:]
+
+    def _dify_configured(self) -> bool:
+        # MOCK_LLM controls the M0-06 adapter; customer Chatflow calls are
+        # independent and must report their own configuration state.
+        return self.customer_dify is not None
 
     # ---------------- 持久化（尽力而为） ----------------
     def _persist(
@@ -280,8 +335,8 @@ class ChatService:
             lines.append(f"[{i}] {c.get('title') or '知识库资料'}{suffix}")
         return "\n".join(lines)
 
-    def _persona_reply(self, db: Session, state: Dict[str, Any], message: str) -> Dict[str, Any]:
-        """闲聊：模型可用时走模型 + 年轻化人设提示词；否则用规则话术兜底。"""
+    def _persona_reply(self, _db: Session, state: Dict[str, Any], message: str) -> Dict[str, Any]:
+        """闲聊模型与降级由 Dify 处理；工作流不可用或输出不安全时使用固定话术。"""
         if self.customer_dify is not None:
             try:
                 context = state.setdefault("context", {})
@@ -293,31 +348,26 @@ class ChatService:
                 if result.get("conversation_id"):
                     context["dify_conversation_id"] = result["conversation_id"]
                 if result.get("reply") and _persona_reply_is_safe(result["reply"]):
-                    return {"content": mask_text(result["reply"][:400]), "tokens": 0, "from_llm": True}
+                    return {
+                        "content": mask_text(result["reply"][:400]),
+                        "tokens": 0,
+                        "from_llm": True,
+                        "dify_required": True,
+                        "dify_used": True,
+                    }
                 logger.warning("Dify casual reply triggered safety rules; using local persona")
             except CustomerDifyError as exc:
                 logger.warning("Dify casual route unavailable; using local persona: %s", exc)
-        if self.llm.is_available(db):
-            messages = [{"role": "system", "content": PERSONA_SYSTEM}]
-            for h in state["history"][-6:]:
-                messages.append({"role": h["role"], "content": h["content"][:400]})
-            res = self.llm.invoke(db, "chat", messages)
-            content = (res.get("content") or "").strip()
-            if content and not res.get("degraded") and _persona_reply_is_safe(content):
-                return {
-                    "content": mask_text(content[:400]),
-                    "tokens": int(res.get("prompt_tokens") or 0)
-                    + int(res.get("completion_tokens") or 0),
-                    "from_llm": True,
-                }
-            if content and not _persona_reply_is_safe(content):
-                logger.warning("闲聊模型回复触发安全规则，改用固定话术")
-            tokens = int(res.get("prompt_tokens") or 0) + int(res.get("completion_tokens") or 0)
-        else:
-            tokens = 0
+        # The shared LlmService is not a fallback path. Model switching stays inside Dify.
         self._casual_seq += 1
         idx = (self._casual_seq + len(message)) % len(CASUAL_REPLIES)
-        return {"content": mask_text(CASUAL_REPLIES[idx]), "tokens": tokens, "from_llm": False}
+        return {
+            "content": mask_text(CASUAL_REPLIES[idx]),
+            "tokens": 0,
+            "from_llm": False,
+            "dify_required": True,
+            "dify_used": False,
+        }
 
     @staticmethod
     def _next_profile_question(
@@ -420,14 +470,85 @@ class ChatService:
             priority=priority,
             source=state.get("source_channel") or source,
             extra=extra,
+            create_lead=False,
         )
+        self._prepare_crm_lead_preview(state, res)
         if res.get("lead_id"):
             state["lead_created"] = True
             state["lead_id"] = res.get("lead_id")
         return res
 
+    def _prepare_crm_lead_preview(self, state: Dict[str, Any], handoff: Dict[str, Any]) -> None:
+        """员工身份下仅准备 CRM 写入预览，真实写库必须在后续确认消息中执行。"""
+        operator = state.get("operator_context")
+        slots = state.get("slots") or {}
+        if handoff.get("ticket", {}).get("intent") == "crisis":
+            return
+        if not operator or not slots.get("contact") or not slots.get("name"):
+            return
+        fields = {
+            "customer_name": slots["name"],
+            "contact_info": slots["contact"],
+            "education_level": slots.get("education"),
+            "intended_country": slots.get("country"),
+            "intended_major": slots.get("major"),
+            "remark": handoff.get("ticket", {}).get("summary", ""),
+            "source_channel": "customer_agent",
+        }
+        fields = {key: value for key, value in fields.items() if value not in (None, "")}
+        intake = self.external.lead_intake_preview(
+            fields, operator["operator_id"], operator["operator_role"]
+        )
+        if intake.get("status") != "ok":
+            handoff["lead_preview_status"] = intake.get("status", "failed")
+            return
+        intake_data = intake.get("data") or {}
+        if intake_data.get("validation_errors") or intake_data.get("missing_required"):
+            handoff["lead_preview_status"] = "needs_more_information"
+            return
+        params = intake_data.get("suggested_params") or {}
+        preview_payload = {
+            "action_id": "crm.lead.create",
+            "params": params,
+            "conversation_id": state["session_id"][:64],
+            "turn_id": uuid.uuid4().hex,
+            "operator_id": operator["operator_id"],
+            "operator_role": operator["operator_role"],
+            "reason": "客服转人工后由员工确认提交线索",
+            "user_message": "员工在客服会话中发起线索提交预览",
+            "primary_model": "qwen-plus",
+        }
+        proposed = self.external.lead_write_preview(preview_payload)
+        if proposed.get("status") != "ok":
+            handoff["lead_preview_status"] = proposed.get("status", "failed")
+            return
+        proposal = proposed.get("data") or {}
+        if not proposal.get("request_id") or not proposal.get("confirm_token"):
+            handoff["lead_preview_status"] = "invalid_response"
+            return
+        state.setdefault("context", {})["pending_crm_lead"] = {
+            "request_id": proposal["request_id"],
+            "confirm_token": proposal["confirm_token"],
+            "operator_context": dict(operator),
+            "conversation_id": preview_payload["conversation_id"],
+            "preview": proposal.get("preview") or intake_data.get("preview") or {},
+        }
+        handoff["lead_preview_status"] = "pending_confirmation"
+        handoff["lead_preview"] = intake_data.get("preview") or {}
+        preview = intake_data.get("preview") or {}
+        contact = preview.get("contact_info") or slots.get("contact")
+        country = preview.get("intended_country") or slots.get("country") or "未填写"
+        handoff["message"] = (
+            (handoff.get("message") or "")
+            + "\n线索预览："
+            + str(preview.get("customer_name") or slots.get("name"))
+            + "，联系方式 " + mask_contact(str(contact))
+            + "，意向国家 " + str(country)
+            + "。请核对后回复“确认提交线索”写入 CRM，或回复“取消提交线索”。"
+        )
+
     def _handoff_public(self, res: Dict[str, Any]) -> Dict[str, Any]:
-        return {
+        public = {
             "ticket_id": res.get("ticket_id"),
             "status": res.get("status"),
             "online": res.get("online"),
@@ -436,6 +557,15 @@ class ChatService:
             "lead_id": res.get("lead_id"),
             "message": res.get("message"),
         }
+        if res.get("lead_preview_status"):
+            public["lead_preview_status"] = res["lead_preview_status"]
+        if res.get("lead_preview"):
+            preview = dict(res["lead_preview"])
+            for key in ("contact_info", "contact"):
+                if preview.get(key):
+                    preview[key] = mask_contact(str(preview[key]))
+            public["lead_preview"] = preview
+        return public
 
     # ---------------- 活动匹配 ----------------
     @staticmethod
@@ -504,6 +634,36 @@ class ChatService:
     ) -> Dict[str, Any]:
         text = message or ""
         slots = state["slots"]
+        pending_event = state.get("pending_event") or {}
+        confirmed_registration = False
+
+        if pending_event.get("step") == "confirm":
+            if re.fullmatch(r"\s*(确认报名|确认并报名|确认|提交报名)\s*[。！!]?\s*", text):
+                snapshot = pending_event.get("registration_snapshot") or {}
+                current = {
+                    "customer_name": str(slots.get("name") or ""),
+                    "contact_info": str(slots.get("contact") or ""),
+                }
+                if current == snapshot:
+                    confirmed_registration = True
+                else:
+                    # Any changed registration detail invalidates the old preview.
+                    pending_event["step"] = "collect"
+            elif re.fullmatch(r"\s*(取消报名|暂不报名|先不报名|取消|不报名)\s*[。！!]?\s*", text):
+                state["pending_event"] = None
+                return {"reply": "好的，尚未提交报名信息。需要报名时可以再告诉我。", "handoff": None}
+            else:
+                snapshot = pending_event.get("registration_snapshot") or {}
+                current = {
+                    "customer_name": str(slots.get("name") or ""),
+                    "contact_info": str(slots.get("contact") or ""),
+                }
+                if current == snapshot:
+                    return {
+                        "reply": "报名信息仍待您确认。请回复“确认报名”提交，或回复“暂不报名”取消。",
+                        "handoff": None,
+                    }
+                pending_event["step"] = "collect"
 
         # 取消报名
         if ("取消" in text or "退掉" in text or "不去了" in text) and (
@@ -571,6 +731,33 @@ class ChatService:
                 "reply": f"好的，为您报名「{chosen['event_name']}」。请再告诉我{ask}，方便确认名额。",
                 "handoff": None,
             }
+
+        if not confirmed_registration:
+            state["pending_event"] = {
+                "event_id": chosen["id"],
+                "step": "confirm",
+                "registration_snapshot": {
+                    "customer_name": str(slots.get("name") or ""),
+                    "contact_info": str(slots.get("contact") or ""),
+                },
+            }
+            contact = mask_contact(str(slots.get("contact") or "")) or "已提供"
+            preview = (
+                f"请核对报名信息\n活动：{chosen['event_name']}\n"
+                f"姓名：{slots.get('name') or '未提供'}\n联系方式：{contact}"
+            )
+            if chosen.get("start_time"):
+                preview += f"\n时间：{chosen['start_time']}"
+            if chosen.get("location"):
+                preview += f"\n地点/形式：{chosen['location']}"
+            if chosen.get("is_full"):
+                preview += "\n名额状态：当前已满，确认后将申请候补；最终以系统提交结果为准。"
+            elif chosen.get("remaining") is not None:
+                preview += (
+                    f"\n当前剩余名额：{chosen['remaining']}；如提交时名额已满，系统会告知候补结果。"
+                )
+            preview += "\n确认无误请回复“确认报名”，或回复“暂不报名”取消。"
+            return {"reply": preview, "handoff": None, "clarify": True}
 
         # AI 触发的写库必须经独立审计 LLM 通过（未联调时走 Mock）
         audit = self.external.audit_check(
@@ -700,6 +887,8 @@ class ChatService:
                     "reply": result["reply"] + self._citations_text(citations),
                     "handoff": None,
                     "citations": citations,
+                    "dify_required": True,
+                    "dify_used": True,
                 }
             except CustomerDifyError as exc:
                 # Workflow errors fall back to the existing local retrieval path;
@@ -716,7 +905,13 @@ class ChatService:
                 state["context"]["last_project"] = top.get("title")
             state["not_found_count"] = 0
             state["clarify_count"] = 0
-            return {"reply": reply, "handoff": None, "citations": citations}
+            return {
+                "reply": reply,
+                "handoff": None,
+                "citations": citations,
+                "dify_required": True,
+                "dify_used": False,
+            }
 
         state["not_found_count"] += 1
         if state["not_found_count"] >= 2:
@@ -728,11 +923,15 @@ class ChatService:
                 + h.get("message", ""),
                 "handoff": self._handoff_public(h),
                 "citations": [],
+                "dify_required": True,
+                "dify_used": False,
             }
         return {
             "reply": res.get("answer") or "抱歉，知识库中暂未找到与该问题直接相关的信息。您可以换个说法，或转人工顾问咨询。",
             "handoff": None,
             "citations": [],
+            "dify_required": True,
+            "dify_used": False,
         }
 
     # ---------------- 主流程 ----------------
@@ -743,6 +942,7 @@ class ChatService:
         message: str,
         user_id: Optional[int] = None,
         channel: str = "web",
+        operator_context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         message = (message or "").strip()
         if not message:
@@ -750,12 +950,74 @@ class ChatService:
         started = time.perf_counter()
         state = self._get_state(db, session_id, user_id, channel)
         with self._lock:
+            # Identity is request-scoped. A previous employee login must never leak into a guest turn.
+            state["operator_context"] = dict(operator_context) if operator_context else None
             state["slots"] = extract_slots(message, state["slots"])
             classification = classify(message, state["context"])
             primary = classification["primary"]
             codes = classification["intent_codes"]
             resolved = classification["resolved"]
             self._push_history(state, "user", message)
+
+            pending_crm = state.get("context", {}).get("pending_crm_lead")
+            if pending_crm and re.fullmatch(r"\s*(?:确认提交线索|确认提交|确认)\s*[。！!]?\s*", message):
+                current_operator = state.get("operator_context")
+                expected_operator = pending_crm.get("operator_context") or {}
+                if current_operator != expected_operator:
+                    state["context"].pop("pending_crm_lead", None)
+                    result = {
+                        "reply": "当前登录身份与发起预览的员工不一致，线索未提交。请由原员工重新登录并发起预览。",
+                        "handoff": None, "citations": [], "recommendations": [],
+                        "clarify": True, "pending_intents": [], "tokens": 0,
+                    }
+                    return self._finish(db, state, message, result, primary, classification, started)
+                confirm_payload = {
+                    "request_id": pending_crm["request_id"],
+                    "confirm_token": pending_crm["confirm_token"],
+                    "confirm_turn_id": uuid.uuid4().hex,
+                    "conversation_id": pending_crm["conversation_id"],
+                    "operator_id": current_operator["operator_id"],
+                    "operator_role": current_operator["operator_role"],
+                    "user_confirmation": message,
+                }
+                confirmed = self.external.lead_write_confirm(confirm_payload)
+                state["context"].pop("pending_crm_lead", None)
+                data = confirmed.get("data") or {}
+                status = data.get("status")
+                if confirmed.get("status") == "ok" and status == "executed":
+                    reply = "线索已通过泽楠写入审计并提交成功。"
+                    if data.get("result"):
+                        state["lead_id"] = (data.get("result") or {}).get("lead_id")
+                        state["lead_created"] = bool(state.get("lead_id"))
+                elif confirmed.get("status") == "mock":
+                    reply = "当前为跨服务 Mock 模式，确认流程已模拟，未写入真实 CRM。"
+                else:
+                    reply = "线索没有完成写入。泽楠返回状态：" + str(status or confirmed.get("status") or "unknown")
+                result = {
+                    "reply": reply, "handoff": None, "citations": [],
+                    "recommendations": [], "clarify": False,
+                    "pending_intents": [], "tokens": 0,
+                }
+                return self._finish(db, state, message, result, primary, classification, started)
+            if pending_crm and re.fullmatch(r"\s*(?:取消提交线索|取消提交|取消)\s*[。！!]?\s*", message):
+                current_operator = state.get("operator_context")
+                expected_operator = pending_crm.get("operator_context") or {}
+                if current_operator == expected_operator:
+                    self.external.lead_write_cancel({
+                        "request_id": pending_crm["request_id"],
+                        "conversation_id": pending_crm["conversation_id"],
+                        "turn_id": uuid.uuid4().hex,
+                        "operator_id": current_operator["operator_id"],
+                        "operator_role": current_operator["operator_role"],
+                        "reason": "员工取消客服线索提交",
+                    })
+                state["context"].pop("pending_crm_lead", None)
+                result = {
+                    "reply": "已取消线索提交预览，没有写入 CRM。",
+                    "handoff": None, "citations": [], "recommendations": [],
+                    "clarify": False, "pending_intents": [], "tokens": 0,
+                }
+                return self._finish(db, state, message, result, primary, classification, started)
 
             if state.get("context", {}).get("pending_profile_confirmation"):
                 if PROFILE_CONFIRM_RE.fullmatch(message):
@@ -884,8 +1146,6 @@ class ChatService:
                 "pending_intents": [],
                 "tokens": 0,
             }
-            llm_available = self.llm.is_available(db)
-
             # 1) 等待补充联系方式（转人工/留资）
             if state.get("pending_handoff") and primary not in ("complaint", "human_agent", "crisis", "sensitive"):
                 pending = state["pending_handoff"]
@@ -894,16 +1154,32 @@ class ChatService:
                         pending["ticket_id"], contact, name=name
                     )
                     if attached:
-                        state["lead_created"] = True
-                        state["lead_id"] = attached.get("lead_id")
+                        preview_result = {
+                            "ticket": attached.get("ticket") or {},
+                            "message": "",
+                        }
+                        self._prepare_crm_lead_preview(state, preview_result)
+                        if attached.get("lead_id"):
+                            state["lead_created"] = True
+                            state["lead_id"] = attached.get("lead_id")
                         result["reply"] = (
                             "已收到您的联系方式，顾问会尽快与您联系。您也可以继续问其他问题。"
                         )
+                        if preview_result.get("message"):
+                            result["reply"] += "\n" + preview_result["message"]
                         result["handoff"] = {
                             "ticket_id": pending["ticket_id"],
                             "lead_id": attached.get("lead_id"),
                             "status": "waiting" if not self.handoff.is_online() else "open",
                         }
+                        if preview_result.get("lead_preview_status"):
+                            result["handoff"]["lead_preview_status"] = preview_result["lead_preview_status"]
+                        if preview_result.get("lead_preview"):
+                            public_preview = dict(preview_result["lead_preview"])
+                            for key in ("contact_info", "contact"):
+                                if public_preview.get(key):
+                                    public_preview[key] = mask_contact(str(public_preview[key]))
+                            result["handoff"]["lead_preview"] = public_preview
                     else:
                         result["reply"] = "工单暂时无法更新，请稍后再试或拨打官方热线。"
                     state["pending_handoff"] = None
@@ -976,12 +1252,16 @@ class ChatService:
             if primary == "event_register" or continue_event:
                 if continue_event and primary != "event_register":
                     primary = "event_register"
-                ev_res = self._handle_event(db, state, resolved, primary)
+                pending_secondary = _pending_secondary_intents(classification, primary)
+                event_query = (
+                    _primary_intent_query(resolved, primary)
+                    if pending_secondary else resolved
+                )
+                ev_res = self._handle_event(db, state, event_query, primary)
                 result["reply"] = ev_res.get("reply", "")
                 result["handoff"] = ev_res.get("handoff")
-                result["pending_intents"] = _pending_secondary_intents(
-                    classification, primary
-                )
+                result["clarify"] = bool(ev_res.get("clarify"))
+                result["pending_intents"] = pending_secondary
                 if result["pending_intents"]:
                     labels = [item["label"] for item in result["pending_intents"]]
                     result["reply"] += (
@@ -1036,13 +1316,17 @@ class ChatService:
             )
             secondary_codes = [item["intent"] for item in result["pending_intents"]]
             normal_codes = [primary_normal]
+            primary_query = (
+                _primary_intent_query(resolved, primary_normal)
+                if secondary_codes else resolved
+            )
 
             segments: List[str] = []
             all_citations: List[Dict[str, Any]] = []
             all_recs: List[Dict[str, Any]] = []
             for code in normal_codes:
                 if code == "course_recommend":
-                    r = self._handle_recommend(db, state, resolved)
+                    r = self._handle_recommend(db, state, primary_query)
                     segments.append(r["reply"])
                     all_recs.extend(r.get("recommendations") or [])
                     result["clarify"] = bool(r.get("clarify"))
@@ -1050,15 +1334,24 @@ class ChatService:
                         result["handoff"] = r["handoff"]
                 elif code == "casual_chat":
                     if len(normal_codes) == 1:
-                        r = self._persona_reply(db, state, resolved)
+                        r = self._persona_reply(db, state, primary_query)
                         segments.append(r["content"])
                         result["tokens"] = result.get("tokens", 0) + r.get("tokens", 0)
+                        result["dify_required"] = r.get("dify_required", True)
+                        result["dify_used"] = r.get("dify_used", False)
                     else:
                         segments.append(CASUAL_REPLIES[0])
                 else:
-                    r = self._handle_knowledge(db, state, resolved, code)
+                    r = self._handle_knowledge(db, state, primary_query, code)
                     segments.append(r["reply"])
                     all_citations.extend(r.get("citations") or [])
+                    result["dify_required"] = (
+                        result.get("dify_required", False)
+                        or r.get("dify_required", False)
+                    )
+                    result["dify_used"] = (
+                        result.get("dify_used", False) or r.get("dify_used", False)
+                    )
                     if r.get("handoff"):
                         result["handoff"] = r["handoff"]
 
@@ -1126,8 +1419,11 @@ class ChatService:
         reply = mask_text(_strip_think_blocks(result.get("reply") or ""))
         self._push_history(state, "assistant", reply)
         elapsed_ms = int((time.perf_counter() - started) * 1000)
-        llm_available = self.llm.is_available(db)
-        mode = "llm" if llm_available else "rule_based"
+        dify_configured = self._dify_configured()
+        dify_used = bool(result.get("dify_used"))
+        dify_required = bool(result.get("dify_required"))
+        mode = "llm" if dify_used else "rule_based"
+        degraded = dify_required and not dify_used
         self._persist(
             db,
             state,
@@ -1161,7 +1457,9 @@ class ChatService:
             "pending_intents": result.get("pending_intents") or [],
             "mode": mode,
             "service_status": {
-                "llm_available": llm_available,
-                "degraded": not llm_available,
+                "llm_available": dify_configured,
+                "dify_configured": dify_configured,
+                "dify_used": dify_used,
+                "degraded": degraded,
             },
         }

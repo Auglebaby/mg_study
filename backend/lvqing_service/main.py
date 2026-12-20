@@ -41,6 +41,7 @@ from .services.event_service import EventService
 from .services.external import ExternalClients
 from .services.handoff_service import HandoffService
 from .services.knowledge_service import KnowledgeService
+from .services.knowledge_audit import audit_knowledge_ingest
 from .services.llm_service import LlmService
 from .services.monitor_service import Monitor
 
@@ -63,11 +64,12 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     database = Database(settings)
     monitor = Monitor(settings)
     llm = LlmService(settings, monitor=monitor)
-    knowledge = KnowledgeService(settings, llm_service=llm)
+    knowledge = KnowledgeService(settings)
     customer_dify = None
     try:
         customer_dify = CustomerServiceDify(
-            get_dify_settings("DIFY_M2_CHATFLOW_API_KEY")
+            get_dify_settings("DIFY_M2_CHATFLOW_API_KEY"),
+            monitor=monitor,
         )
     except ValueError:
         logger.warning(
@@ -78,7 +80,6 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     handoff = HandoffService(settings, external)
     chat = ChatService(
         settings,
-        llm,
         knowledge,
         event,
         handoff,
@@ -102,12 +103,20 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 try:
                     # 仅在知识库为空时自动入库，避免每次启动重复切片
                     if db.query(KnowledgeBase).count() == 0:
-                        result = knowledge.ingest(db)
-                        logger.info(
-                            "知识库自动入库：%s 篇 / %s 切片",
-                            result.get("ingested_documents"),
-                            result.get("ingested_chunks"),
+                        audit = audit_knowledge_ingest(
+                            external,
+                            knowledge,
+                            with_embedding=True,
                         )
+                        if audit.get("audit_status") != "approved":
+                            logger.warning("知识库自动入库审计未批准，保持未写入")
+                        else:
+                            result = knowledge.ingest(db)
+                            logger.info(
+                                "知识库自动入库：%s 篇 / %s 切片",
+                                result.get("ingested_documents"),
+                                result.get("ingested_chunks"),
+                            )
                 except Exception as exc:  # noqa: BLE001
                     db.rollback()
                     logger.warning("知识库自动入库失败（可稍后调用 /knowledge/ingest）：%s", exc)

@@ -111,7 +111,7 @@ class HandoffCreateRequest(ApiModel):
     priority: str = "normal"
     source: str = "customer_agent"
     extra: str = ""
-    create_lead: bool = True
+    create_lead: bool = False
 
 
 class HandoffContactRequest(ApiModel):

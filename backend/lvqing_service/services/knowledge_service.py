@@ -42,9 +42,8 @@ COUNTRY_WORDS = ["新加坡", "德国", "马来西亚", "英国", "澳洲", "美
 
 
 class KnowledgeService:
-    def __init__(self, settings: Settings, llm_service=None):
+    def __init__(self, settings: Settings):
         self.settings = settings
-        self.llm_service = llm_service
         self.embedding_provider = getattr(settings, "embedding_provider", "hash")
         self.embedding_model_name = getattr(
             settings, "embedding_model_name", "BAAI/bge-small-zh-v1.5"
@@ -346,34 +345,12 @@ class KnowledgeService:
             }
             for h in hits
         ]
-        answer_text = ""
-        if (
-            self.llm_service is not None
-            and self.llm_service.is_available(db)
-        ):
-            context = "\n\n".join(
-                f"[{i+1}] {h['title']}\n{h['content']}" for i, h in enumerate(hits)
-            )
-            prompt = (
-                "请严格依据以下知识库内容回答用户问题，不要编造；若资料不足请说明。\n\n"
-                f"知识库：\n{context}\n\n用户问题：{query}"
-            )
-            res = self.llm_service.invoke(
-                db,
-                "faq",
-                [
-                    {"role": "system", "content": "你是留学机构客服，回答需准确并引用资料序号。"},
-                    {"role": "user", "content": prompt},
-                ],
-            )
-            if res.get("content") and not res.get("degraded"):
-                answer_text = res["content"]
-        if not answer_text:
-            # 抽取式回答：取最高分片段并结构化展示
-            top = hits[0]
-            answer_text = top["content"].strip()
-            if len(answer_text) > 320:
-                answer_text = answer_text[:320] + "…"
+        # Python RAG is a deterministic extraction fallback. Model generation and
+        # primary/backup switching stay in the Dify workflow.
+        top = hits[0]
+        answer_text = top["content"].strip()
+        if len(answer_text) > 320:
+            answer_text = answer_text[:320] + "…"
         latest = max((h["updated_at"] for h in hits if h["updated_at"]), default=None)
         return {
             "found": True,

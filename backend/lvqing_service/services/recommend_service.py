@@ -12,6 +12,10 @@ from .slot_service import clarify_question, missing_for_recommend
 logger = logging.getLogger("lvqing.recommend")
 
 DISCLAIMER = "以上建议仅供参考，最终录取、签证与费用以院校及官方最新政策为准。"
+COUNTRY_ALIASES = {
+    "澳大利亚": ("澳大利亚", "澳洲"),
+    "澳洲": ("澳洲", "澳大利亚"),
+}
 
 
 def _norm_target(text: str) -> str:
@@ -59,12 +63,13 @@ def recommend(
         reasons: List[str] = []
         risks: List[str] = []
 
-        if country and country in text:
+        if country:
+            country_names = COUNTRY_ALIASES.get(country, (country,))
+            if not any(name.casefold() in text.casefold() for name in country_names):
+                # 用户指定的目的国家是硬条件，不推荐明显属于其他国家的项目。
+                continue
             score += 0.35
             reasons.append(f"项目方向匹配您的意向国家「{country}」")
-        elif country:
-            score -= 0.25
-            risks.append(f"该项目未体现「{country}」方向")
 
         if education:
             target = _norm_target(row.target_audience or "")

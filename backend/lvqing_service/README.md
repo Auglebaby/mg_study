@@ -80,18 +80,20 @@ python -m uvicorn backend.lvqing_service.main:app --host 127.0.0.1 --port 8003 -
 | --- | --- | --- |
 | `DB_DSN` | 由 MYSQL_* 拼装 | 完整数据库 DSN；不填则使用 `mysql+pymysql://root:@127.0.0.1:3306/education_service` |
 | `LVQING_DB_FALLBACK` | `1` | MySQL 连接失败时是否降级 `data/lvqing_dev.db`（SQLite） |
-| `MOCK_BASE_SERVICES` | `1` | zenan 线索 / wenhao 通知 / junjie 审计走 Mock |
-| `MOCK_LLM` | `0` | 强制 LLM 走本地 Mock（离线演示/测试） |
+| `MOCK_BASE_SERVICES` | `1` | zenan 线索 / wenhao 通知 / 普通客服操作审计可走 Mock；知识库导入和重建强制真实审计 |
+| `MOCK_LLM` | `0` | M0-06 `/llm/invoke` 使用离线 Mock；不关闭 M2 客服 Dify Chatflow |
 | `LVQING_PORT` | `8003` | 服务端口（仅用于启动脚本参考） |
 | `LVQING_DATA_DIR` | `backend/lvqing_service/data` | 工单、清单、向量、降级 SQLite 的存放目录 |
-| `LVQING_AUTO_INGEST` | `1` | 启动时知识库为空则自动入库 |
-| `LVQING_AUTO_SEED` | `1` | 启动时写入默认模型/意图配置 |
+| `LVQING_AUTO_INGEST` | `0` | 显式设为 `1` 时，启动时知识库为空则先审计再尝试自动入库 |
+| `LVQING_AUTO_SEED` | `0` | 显式设为 `1` 时启动并写入默认模型/意图配置 |
 | `HUMAN_ONLINE_HOURS` | `工作日 9:00-18:00` | 人工在线时段 |
 | `KNOWLEDGE_EFFECTIVE_DATE` | `未核验` | 未单独核实来源时使用；不得把导入日期当作内容生效日期 |
 | `EMBEDDING_PROVIDER` | `hash` | 离线默认；安装可选依赖后设为 `bge_small_zh` |
 | `EMBEDDING_MODEL_NAME` | `BAAI/bge-small-zh-v1.5` | 中文本地向量模型名称 |
 | `EMBEDDING_CACHE_DIR` | `LVQING_DATA_DIR/models` | 模型缓存目录；不提交模型文件 |
 | `ZENAN_BASE_URL` / `WENHAO_BASE_URL` / `JUNJIE_BASE_URL` | `http://127.0.0.1:8002` / `8004` / `8005` | 跨组服务地址 |
+| `AUDIT_SERVICE_TOKEN` | 空 | 发送为 `X-Audit-Token`；与俊杰服务端凭证一致。知识库写入缺少此值时 fail closed |
+| `JUNJIE_AUDIT_OPERATOR_ID` | `0` | 真实员工 ID；必须大于 0，缺失时知识库写入不放行 |
 | `DIFY_API_BASE_URL` | `http://192.168.2.137/v1` | M0-06 Dify API 地址 |
 | `DIFY_APP_API_KEY` | 空 | M0-06 Dify 应用密钥，仅放在本地 `.env` |
 | `DIFY_M2_CHATFLOW_API_KEY` | 空 | M2 客服意图与知识问答 Chatflow 密钥，仅放在本地 `.env` |
@@ -162,13 +164,13 @@ python -m pytest backend/lvqing_service/tests -q
 - 统一响应：`{"code":0,"message":"ok","data":...}`；业务错误 `code != 0` 且带 HTTP 状态码。
 - 跨组调用（Mock 可关）：
   - `POST /api/wenhao/notify/send`：活动报名成功通知。
-  - `POST /api/zenan/leads`：转人工/留资沉淀线索。
-  - `POST /api/junjie/audit/check`：AI 对话触发报名/取消前的审计校验（未参与联调时 Mock 返回 approved）。
+  - 真实模式下，访客转人工只保存吕庆本地工单。员工客服请求可携带 `X-Session-Token`，由 Junqin 验证 `assistant.chat` 后，按泽楠 intake 预览、write-ops 预览、同员工明确确认和 write-ops confirm 提交；CRM 写入审计由泽楠执行。确认令牌仅在吕庆进程内存中暂存，重启后需重新预览。Mock 模式不写入真实 CRM。
+  - `POST /api/junjie/audit/check`：AI 对话报名/取消支持团队 Mock；知识库导入和向量重建必须调用真实俊杰审计服务并收到 `approved`，Mock 不放行。
 - 数据脱敏：联系方式全链路脱敏；LLM Key 永不明文返回。
-- 演示/离线：内部客服流程可通过 `MOCK_LLM=1` 使用本地模板；M0-06 的 `/llm/invoke` 始终调用 Dify，由 Dify 工作流处理模型降级。
+- 模型调用：客服知识问答、闲聊与 M0-06 `/api/lvqing/llm/invoke` 都调用各自的 Dify 工作流；主备模型及模型故障兜底在对应 Dify 工作流配置。客服回复 `mode="llm"` 表示本轮成功使用客服 Dify；`mode="rule_based"` 表示本轮走规则、知识片段或固定话术。`service_status.dify_configured`/`llm_available` 只表示已配置客户端，不是实时健康检查；`dify_used` 表示本轮是否使用，`degraded` 仅在本轮需要 Dify 但未成功使用时为 `true`。Dify 整体不可用时，Python 客服使用固定话术或本地检索规则，不切换到本地模型。`MOCK_LLM=1` 只影响 M0-06 的离线 Mock，不影响客服 Dify 状态。
 
 ## 已知边界
 
 - 向量检索使用 512 维哈希向量 + 词面重合分，未接入真实 embedding；后续可替换 `embedding.py`。
 - 工单与向量以 `data_dir` 下 JSON/JSONL 持久化，便于联调；与主库表 `ai_audit_log` 等后续可迁移。
-- 内部客服流程真实调用需要配置模型 Key 与 endpoint；M0-06 共享接口需要配置 Dify App Key。
+- Dify 客服流程需在本地 `.env` 配置对应应用 Key；模型主备凭证在 Dify 应用内配置。Python 端不保存或轮换 Dify 内的主备模型凭证。

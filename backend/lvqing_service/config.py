@@ -120,6 +120,8 @@ class Settings:
     zenan_base_url: str = "http://127.0.0.1:8002"
     wenhao_base_url: str = "http://127.0.0.1:8004"
     junjie_base_url: str = "http://127.0.0.1:8005"
+    audit_service_token: str = ""
+    junjie_audit_operator_id: int = 0
     wenhao_service_key: str = ""
     dify_base_url: str = ""
     external_timeout_seconds: float = 5.0
@@ -188,6 +190,8 @@ class Settings:
         s.zenan_base_url = os.getenv("ZENAN_BASE_URL", "http://127.0.0.1:8002")
         s.wenhao_base_url = os.getenv("WENHAO_BASE_URL", "http://127.0.0.1:8004")
         s.junjie_base_url = os.getenv("JUNJIE_BASE_URL", "http://127.0.0.1:8005")
+        s.audit_service_token = os.getenv("AUDIT_SERVICE_TOKEN", "").strip()
+        s.junjie_audit_operator_id = _env_int("JUNJIE_AUDIT_OPERATOR_ID", 0)
         s.wenhao_service_key = os.getenv("WENHAO_SERVICE_KEY", "")
         s.dify_base_url = os.getenv("DIFY_BASE_URL", "")
         s.mock_llm = _env_bool("MOCK_LLM", False)

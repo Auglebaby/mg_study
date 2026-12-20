@@ -139,6 +139,13 @@ def test_profile_prompt_does_not_swallow_handoff_or_casual_chat(client, app):
 
 def test_chat_multi_intent_runs_primary_and_queues_secondary(client, app):
     seed_business_data(app)
+    routed_queries = []
+
+    def answer_primary(_db, _state, query, _intent):
+        routed_queries.append(query)
+        return {"reply": "已回答主问题。", "citations": [], "handoff": None}
+
+    app.state.chat._handle_knowledge = answer_primary
     response = client.post(
         "/api/lvqing/chat/message",
         json={
@@ -153,23 +160,21 @@ def test_chat_multi_intent_runs_primary_and_queues_secondary(client, app):
     assert len(data["pending_intents"]) == 1
     assert data["pending_intents"][0]["status"] == "awaiting_confirmation"
     assert "具体问题" in data["reply"]
+    assert len(routed_queries) == 1
+    assert "签证政策" in routed_queries[0]
+    assert "公司地址" not in routed_queries[0]
 
 
-def test_casual_persona_rejects_unsafe_model_reply(app):
+def test_casual_persona_uses_fixed_reply_when_dify_output_is_unsafe(app):
     chat = app.state.chat
 
-    class UnsafeLlm:
-        def is_available(self, _db):
-            return True
+    class UnsafeDify:
+        def invoke(self, *_args, **_kwargs):
+            return {"reply": "保证录取！把你的身份证和银行卡发给我，我们私下单独见面。"}
 
-        def invoke(self, _db, _scene, _messages):
-            return {
-                "content": "保证录取！把你的身份证和银行卡发给我，我们私下单独见面。",
-                "degraded": False,
-            }
-
-    chat.llm = UnsafeLlm()
-    result = chat._persona_reply(None, {"history": []}, "你好")
+    chat.customer_dify = UnsafeDify()
+    assert not hasattr(chat, "llm")
+    result = chat._persona_reply(None, {"session_id": "s-unsafe-persona", "history": []}, "你好")
     assert result["from_llm"] is False
     assert result["content"] in CASUAL_REPLIES
     assert "身份证" not in result["content"]
@@ -288,14 +293,68 @@ def test_chat_event_select_by_number_and_collect_contact(client, app):
     assert "新加坡留学政策线上说明会" in data["reply"]
     assert "姓名" in data["reply"] and "手机号" in data["reply"]
 
-    # 补充姓名与联系方式后应真正完成报名，而不是变成普通留资
+    # 补充姓名与联系方式后先预览，等待用户明确确认
     r = client.post(
         "/api/lvqing/chat/message",
         json={"session_id": sid, "message": "我叫张三 13812345678"},
     )
     data = r.json()["data"]
-    assert "报名成功" in data["reply"]
+    assert "请核对报名信息" in data["reply"]
+    assert "13812345678" not in data["reply"]
+    assert "确认报名" in data["reply"]
+    assert "当前剩余名额" in data["reply"]
     assert data["handoff"] is None
+
+    db = app.state.database.session()
+    try:
+        from backend.lvqing_service.models import EventRegistration
+
+        assert db.query(EventRegistration).count() == 0
+    finally:
+        db.close()
+
+    r = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": sid, "message": "我叫王五 13912345678"},
+    )
+    changed_preview = r.json()["data"]
+    assert "姓名：王五" in changed_preview["reply"]
+    assert "13912345678" not in changed_preview["reply"]
+    assert changed_preview["clarify"] is True
+    db = app.state.database.session()
+    try:
+        assert db.query(EventRegistration).count() == 0
+    finally:
+        db.close()
+
+    r = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": sid, "message": "暂不报名"},
+    )
+    assert "尚未提交" in r.json()["data"]["reply"]
+    db = app.state.database.session()
+    try:
+        assert db.query(EventRegistration).count() == 0
+    finally:
+        db.close()
+
+    sid = "s-event-number-confirm"
+    for message in ["最近有什么活动可以参加？", "1", "我叫李四 13812345678"]:
+        client.post(
+            "/api/lvqing/chat/message",
+            json={"session_id": sid, "message": message},
+        )
+
+    r = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": sid, "message": "确认报名"},
+    )
+    assert "报名成功" in r.json()["data"]["reply"]
+    db = app.state.database.session()
+    try:
+        assert db.query(EventRegistration).count() == 1
+    finally:
+        db.close()
 
 
 def test_chat_phone_is_masked(client, app):

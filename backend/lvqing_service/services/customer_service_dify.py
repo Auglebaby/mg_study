@@ -24,11 +24,43 @@ class CustomerServiceDify:
         self,
         settings: DifySettings,
         transport: httpx.BaseTransport | None = None,
+        monitor=None,
     ) -> None:
         self.settings = settings
         self.transport = transport
+        self.monitor = monitor
 
     def invoke(
+        self,
+        query: str,
+        *,
+        session_id: str,
+        conversation_id: str | None = None,
+    ) -> dict[str, Any]:
+        started_at = time.monotonic()
+        success = False
+        timed_out = False
+        try:
+            result = self._invoke(query, session_id=session_id, conversation_id=conversation_id)
+            success = True
+            return result
+        except CustomerDifyError as exc:
+            timed_out = "超时" in str(exc)
+            raise
+        finally:
+            if self.monitor is not None:
+                self.monitor.record_llm_event(
+                    {
+                        "type": "call",
+                        "scene": "m2_customer_service",
+                        "model": "dify_customer_chatflow",
+                        "success": success,
+                        "timeout": timed_out,
+                        "latency_ms": round((time.monotonic() - started_at) * 1000, 2),
+                    }
+                )
+
+    def _invoke(
         self,
         query: str,
         *,
@@ -121,6 +153,13 @@ class CustomerServiceDify:
                 "version": resource.get("document_version"),
                 "effective_date": None,
             }
+            doc_metadata = resource.get("doc_metadata")
+            if not isinstance(doc_metadata, dict):
+                doc_metadata = {}
+            for field in ("effective_date", "updated_at"):
+                value = resource.get(field) or doc_metadata.get(field)
+                if isinstance(value, str) and value.strip():
+                    citation[field] = value.strip()
             if isinstance(resource.get("score"), (int, float)):
                 citation["score"] = float(resource["score"])
             citations.append(citation)

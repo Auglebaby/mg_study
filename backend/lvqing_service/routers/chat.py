@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 from ..deps import get_db, ok
@@ -18,12 +18,30 @@ router = APIRouter(prefix="/api/lvqing/chat", tags=["客服对话"])
 def chat_message(req: ChatRequest, request: Request, db: Session = Depends(get_db)):
     chat = request.app.state.chat
     session_id = (req.session_id or uuid.uuid4().hex[:32]).strip()
+    session_token = (request.headers.get("X-Session-Token") or "").strip()
+    operator_context = None
+    if session_token:
+        # Never infer staff identity from ChatRequest.user_id, and never persist the token.
+        from backend.shared.auth_client import verify_context
+
+        verified = verify_context(
+            session_token, required_permission="assistant.chat", include_profile=False
+        )
+        identity = verified.get("identity") or {}
+        role = identity.get("role_code")
+        if role not in {"employee", "manager", "admin"}:
+            raise HTTPException(status_code=403, detail="仅员工身份可发起 CRM 线索预览")
+        operator_id = identity.get("user_id")
+        if not isinstance(operator_id, int) or operator_id < 1:
+            raise HTTPException(status_code=403, detail="员工身份信息无效")
+        operator_context = {"operator_id": operator_id, "operator_role": role}
     result = chat.handle_message(
         db,
         session_id,
         req.message,
         user_id=req.user_id,
         channel=req.channel,
+        operator_context=operator_context,
     )
     return ok(result)
 
@@ -34,34 +52,30 @@ def chat_history(
     request: Request,
     limit: int = Query(default=30, ge=1, le=200),
 ):
-    messages = request.app.state.chat.get_history(session_id, limit)
-    source = "memory"
-    if not messages:
-        source = "database"
-        db = request.app.state.database.session()
-        try:
-            rows = (
-                db.query(ChatMessage)
-                .filter(ChatMessage.session_id == session_id)
-                .order_by(ChatMessage.id.desc())
-                .limit(limit)
-                .all()
-            )
-            rows.reverse()
-            messages = [
-                {
-                    "role": r.role,
-                    "content": mask_text(r.content),
-                    "intent_code": r.intent_code,
-                    "create_time": r.create_time.isoformat(sep=" ", timespec="seconds")
-                    if r.create_time
-                    else None,
-                }
-                for r in rows
-            ]
-        finally:
-            db.close()
-    return ok({"session_id": session_id, "messages": messages, "source": source})
+    db = request.app.state.database.session()
+    try:
+        rows = (
+            db.query(ChatMessage)
+            .filter(ChatMessage.session_id == session_id)
+            .order_by(ChatMessage.id.desc())
+            .limit(limit)
+            .all()
+        )
+        rows.reverse()
+        messages = [
+            {
+                "role": row.role,
+                "content": mask_text(row.content),
+                "intent_code": row.intent_code,
+                "create_time": row.create_time.isoformat(sep=" ", timespec="seconds")
+                if row.create_time
+                else None,
+            }
+            for row in rows
+        ]
+    finally:
+        db.close()
+    return ok({"session_id": session_id, "messages": messages, "source": "database"})
 
 
 @router.delete("/session/{session_id}")
