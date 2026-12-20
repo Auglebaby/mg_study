@@ -12,7 +12,7 @@ import { DEMO_NOTICE, createDemoReportStore, isDemoMode, resetDemoSeed, setDemoM
 const API_ROOT = '/api/junjie/report';
 const INTEGRATION_ROOT = '/api/junjie/ui/integration';
 const WORKBENCH_SESSION_KEY = 'workbench:session';
-const REPORT_UI_VERSION = 'junjie.m5-06.ui.v1';
+const REPORT_UI_VERSION = 'junjie.m5-06.ui.v2';
 
 export const REPORT_TYPES = Object.freeze({
   daily_summary: '员工日报汇总',
@@ -29,6 +29,20 @@ export const REPORT_FILTERS = Object.freeze([
   { value: 'failed', label: '生成失败' },
 ]);
 
+export const AI_DRAFT_TYPES = Object.freeze([
+  { value: 'customer_ops', code: 'M5-01', defaultDate: '2026-11-18', periodHint: '按观察日所在自然月统计' },
+  { value: 'daily_summary', code: 'M5-02', defaultDate: '2026-11-02', periodHint: '按观察日当日统计' },
+  { value: 'weekly_summary', code: 'M5-03', defaultDate: '2026-11-08', periodHint: '按观察日所在自然周统计' },
+  { value: 'complaint_weekly', code: 'M5-05', defaultDate: '2026-11-29', periodHint: '按观察日所在自然周统计' },
+]);
+
+export const AI_DRAFT_TYPE_LABELS = Object.freeze({
+  customer_ops: '全域客户经营分析',
+  daily_summary: '员工日报汇总',
+  weekly_summary: '员工日报周汇总',
+  complaint_weekly: '投诉处理周报',
+});
+
 const STAGE_LABELS = Object.freeze({
   formal: '正式版 · 当前',
   formal_history: '正式版 · 历史',
@@ -38,11 +52,13 @@ const STAGE_LABELS = Object.freeze({
 });
 
 export class RequestError extends Error {
-  constructor(message, { status = 0, code = null } = {}) {
+  constructor(message, { status = 0, code = null, data = null, serverMessage = '' } = {}) {
     super(message);
     this.name = 'RequestError';
     this.status = status;
     this.code = code;
+    this.data = data;
+    this.serverMessage = serverMessage || message;
   }
 }
 
@@ -165,12 +181,105 @@ function errorFromPayload(payload, status) {
   if (status === 401) message = '登录状态已失效，请重新登录工作台。';
   else if (status === 403 || payload?.code === 4003) message = '当前账号无权执行该操作。';
   else if (payload?.message) message = cleanText(payload.message, 180) || message;
-  return new RequestError(message, { status, code: payload?.code ?? null });
+  return new RequestError(message, {
+    status,
+    code: payload?.code ?? null,
+    data: payload?.data && typeof payload.data === 'object' ? payload.data : null,
+    serverMessage: cleanText(payload?.message, 500),
+  });
 }
 
 export function formatError(error) {
   if (error instanceof RequestError) return error.message;
   return '操作未完成，请稍后重试。';
+}
+
+export function isAiDraftReport(report = {}) {
+  return report?.trigger_source === 'ai_draft';
+}
+
+export function validateAiDraftDate(value) {
+  const text = String(value || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+  const parsed = new Date(`${text}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === text;
+}
+
+export function auditStatusLabel(status) {
+  const key = cleanText(status, 30).toLowerCase();
+  return ({ approved: '已通过', pending: '待审核', rejected: '已拒绝', denied: '已拒绝', blocked: '已拦截' })[key] || cleanText(key, 30) || '未提供';
+}
+
+export function aiRunFromReport(report = {}) {
+  const candidates = [report?.ai_run, report?.report_content?.ai_run, report?.report_content?.ai_report?.ai_run];
+  return candidates.find((item) => item && typeof item === 'object') || null;
+}
+
+/**
+ * 把真实接口或演示 store 的失败转为可直接展示的文案。
+ * 只展示错误体中的结构化状态，不把任何上游原文写入页面。
+ */
+export function aiFailureDetails(error, { demoMode = false } = {}) {
+  const data = error?.data && typeof error.data === 'object' ? error.data : {};
+  const run = data.ai_run && typeof data.ai_run === 'object' ? data.ai_run : null;
+  const audit = data.audit && typeof data.audit === 'object'
+    ? data.audit
+    : (run?.audit && typeof run.audit === 'object' ? run.audit : null);
+  const status = Number(error?.status) || 0;
+  const code = error?.code ?? (error instanceof RequestError ? error.code : null);
+  const message = cleanText(error?.serverMessage || (error instanceof RequestError ? error.message : ''), 500);
+  const demoHint = demoMode ? '（演示模拟，未调用真实服务）' : '';
+  if (status === 401) {
+    return { kind: 'auth', title: '登录状态已失效', detail: '请重新登录工作台后再生成 AI 草稿。', notice: '登录状态已失效，请重新登录工作台。' };
+  }
+  if (audit || data.ai_verified === true || run) {
+    const auditStatus = cleanText(audit?.audit_status, 30).toLowerCase();
+    if (auditStatus && auditStatus !== 'approved') {
+      return {
+        kind: 'blocked',
+        title: '独立审计未放行，草稿未保存',
+        detail: `${demoMode ? '演示模拟：' : ''}AI 内容已生成并通过结构与引用校验，但独立审计没有明确批准，因此未写入报告列表。`,
+        notice: '独立审计未放行，本次 AI 草稿未保存。',
+        audit,
+        run,
+      };
+    }
+    return {
+      kind: 'validation',
+      title: 'AI 草稿未保存',
+      detail: message || `保存前的校验或审计未通过，本次草稿未写入。${demoHint}`,
+      notice: 'AI 草稿未保存，请查看失败说明。',
+      audit,
+      run,
+    };
+  }
+  if (data.draft_saved === false && (data.workflow_run_id || data.ai_run || /校验/.test(message))) {
+    return {
+      kind: 'validation',
+      title: 'AI 内容未通过校验，草稿未保存',
+      detail: `${message || '服务端未接受工作流返回的内容，请稍后重试。'}${demoHint}`,
+      notice: 'AI 草稿未通过校验，未保存。',
+      audit,
+      run,
+    };
+  }
+  if (/尚未配置|未配置/.test(message)) {
+    return {
+      kind: 'config',
+      title: 'AI 草稿服务尚未配置',
+      detail: '服务端缺少 Dify 应用配置，请联系管理员；本次没有生成或保存草稿。',
+      notice: 'AI 草稿服务尚未配置，未保存草稿。',
+    };
+  }
+  if (code === 4003 || status === 403) {
+    return { kind: 'forbidden', title: '当前无法生成 AI 草稿', detail: message || '当前账号没有生成该类报告的权限。', notice: message || '当前无法生成 AI 草稿。' };
+  }
+  return {
+    kind: 'error',
+    title: '生成未完成，草稿未保存',
+    detail: message || '报告服务暂时未能完成请求，请稍后重试。',
+    notice: message || '生成未完成，草稿未保存。',
+  };
 }
 
 function currentToken() {
@@ -261,6 +370,9 @@ async function requestLocal(store, path, { method = 'GET', body } = {}) {
     if ((match = /^\/reports\/(\d+)\/rerun$/.exec(pathname)) && verb === 'POST') {
       return store.rerunReport(Number(match[1]));
     }
+    if (pathname === '/ai-drafts' && verb === 'POST') {
+      return store.generateAiDraft(body || {});
+    }
     if (/^\/reports\/\d+\/export$/.test(pathname)) {
       throw new RequestError('答辩演示模式不生成 PDF / Excel 文件；需要导出时请切换到真实数据。', { status: 409 });
     }
@@ -275,7 +387,13 @@ async function requestLocal(store, path, { method = 'GET', body } = {}) {
     }
   } catch (error) {
     if (error instanceof RequestError) throw error;
-    throw new RequestError(cleanText(error?.message || '演示操作未完成，请重试。', 180), { status: 409 });
+    const message = cleanText(error?.message || '演示操作未完成，请重试。', 500);
+    throw new RequestError(message, {
+      status: 409,
+      code: error?.code ?? null,
+      data: error?.data ?? null,
+      serverMessage: message,
+    });
   }
   throw new RequestError('答辩演示模式暂不支持该操作。', { status: 404 });
 }
@@ -287,9 +405,27 @@ function ensureStyle() {
   if (document.querySelector('link[data-junjie-report-center]')) return;
   const link = document.createElement('link');
   link.rel = 'stylesheet';
-  link.href = `${INTEGRATION_ROOT}/report-center.css`;
+  link.href = `${INTEGRATION_ROOT}/report-center.css?v=${encodeURIComponent(REPORT_UI_VERSION)}`;
   link.dataset.junjieReportCenter = REPORT_UI_VERSION;
   document.head.append(link);
+}
+
+function pauseWithSignal(milliseconds, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, milliseconds);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 /**
@@ -317,7 +453,11 @@ export function reportCenter(root, ctx = {}) {
   let contentElement;
   let reportsTab;
   let schedulesTab;
+  let aiTab;
   let noticeId = 0;
+  let aiRequestController = null;
+  let aiSeq = 0;
+  let aiElapsedTimer = null;
 
   const state = {
     view: 'reports',
@@ -338,6 +478,12 @@ export function reportCenter(root, ctx = {}) {
     schedulesTotal: 0,
     schedulesLoading: false,
     schedulesError: '',
+    aiType: 'daily_summary',
+    aiDates: Object.fromEntries(AI_DRAFT_TYPES.map((item) => [item.value, item.defaultDate])),
+    aiOutcome: 'approved',
+    aiRunning: false,
+    aiElapsed: 0,
+    aiFailure: null,
     notice: { text: '', kind: 'info' },
   };
   let reportSeq = 0;
@@ -382,8 +528,11 @@ export function reportCenter(root, ctx = {}) {
     }
   }
 
-  function stamp(stage) {
+  function stamp(stage, { aiDraft = false } = {}) {
     const known = ['formal', 'formal_history', 'draft', 'failed', 'generating'].includes(stage);
+    if (aiDraft) {
+      return node('span', { class: 'jj-badge jj-badge-ai-draft', dataset: { stage: 'ai-draft' } }, 'AI 草稿 · 非正式');
+    }
     return node('span', { class: `jj-badge jj-badge-${known ? stage : 'neutral'}`, dataset: { stage } }, stageLabel(stage));
   }
 
@@ -453,12 +602,14 @@ export function reportCenter(root, ctx = {}) {
   function paintTabs() {
     reportsTab.setAttribute('aria-selected', String(state.view === 'reports'));
     schedulesTab.setAttribute('aria-selected', String(state.view === 'schedules'));
+    aiTab.setAttribute('aria-selected', String(state.view === 'ai'));
   }
 
   function paintContent() {
     if (signal.aborted) return;
-    contentElement.setAttribute('aria-labelledby', state.view === 'reports' ? 'jj-tab-reports' : 'jj-tab-schedules');
+    contentElement.setAttribute('aria-labelledby', state.view === 'reports' ? 'jj-tab-reports' : state.view === 'ai' ? 'jj-tab-ai' : 'jj-tab-schedules');
     if (state.view === 'schedules') contentElement.replaceChildren(renderSchedules());
+    else if (state.view === 'ai') contentElement.replaceChildren(renderAiDraft());
     else if (state.selectedId !== null) contentElement.replaceChildren(renderDetail());
     else contentElement.replaceChildren(renderReportList());
   }
@@ -535,7 +686,7 @@ export function reportCenter(root, ctx = {}) {
           node('td', { class: 'jj-title-cell', dataset: { label: '报告' } }, reportDisplayTitle(report)),
           node('td', { dataset: { label: '类型' } }, typeLabel(report.report_type)),
           node('td', { dataset: { label: '统计周期' } }, reportPeriod(report)),
-          node('td', { dataset: { label: '状态' } }, stamp(stage)),
+          node('td', { dataset: { label: '状态' } }, stamp(stage, { aiDraft: isAiDraftReport(report) })),
           node('td', { dataset: { label: '版本' } }, version),
           node('td', { class: 'jj-action-cell' }, open),
         ),
@@ -706,6 +857,32 @@ export function reportCenter(root, ctx = {}) {
     return node('details', { class: 'jj-caliber', dataset: { section: 'caliber' } }, node('summary', {}, '统计口径、公式与来源表'), body);
   }
 
+  function renderAiRunRecord(detail) {
+    const run = aiRunFromReport(detail);
+    if (!run) return null;
+    const validation = run.validation && typeof run.validation === 'object' ? run.validation : {};
+    const audit = run.audit && typeof run.audit === 'object' ? run.audit : {};
+    const entries = [
+      ['工作流运行 ID', cleanText(run.workflow_run_id, 120) || '未提供'],
+      ['主生成模型', cleanText(run.primary_model, 100) || '未提供'],
+      ['结构与引用校验', validation.passed === true ? '已通过；数字声明未逐项复算' : '未提供通过结论'],
+      ['独立审计结论', auditStatusLabel(audit.audit_status)],
+      ['审计模型', cleanText(audit.audit_model, 100) || '未提供'],
+      ['审计风险级别', cleanText(audit.risk_level, 40) || '未提供'],
+      ['审计记录 ID', audit.audit_log_id !== undefined && audit.audit_log_id !== null ? cleanText(audit.audit_log_id, 40) : '未提供'],
+      ['审计说明', cleanText(audit.audit_reason, 260) || '未提供'],
+    ];
+    return node(
+      'section',
+      { class: 'jj-ai-run-record', dataset: { section: 'ai-run-record' } },
+      node('div', { class: 'jj-ai-run-head' }, node('h4', {}, 'AI 生成与审核记录'), node('span', { class: 'jj-chip' }, detail.demo ? '演示模拟 · 非真实审计' : '服务端保存的审核信息')),
+      node('dl', { class: 'jj-ai-run-grid' }, ...entries.map(([label, value]) => node('div', {}, node('dt', {}, label), node('dd', {}, value)))),
+      node('p', { class: 'jj-hint' }, detail.demo
+        ? '以上是浏览器内的演示流程记录，不来自 Dify 或独立审计服务。'
+        : '页面只展示服务端随草稿保存的生成与审核记录；数字声明尚未逐项独立复算。'),
+    );
+  }
+
   function renderDetail() {
     const view = node('section', { class: 'jj-view jj-detail', 'aria-label': '报告详情' });
     const back = button('← 返回报告列表', { class: 'jj-btn jj-btn-small jj-btn-quiet jj-back', onclick: backToList });
@@ -720,8 +897,12 @@ export function reportCenter(root, ctx = {}) {
     }
     const detail = state.detail;
     const stage = stageOf(detail);
-    const permissions = detail.permissions || {};
-    const version = Number(detail.is_formal) === 1 && detail.version_no ? `正式 v${detail.version_no}` : '草稿 · 未分配正式版本';
+    const aiDraft = isAiDraftReport(detail);
+    // AI 草稿只供人工审阅：即使后端对日报返回 can_confirm，也不在工作台提供正式化、重跑或导出。
+    const permissions = aiDraft ? {} : (detail.permissions || {});
+    const version = aiDraft
+      ? 'AI 草稿 · 未分配正式版本'
+      : Number(detail.is_formal) === 1 && detail.version_no ? `正式 v${detail.version_no}` : '草稿 · 未分配正式版本';
     const actions = node('div', { class: 'jj-actions', dataset: { section: 'detail-actions' } });
     let confirmButton = null;
     let rerunButton = null;
@@ -764,7 +945,7 @@ export function reportCenter(root, ctx = {}) {
           'div',
           { class: 'jj-detail-title' },
           node('h3', {}, reportDisplayTitle(detail)),
-          node('div', { class: 'jj-badges' }, stamp(stage), Number(detail.is_formal) === 1 && Number(detail.is_current) !== 1 ? node('span', { class: 'jj-badge jj-badge-neutral' }, '历史版本') : null),
+          node('div', { class: 'jj-badges' }, stamp(stage, { aiDraft }), Number(detail.is_formal) === 1 && Number(detail.is_current) !== 1 ? node('span', { class: 'jj-badge jj-badge-neutral' }, '历史版本') : null),
         ),
         node(
           'dl',
@@ -779,8 +960,13 @@ export function reportCenter(root, ctx = {}) {
         actions.childNodes.length ? actions : null,
       ),
     );
+    const aiRecord = aiDraft ? renderAiRunRecord(detail) : null;
+    if (aiRecord) view.append(aiRecord);
     if (!actions.childNodes.length) {
-      if (stage === 'formal') view.append(node('p', { class: 'jj-note' }, '当前报告已归档，此账号可查看；确认、重跑和导出入口由服务端权限决定。'));
+      if (aiDraft) view.append(node('p', { class: 'jj-note jj-note-ai' }, demoMode
+        ? '这是答辩演示模式下模拟生成的 AI 草稿，只保存在当前页面内存中，未调用工作流、未写入数据库。刷新后恢复初始演示数据。'
+        : '这是一份由 AI 工作流生成的预览草稿，已保存为非正式记录，仅供人工审阅。本页不提供确认、正式化、重新生成或导出入口；需要正式报告时，请由管理员在权限范围内走正式报告流程。'));
+      else if (stage === 'formal') view.append(node('p', { class: 'jj-note' }, '当前报告已归档，此账号可查看；确认、重跑和导出入口由服务端权限决定。'));
       else if (stage === 'draft' && detail.status === 'completed') view.append(node('p', { class: 'jj-note' }, '这份草稿当前为只读。后端目前只为“员工日报汇总”开放确认与重跑；其他报告类型可继续查看已有内容。'));
       else if (stage === 'failed') view.append(node('p', { class: 'jj-note jj-note-warn' }, '本次报告生成失败，没有可导出的正式内容。可返回列表查看其它报告。'));
       else if (stage === 'generating') view.append(node('p', { class: 'jj-note' }, demoMode ? '这是用于展示版式的“生成中”演示状态，不会真正完成后台任务。' : '报告仍在生成中，完成后可回到列表刷新查看。'));
@@ -908,6 +1094,265 @@ export function reportCenter(root, ctx = {}) {
         if (error?.name !== 'AbortError') setNotice(formatError(error), 'error');
       }
     });
+  }
+
+  function clearAiElapsedTimer() {
+    if (aiElapsedTimer !== null) {
+      clearInterval(aiElapsedTimer);
+      aiElapsedTimer = null;
+    }
+  }
+
+  function renderAiFailure(failure) {
+    const issue = failure && typeof failure === 'object' ? failure : {};
+    const run = issue.run && typeof issue.run === 'object' ? issue.run : null;
+    const audit = issue.audit && typeof issue.audit === 'object' ? issue.audit : null;
+    const card = node('section', {
+      class: `jj-ai-result jj-ai-result-${cleanText(issue.kind, 24) || 'error'}`,
+      role: 'alert',
+      dataset: { section: 'ai-result', status: cleanText(issue.kind, 24) || 'error' },
+      'aria-live': 'assertive',
+    });
+    card.append(node('strong', {}, cleanText(issue.title, 100) || 'AI 草稿未生成'), node('p', {}, cleanText(issue.detail, 500) || '本次没有保存草稿，请稍后重试。'));
+    if (run || audit) {
+      const validation = run?.validation && typeof run.validation === 'object' ? run.validation : {};
+      const auditStatus = audit?.audit_status;
+      card.append(
+        node(
+          'div',
+          { class: 'jj-ai-checks', 'aria-label': '本次 AI 草稿处理状态' },
+          node('span', { class: 'jj-ai-check is-done' }, '内容生成 · 已返回'),
+          node('span', { class: `jj-ai-check ${validation.passed === true ? 'is-done' : 'is-stop'}` }, `结构与引用校验 · ${validation.passed === true ? '通过' : '结果未提供'}`),
+          node('span', { class: 'jj-ai-check is-stop' }, `独立审计 · ${auditStatusLabel(auditStatus)}`),
+          node('span', { class: 'jj-ai-check is-pending' }, '草稿保存 · 未保存'),
+        ),
+      );
+      const details = [];
+      if (run?.workflow_run_id) details.push(['工作流运行 ID', cleanText(run.workflow_run_id, 120)]);
+      if (run?.primary_model) details.push(['主生成模型', cleanText(run.primary_model, 100)]);
+      if (audit?.audit_model) details.push(['审计模型', cleanText(audit.audit_model, 100)]);
+      if (audit?.risk_level) details.push(['审计风险级别', cleanText(audit.risk_level, 40)]);
+      if (audit?.audit_log_id !== undefined && audit?.audit_log_id !== null) details.push(['审计记录 ID', cleanText(audit.audit_log_id, 40)]);
+      if (audit?.audit_reason) details.push(['审计说明', cleanText(audit.audit_reason, 260)]);
+      if (details.length) {
+        card.append(node('dl', { class: 'jj-ai-failure-meta' }, ...details.map(([label, value]) => node('div', {}, node('dt', {}, label), node('dd', {}, value)))));
+      }
+      card.append(node('p', { class: 'jj-hint' }, demoMode ? '以上为演示模拟状态：未调用 Dify、未触发独立审计、未写入数据库。' : '以上仅展示已返回的失败状态；本次没有生成可加入报告列表的草稿，可直接人工重试。'));
+    }
+    return card;
+  }
+
+  function renderAiDraft() {
+    const selected = AI_DRAFT_TYPES.find((item) => item.value === state.aiType) || AI_DRAFT_TYPES[1];
+    const typeName = AI_DRAFT_TYPE_LABELS[selected.value];
+    const view = node('section', { class: 'jj-view jj-ai-view', 'aria-labelledby': 'jj-ai-heading', dataset: { section: 'ai-draft' } });
+    view.append(
+      node(
+        'div',
+        { class: 'jj-section-head' },
+        node('div', {}, node('h3', { id: 'jj-ai-heading' }, 'AI 草稿生成'), node('span', { class: 'jj-count' }, `4 类通用报告 · ${selected.code}`)),
+        state.aiRunning ? node('span', { class: 'jj-ai-status-live' }, demoMode ? '演示模拟中' : '工作流处理中') : null,
+      ),
+      node('p', { class: 'jj-note' }, demoMode
+        ? '当前是答辩演示模式：AI 草稿由浏览器按随机种子模拟生成，流程和状态仅用于展示，不调用 Dify、不触发独立审计，也不写入数据库。'
+        : '选择一个已发布的通用报告工作流和观察日。服务端会调用 Dify、校验结构与引用，并在独立审计明确批准后仅保存为非正式 AI 草稿。本页不提供 AI 草稿的正式化、重跑或导出。'),
+      node(
+        'ol',
+        { class: 'jj-ai-steps', 'aria-label': 'AI 草稿处理流程' },
+        ...['服务端取数', '模型生成', '结构与引用校验', '独立审计后保存'].map((label, index) => node('li', {}, node('span', { class: 'jj-ai-step-index' }, String(index + 1).padStart(2, '0')), node('strong', {}, label))),
+      ),
+    );
+    const form = node('form', { class: 'jj-ai-form', novalidate: 'novalidate' });
+    const fieldset = node('fieldset', { class: 'jj-ai-fieldset', disabled: state.aiRunning ? 'disabled' : null });
+    fieldset.append(
+      node('legend', {}, '选择报告与观察日'),
+      node(
+        'div',
+        { class: 'jj-ai-types', role: 'group', 'aria-label': '可生成的报告类型' },
+        ...AI_DRAFT_TYPES.map((item) => button(
+          node(
+            'span',
+            { class: 'jj-ai-type-copy' },
+            node('span', { class: 'jj-ai-type-top' }, node('span', { class: 'jj-ai-code' }, item.code), node('strong', {}, AI_DRAFT_TYPE_LABELS[item.value])),
+            node('span', { class: 'jj-ai-type-hint' }, item.periodHint),
+          ),
+          {
+            class: 'jj-ai-type',
+            dataset: { action: 'ai-type', aiType: item.value },
+            'aria-pressed': String(state.aiType === item.value),
+            onclick: () => {
+              if (state.aiRunning) return;
+              state.aiType = item.value;
+              state.aiFailure = null;
+              paintContent();
+              contentElement.querySelector(`[data-action="ai-type"][data-ai-type="${item.value}"]`)?.focus();
+            },
+          },
+        )),
+      ),
+      node(
+        'div',
+        { class: 'jj-ai-inputs' },
+        node(
+          'label',
+          { class: 'jj-ai-date' },
+          node('span', {}, '观察日'),
+          node('input', {
+            type: 'date',
+            required: 'required',
+            value: state.aiDates[selected.value],
+            dataset: { action: 'ai-date' },
+            'aria-describedby': 'jj-ai-date-hint',
+            oninput: (event) => { state.aiDates[selected.value] = event.currentTarget.value; },
+          }),
+          node('small', { id: 'jj-ai-date-hint' }, `${selected.periodHint}；实际统计周期由服务端确定。`),
+        ),
+        demoMode ? node(
+          'label',
+          { class: 'jj-ai-outcome' },
+          node('span', {}, '演示结果'),
+          node(
+            'select',
+            {
+              value: state.aiOutcome,
+              dataset: { action: 'ai-demo-outcome' },
+              onchange: (event) => { state.aiOutcome = event.target.value === 'audit_pending' ? 'audit_pending' : 'approved'; },
+            },
+            node('option', { value: 'approved', selected: state.aiOutcome === 'approved' ? 'selected' : null }, '校验通过、审计放行并模拟保存'),
+            node('option', { value: 'audit_pending', selected: state.aiOutcome === 'audit_pending' ? 'selected' : null }, '独立审计未通过、不保存（失败示范）'),
+          ),
+          node('small', {}, '只影响浏览器内演示，不会触发真实模型或写库。'),
+        ) : node('div', { class: 'jj-ai-origin' }, node('strong', {}, '服务端配置'), node('span', {}, 'Dify 应用 API Key 仅保存在后端，浏览器不会读取或保存密钥。')),
+      ),
+    );
+    const generateButton = button(state.aiRunning ? '正在生成…' : (demoMode ? '模拟生成 AI 草稿' : '生成 AI 草稿'), {
+      class: 'jj-btn jj-btn-primary jj-ai-submit',
+      type: 'submit',
+      disabled: state.aiRunning ? 'disabled' : null,
+      'aria-busy': state.aiRunning ? 'true' : null,
+      dataset: { action: 'generate-ai-draft' },
+    });
+    fieldset.append(
+      node(
+        'div',
+        { class: 'jj-ai-form-footer' },
+        node('p', { class: 'jj-hint' }, demoMode
+          ? `本次将模拟：${selected.code}「${typeName}」。生成后可直接查看 AI 草稿与演示审计记录。`
+          : `本次将真实调用 ${selected.code}「${typeName}」工作流。模型调用可能产生等待或用量；只有返回内容通过校验且独立审计批准，才会新增一条 AI 草稿。`),
+        generateButton,
+      ),
+    );
+    form.append(fieldset);
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      submitAiDraft(generateButton);
+    });
+    view.append(form);
+    if (state.aiRunning) {
+      view.append(
+        node(
+          'div',
+          { class: 'jj-ai-progress', role: 'status', 'aria-live': 'polite' },
+          node('span', { class: 'jj-ai-spinner', 'aria-hidden': 'true' }),
+          node(
+            'div',
+            {},
+            node('strong', {}, demoMode ? '演示模拟正在生成并校验…' : '正在调用已发布工作流并校验…'),
+            node('p', {}, demoMode ? '由浏览器在本地模拟，约一秒后返回演示结果，不会访问真实 AI 服务。' : '暂时只显示等待时间，不推断具体推理阶段；若校验或审计未通过，报告不会保存。'),
+            node('small', {}, '已等待 ', node('span', { 'data-ai-elapsed': 'elapsed' }, String(state.aiElapsed)), ' 秒'),
+          ),
+        ),
+      );
+    }
+    if (state.aiFailure) view.append(renderAiFailure(state.aiFailure));
+    return view;
+  }
+
+  async function submitAiDraft(trigger) {
+    if (state.aiRunning) return;
+    const selected = AI_DRAFT_TYPES.find((item) => item.value === state.aiType) || AI_DRAFT_TYPES[1];
+    const date = String(state.aiDates[selected.value] || '');
+    if (!validateAiDraftDate(date)) {
+      setNotice('请填写有效的观察日（YYYY-MM-DD）。', 'error');
+      contentElement.querySelector('[data-action="ai-date"]')?.focus();
+      return;
+    }
+    const typeName = AI_DRAFT_TYPE_LABELS[selected.value];
+    const simulatedFailure = demoMode && state.aiOutcome !== 'approved';
+    const ok = await confirmAction({
+      title: demoMode ? '模拟生成一份 AI 草稿？' : '调用 Dify 生成 AI 草稿？',
+      body: demoMode
+        ? `将在当前浏览器内模拟运行 ${selected.code}「${typeName}」，观察日为 ${date}。${simulatedFailure ? '本次演示选择“独立审计未通过”，只展示拦截过程，不会把草稿加入报告列表。' : '本次演示会模拟校验通过、审计批准，并把一份随机 AI 草稿保存到当前页面内存。'}不会调用 Dify、独立审计或真实数据库。`
+        : `将使用服务端配置的已发布工作流生成 ${selected.code}「${typeName}」，观察日为 ${date}。只有模型输出通过结构与引用校验且独立审计明确批准，才会保存为非正式 AI 草稿；不会生成正式报告。本次操作会真实调用模型服务。`,
+      confirmLabel: demoMode ? '开始演示模拟' : '确认调用并生成',
+      tone: 'primary',
+    });
+    if (!ok || signal.aborted) return;
+    const seq = ++aiSeq;
+    const controller = new AbortController();
+    aiRequestController = controller;
+    const onParentAbort = () => controller.abort();
+    signal.addEventListener('abort', onParentAbort, { once: true });
+    state.aiRunning = true;
+    state.aiElapsed = 0;
+    state.aiFailure = null;
+    setNotice('');
+    paintContent();
+    const startedAt = Date.now();
+    clearAiElapsedTimer();
+    aiElapsedTimer = setInterval(() => {
+      if (seq !== aiSeq || !state.aiRunning) return;
+      state.aiElapsed = Math.floor((Date.now() - startedAt) / 1000);
+      const elapsedNode = contentElement.querySelector('[data-ai-elapsed]');
+      if (elapsedNode) elapsedNode.textContent = String(state.aiElapsed);
+    }, 500);
+    try {
+      if (demoMode) await pauseWithSignal(950, controller.signal);
+      const data = await request('/ai-drafts', {
+        method: 'POST',
+        body: {
+          report_type: selected.value,
+          report_date: date,
+          ...(demoMode ? { outcome: simulatedFailure ? 'audit_pending' : 'approved' } : {}),
+        },
+        signal: controller.signal,
+      });
+      if (seq !== aiSeq || controller.signal.aborted || signal.aborted) return;
+      const reportId = Number(data?.report?.id);
+      if (!Number.isSafeInteger(reportId) || reportId <= 0) {
+        throw new RequestError('服务端未返回有效的草稿编号，请刷新报告列表确认是否已保存。', { status: 502 });
+      }
+      state.aiRunning = false;
+      clearAiElapsedTimer();
+      setNotice(demoMode
+        ? `演示模拟完成：报告 #${reportId} 已按 AI 草稿流程生成，仅保存在当前页面，未调用 Dify，也未写入数据库。`
+        : `AI 草稿 #${reportId} 已生成并通过校验及独立审计，仅保存为非正式草稿。请人工审阅；本页不提供转正式操作。`, 'success');
+      state.view = 'reports';
+      state.selectedId = reportId;
+      state.detail = null;
+      state.detailError = '';
+      state.detailLoading = true;
+      state.filter = 'all';
+      state.page = 1;
+      paintTabs();
+      paintContent();
+      loadDetail(reportId);
+      loadReports({ background: true });
+    } catch (error) {
+      if (error?.name === 'AbortError' || seq !== aiSeq || signal.aborted) return;
+      state.aiRunning = false;
+      clearAiElapsedTimer();
+      state.aiFailure = aiFailureDetails(error, { demoMode });
+      if (state.view === 'ai') paintContent();
+      setNotice(state.aiFailure.notice, 'error');
+    } finally {
+      signal.removeEventListener('abort', onParentAbort);
+      if (seq === aiSeq) {
+        clearAiElapsedTimer();
+        aiRequestController = null;
+      }
+    }
+    if (trigger?.isConnected) trigger.blur();
   }
 
   function renderSchedules() {
@@ -1110,6 +1555,18 @@ export function reportCenter(root, ctx = {}) {
 
   function switchView(view) {
     if (view === state.view && state.selectedId === null) return;
+    if (state.aiRunning) {
+      aiSeq += 1;
+      aiRequestController?.abort();
+      aiRequestController = null;
+      clearAiElapsedTimer();
+      state.aiRunning = false;
+      state.aiElapsed = 0;
+      state.aiFailure = null;
+      setNotice(demoMode
+        ? '已停止本次演示模拟，没有调用真实服务。'
+        : '已停止等待 AI 草稿响应。服务端可能仍在继续处理，是否保存请以刷新“报告列表”后的结果为准。', 'info');
+    }
     state.view = view;
     state.selectedId = null;
     state.detail = null;
@@ -1117,7 +1574,11 @@ export function reportCenter(root, ctx = {}) {
     detailSeq += 1;
     paintTabs();
     if (view === 'schedules') loadSchedules();
-    else loadReports();
+    else if (view === 'reports') loadReports();
+    else {
+      state.reportsLoading = false;
+      paintContent();
+    }
   }
 
   reportsTab = button('报告列表', {
@@ -1137,6 +1598,15 @@ export function reportCenter(root, ctx = {}) {
     'aria-controls': 'jj-report-panel',
     dataset: { tab: 'schedules' },
     onclick: () => switchView('schedules'),
+  });
+  aiTab = button('AI 草稿', {
+    class: 'jj-tab',
+    id: 'jj-tab-ai',
+    role: 'tab',
+    'aria-selected': 'false',
+    'aria-controls': 'jj-report-panel',
+    dataset: { tab: 'ai' },
+    onclick: () => switchView('ai'),
   });
   noticeElement = node('div', { class: 'jj-notice', role: 'status', hidden: 'hidden', 'aria-live': 'polite' });
   contentElement = node('div', { id: 'jj-report-panel', role: 'tabpanel' });
@@ -1181,7 +1651,7 @@ export function reportCenter(root, ctx = {}) {
     ),
     demoBanner,
     noticeElement,
-    node('nav', { class: 'jj-tabs', role: 'tablist', 'aria-label': '报告功能' }, reportsTab, schedulesTab),
+    node('nav', { class: 'jj-tabs', role: 'tablist', 'aria-label': '报告功能' }, reportsTab, schedulesTab, aiTab),
     contentElement,
   );
   root.replaceChildren(node('article', { class: 'jj-report-center' }, shell));
@@ -1190,7 +1660,13 @@ export function reportCenter(root, ctx = {}) {
   paintContent();
   loadReports();
 
-  return () => abortController.abort();
+  return () => {
+    aiSeq += 1;
+    aiRequestController?.abort();
+    aiRequestController = null;
+    clearAiElapsedTimer();
+    abortController.abort();
+  };
 }
 
 export default reportCenter;

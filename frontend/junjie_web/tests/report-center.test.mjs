@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import {
+  AI_DRAFT_TYPES,
   REPORT_TYPES,
+  aiFailureDetails,
+  aiRunFromReport,
+  auditStatusLabel,
   cleanText,
   describeCron,
   filenameFromDisposition,
   formatWhen,
   isScheduleRunnable,
+  isAiDraftReport,
   recipientsLabel,
   reportDisplayTitle,
   reportPeriod,
@@ -13,6 +18,7 @@ import {
   stageLabel,
   stageOf,
   typeLabel,
+  validateAiDraftDate,
 } from '../integration/report-center.js'
 
 describe('俊杰报告中心纯函数', () => {
@@ -79,5 +85,48 @@ describe('俊杰报告中心纯函数', () => {
     expect(cleanText('<script>alert(1)</script>\u0000  报告', 40)).toBe('script alert(1) /script 报告')
     expect(cleanText('abcdefgh', 4)).toBe('abcd')
     expect(cleanText(null)).toBe('')
+  })
+
+  it('AI 草稿只开放四类通用报告，并校验观察日', () => {
+    expect(AI_DRAFT_TYPES.map((item) => item.value)).toEqual(['customer_ops', 'daily_summary', 'weekly_summary', 'complaint_weekly'])
+    expect(AI_DRAFT_TYPES.map((item) => item.code)).toEqual(['M5-01', 'M5-02', 'M5-03', 'M5-05'])
+    expect(validateAiDraftDate('2026-11-02')).toBe(true)
+    expect(validateAiDraftDate('2024-02-29')).toBe(true)
+    expect(validateAiDraftDate('2026-02-30')).toBe(false)
+    expect(validateAiDraftDate('2026-1-2')).toBe(false)
+    expect(validateAiDraftDate('')).toBe(false)
+    expect(isAiDraftReport({ trigger_source: 'ai_draft' })).toBe(true)
+    expect(isAiDraftReport({ trigger_source: 'manual_preview' })).toBe(false)
+  })
+
+  it('审计状态与 AI 记录只读取已返回的结构化字段', () => {
+    expect(auditStatusLabel('approved')).toBe('已通过')
+    expect(auditStatusLabel('pending')).toBe('待审核')
+    expect(auditStatusLabel('<img src=x>')).toBe('img src=x')
+    expect(auditStatusLabel('')).toBe('未提供')
+    const run = { validation: { passed: true }, audit: { audit_status: 'approved' } }
+    expect(aiRunFromReport({ report_content: { ai_run: run } })).toBe(run)
+    expect(aiRunFromReport({})).toBeNull()
+  })
+
+  it('审计未通过和保存失败给出明确、非虚构的阻断说明', () => {
+    const audit = { audit_status: 'pending', risk_level: 'high', audit_model: '演示审计模型', audit_reason: '模型同源' }
+    const run = { workflow_run_id: 'demo-dify-110', validation: { passed: true }, audit }
+    const blocked = aiFailureDetails({ status: 409, code: 4003, data: { draft_saved: false, ai_verified: true, ai_run: run, audit } }, { demoMode: true })
+    expect(blocked.kind).toBe('blocked')
+    expect(blocked.title).toContain('独立审计未放行')
+    expect(blocked.notice).toContain('未保存')
+    expect(blocked.detail).toContain('演示模拟')
+    expect(blocked.audit).toEqual(audit)
+    expect(blocked.run).toEqual(run)
+    const invalid = aiFailureDetails({ status: 502, code: 5001, data: { draft_saved: false, workflow_run_id: 'run-1' }, serverMessage: 'AI 内容未通过引用校验' })
+    expect(invalid.kind).toBe('validation')
+    expect(invalid.title).toContain('未通过校验')
+    expect(invalid.detail).toContain('引用校验')
+    const noConfig = aiFailureDetails({ status: 409, code: 5001, serverMessage: '该报告的 AI 草稿服务尚未配置' })
+    expect(noConfig.kind).toBe('config')
+    const expired = aiFailureDetails({ status: 401, serverMessage: 'whatever' })
+    expect(expired.kind).toBe('auth')
+    expect(expired.detail).not.toContain('whatever')
   })
 })

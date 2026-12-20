@@ -131,4 +131,59 @@ describe('答辩演示数据', () => {
     expect(store.listSchedules().items.find((item) => item.id === runnable.id).last_run_time).toBeTruthy()
     expect(createDemoReportStore().listReports('page=1&page_size=50&is_formal=0').items.some((item) => item.id === ran.id)).toBe(false)
   })
+
+  it('AI 草稿演示成功只保存非正式内存草稿，并保留生成与审计记录', () => {
+    const store = createDemoReportStore(42)
+    const before = store.listReports('page=1&page_size=50').total
+    const { report, ai_run: aiRun } = store.generateAiDraft({
+      report_type: 'customer_ops',
+      report_date: '2026-11-18',
+      outcome: 'approved',
+    })
+    expect(report).toMatchObject({
+      report_type: 'customer_ops',
+      trigger_source: 'ai_draft',
+      stage: 'draft',
+      status: 'completed',
+      is_formal: 0,
+      is_current: 0,
+      version_no: 0,
+      demo: true,
+      ai_demo: true,
+    })
+    expect(report.permissions).toEqual({ can_view: true, can_export: false, can_confirm: false, can_rerun: false })
+    expect(report.report_title).toContain('AI 草稿')
+    expect(report.report_content.summary).toContain('演示 AI 草稿')
+    expect(report.report_content.ai_run).toEqual(aiRun)
+    expect(report.report_html).toContain('答辩演示数据')
+    expect(report.report_html).not.toMatch(/<script\b/i)
+    expect(aiRun.audit).toMatchObject({ audit_status: 'approved', risk_level: 'low' })
+    expect(aiRun.validation).toMatchObject({ passed: true, numeric_claims: 'not_separately_verified' })
+    expect(store.listReports('page=1&page_size=50').total).toBe(before + 1)
+    const saved = store.getReport(report.id)
+    expect(saved).toEqual(report)
+    expect(createDemoReportStore(42).listReports('page=1&page_size=50').total).toBe(before)
+  })
+
+  it('演示审计未通过或输入非法时不新增报告，并保留结构化失败原因', () => {
+    const store = createDemoReportStore(42)
+    const before = store.listReports('page=1&page_size=50').total
+    let blocked
+    try {
+      store.generateAiDraft({ report_type: 'weekly_summary', report_date: '2026-11-08', outcome: 'audit_pending' })
+    } catch (error) {
+      blocked = error
+    }
+    expect(blocked).toBeTruthy()
+    expect(blocked.code).toBe(4003)
+    expect(blocked.data).toMatchObject({ draft_saved: false, ai_verified: true })
+    expect(blocked.data.audit.audit_status).toBe('pending')
+    expect(blocked.data.ai_run.validation.passed).toBe(true)
+    expect(blocked.data.ai_run.audit.audit_model).toContain('同')
+    expect(store.listReports('page=1&page_size=50').total).toBe(before)
+
+    expect(() => store.generateAiDraft({ report_type: 'psych_weekly', report_date: '2026-11-08' })).toThrow(/四类通用报告/)
+    expect(() => store.generateAiDraft({ report_type: 'daily_summary', report_date: '2026-02-30' })).toThrow(/有效的观察日/)
+    expect(store.listReports('page=1&page_size=50').total).toBe(before)
+  })
 })

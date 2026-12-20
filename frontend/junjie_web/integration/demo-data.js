@@ -799,6 +799,115 @@ export function createDemoReportStore(seed = defaultSeed()) {
       rows.unshift(report);
       return clone(report);
     },
+    generateAiDraft({ report_type: type, report_date: reportDate, outcome = 'approved' } = {}) {
+      if (!['customer_ops', 'daily_summary', 'weekly_summary', 'complaint_weekly'].includes(type)) {
+        const error = new Error('当前仅支持四类通用报告的 AI 草稿。');
+        error.code = 4001;
+        error.data = { draft_saved: false };
+        throw error;
+      }
+      const dateText = String(reportDate || '');
+      const parsedDate = new Date(`${dateText}T00:00:00Z`);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateText) || Number.isNaN(parsedDate.getTime()) || isoDate(parsedDate) !== dateText) {
+        const error = new Error('请填写有效的观察日。');
+        error.code = 4001;
+        error.data = { draft_saved: false };
+        throw error;
+      }
+      const newId = makeId();
+      const runTime = now();
+      const period = periodFor(type, reportDate);
+      const workflowRunId = `demo-dify-${newId}`;
+      const commonRun = {
+        report_type: type,
+        report_date: reportDate,
+        provider: 'demo',
+        primary_model: '演示主模型（未调用 Dify）',
+        workflow_run_id: workflowRunId,
+        elapsed_time: Math.round((random() * 8 + 2) * 10) / 10,
+        validation: {
+          passed: true,
+          strict_json: true,
+          schema: 'whitelist-rebuild-demo',
+          references: { passed: true, mode: 'demo' },
+          numeric_claims: 'not_separately_verified',
+        },
+      };
+      if (outcome !== 'approved') {
+        const audit = {
+          audit_log_id: newId + 80000,
+          audit_status: 'pending',
+          audit_model: '与主模型相同的演示审计模型',
+          risk_level: 'high',
+          workflow_run_id: workflowRunId,
+          audit_reason: '演示模拟：独立审计模型与生成模型同源，未获得明确批准。',
+        };
+        const aiRun = { ...commonRun, audit };
+        const error = new Error('独立审计未明确批准，未保存草稿');
+        error.code = 4003;
+        error.data = { draft_saved: false, ai_verified: true, ai_run: aiRun, audit };
+        throw error;
+      }
+      const audit = {
+        audit_log_id: newId + 80000,
+        audit_status: 'approved',
+        audit_model: '独立审计模型（演示模拟）',
+        risk_level: 'low',
+        workflow_run_id: workflowRunId,
+        audit_reason: '演示模拟：内容已通过独立审计，以非正式草稿保存。',
+      };
+      const aiRun = { ...commonRun, audit };
+      const title = `${REPORT_LABELS[type] || '智能报告'}（AI 草稿 · ${reportDate}）`;
+      const report = {
+        id: newId,
+        report_type: type,
+        report_title: title,
+        report_content: null,
+        report_html: '',
+        period_start: period.start_date,
+        period_end: period.end_date,
+        generated_by: '模拟管理员（答辩演示）',
+        status: 'completed',
+        error_message: null,
+        sql_stats: null,
+        version_no: 0,
+        is_formal: 0,
+        is_current: 0,
+        source_report_id: null,
+        trigger_source: 'ai_draft',
+        schedule_id: null,
+        template_config: null,
+        department_scope: '全公司',
+        confirmed_by: null,
+        confirmed_at: null,
+        notification_status: null,
+        notification_error: null,
+        create_time: runTime,
+        update_time: runTime,
+        sql_caliber: {
+          scope: `${DEMO_STAMP} · AI 演示草稿，不查询数据库`,
+          source_tables: [],
+          notes: [DEMO_NOTICE, '演示模拟了 AI 生成、结构与引用校验、独立审计及非正式草稿保存；未调用真实模型。'],
+          formulas: [],
+        },
+        stage: 'draft',
+        permissions: { can_view: true, can_export: false, can_confirm: false, can_rerun: false },
+        demo: true,
+        ai_demo: true,
+      };
+      const text = textReport(report, `${seed}|ai-draft|${newId}`);
+      report.report_content = {
+        ...text.content,
+        summary: `演示 AI 草稿：${text.content.summary}`,
+        report_type: type,
+        report_date: reportDate,
+        ai_run: aiRun,
+        demo: true,
+      };
+      report.report_html = reportHtml(report, text);
+      rows.unshift(report);
+      return clone({ report, ai_run: aiRun });
+    },
     listSchedules() {
       if (!scheduleRows) scheduleRows = [
         { id: 108, report_type: 'daily_summary', schedule_name: '员工日报汇总 · 每日提交提醒', schedule_cron: '0 19 * * 1-5', recipients: [2, 3, 8], status: 1, last_run_time: '2026-12-19 19:00:00', department_scope: null, update_time: '2026-12-19 19:00:00' },
