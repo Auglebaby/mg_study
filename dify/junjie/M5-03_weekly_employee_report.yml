@@ -301,34 +301,7 @@ workflow:
       width: 241
       zIndex: 0
     - data:
-        code: "import json\n\nSTR_FIELDS = ('brief_summary',)\nLIST_FIELDS = ('main_progress',\
-          \ 'cross_week_risks', 'management_focus')\nOBJECT_FIELDS = {}\n\n\ndef main(arg1:\
-          \ str) -> dict:\n    text = str(arg1 or '')\n    low = text.lower()\n  \
-          \  if '</think>' in low:\n        text = text[low.rfind('</think>') + 8:]\n\
-          \    low = text.lower()\n    if '<think>' in low:\n        text = text[low.rfind('<think>')\
-          \ + 7:]\n    text = text.strip()\n    decoder = json.JSONDecoder()\n   \
-          \ obj = None\n    for pos, char in enumerate(text):\n        if char ==\
-          \ '{':\n            try:\n                candidate, _ = decoder.raw_decode(text[pos:])\n\
-          \                if isinstance(candidate, dict):\n                    obj\
-          \ = candidate\n                    break\n            except ValueError:\n\
-          \                pass\n    if obj is None:\n        raise ValueError('LLM\
-          \ output does not contain a JSON object')\n    out = {}\n    for key in\
-          \ STR_FIELDS:\n        value = obj.get(key, '')\n        if not isinstance(value,\
-          \ str):\n            raise TypeError(key + ' must be a string')\n      \
-          \  out[key] = value\n    for key in LIST_FIELDS:\n        value = obj.get(key,\
-          \ [])\n        if not isinstance(value, list) or any(not isinstance(item,\
-          \ str) for item in value):\n            raise TypeError(key + ' must be\
-          \ a list of strings')\n        out[key] = value\n    for key, fields in\
-          \ OBJECT_FIELDS.items():\n        value = obj.get(key, [])\n        if not\
-          \ isinstance(value, list):\n            raise TypeError(key + ' must be\
-          \ a list of objects')\n        rows = []\n        for item in value:\n \
-          \           if not isinstance(item, dict):\n                raise TypeError(key\
-          \ + ' items must be objects')\n            row = {}\n            for field\
-          \ in fields:\n                cell = item.get(field, '')\n             \
-          \   if not isinstance(cell, str):\n                    raise TypeError(field\
-          \ + ' must be a string')\n                row[field] = cell\n          \
-          \  rows.append(row)\n        out[key] = rows\n    return {'normalized_json':\
-          \ json.dumps(out, ensure_ascii=False, separators=(',', ':'))}"
+        code: "import json\n\nSTR_FIELDS = ('brief_summary',)\nALLOW_BLANK_STR_FIELDS = ()\nLIST_FIELDS = ('main_progress', 'cross_week_risks', 'management_focus')\nBOOL_FIELDS = ()\nOBJECT_FIELDS = {}\n\n\ndef _required(obj, key):\n    if key not in obj:\n        raise ValueError(key + ' is missing')\n    return obj[key]\n\n\ndef main(arg1: str) -> dict:\n    text = str(arg1 or '')\n    low = text.lower()\n    if '</think>' in low:\n        text = text[low.rfind('</think>') + 8:]\n    low = text.lower()\n    if '<think>' in low:\n        text = text[low.rfind('<think>') + 7:]\n    text = text.strip()\n    decoder = json.JSONDecoder()\n    obj = None\n    for pos, char in enumerate(text):\n        if char == '{':\n            try:\n                candidate, _ = decoder.raw_decode(text[pos:])\n                if isinstance(candidate, dict):\n                    obj = candidate\n                    break\n            except ValueError:\n                pass\n    if obj is None:\n        raise ValueError('LLM output does not contain a JSON object')\n    out = {}\n    for key in STR_FIELDS:\n        value = _required(obj, key)\n        if not isinstance(value, str):\n            raise TypeError(key + ' must be a string')\n        if key not in ALLOW_BLANK_STR_FIELDS and not value.strip():\n            raise ValueError(key + ' must be a non-empty string')\n        out[key] = value\n    for key in LIST_FIELDS:\n        value = _required(obj, key)\n        if not isinstance(value, list) or any(not isinstance(item, str) for item in value):\n            raise TypeError(key + ' must be a list of strings')\n        if any(not item.strip() for item in value):\n            raise ValueError(key + ' must not contain blank strings')\n        out[key] = value\n    for key in BOOL_FIELDS:\n        value = _required(obj, key)\n        if not isinstance(value, bool):\n            raise TypeError(key + ' must be a boolean')\n        out[key] = value\n    for key, fields in OBJECT_FIELDS.items():\n        value = _required(obj, key)\n        if not isinstance(value, list):\n            raise TypeError(key + ' must be a list of objects')\n        rows = []\n        for item in value:\n            if not isinstance(item, dict):\n                raise TypeError(key + ' items must be objects')\n            row = {}\n            for field in fields:\n                cell = _required(item, field)\n                if not isinstance(cell, str):\n                    raise TypeError(field + ' must be a string')\n                if not cell.strip():\n                    raise ValueError(field + ' must be a non-empty string')\n                row[field] = cell\n            rows.append(row)\n        out[key] = rows\n    return {'normalized_json': json.dumps(out, ensure_ascii=False, separators=(',', ':'))}\n"
         code_language: python3
         outputs:
           normalized_json:

@@ -603,7 +603,7 @@ export default function App() {
                     <div className="ai-panel-body ai-result-body">
                       <div className="ai-result-head"><div><span className="eyebrow">AI BRIEFING · {fullDateLabel(aiState.data.report_date)}</span><h3>本期智能解读</h3></div><span className="ai-model-meta">{aiState.data.workflow_run_id ? `Run ${aiState.data.workflow_run_id.slice(0, 8)}…` : '分析工作流'}{typeof aiState.data.total_tokens === 'number' ? ` · ${aiState.data.total_tokens} tokens` : ''}</span></div>
                       <pre className="ai-summary-text">{prettySummary(aiState.data.summary)}</pre>
-                      <small className="ai-disclaimer">AI 仅基于本页 SQL 指标做归纳与解释，不重新计算数字；结论请结合指标口径判断。</small>
+                      <small className="ai-disclaimer">{aiState.data.number_guard?.passed ? '数字已由后端按指标原值校验；' : ''}AI 仅基于本页 SQL 指标做归纳与解释，不重新计算数字；结论请结合指标口径判断。</small>
                     </div>
                   )}
                   {aiState.phase !== 'loading' && <button type="button" className="icon-btn ai-close" onClick={() => setAiState(null)} aria-label="关闭 AI 解读面板"><Icon name="close" size={17} /></button>}
