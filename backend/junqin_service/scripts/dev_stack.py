@@ -1,8 +1,9 @@
 """Unified local dev/integration stack launcher for EducationServiceSystem.
 
 Starts, stops, restarts, inspects, and tails logs for:
-- junqin (8001), zenan (8002), lvqing (8003), wenhao (8004),
+- junqin (8001), zenan (8002), lvqing (8003), wenhao full suite (8004),
   junjie (8005), qimei (8006), and gateway (8000)
+- optional junjie_web Vite dashboard (5178) and background schedulers
 - Tencent Cloud CVM reverse proxy SSH tunnels (gateway :18000 + Dify :18080)
   with live CVM proxy health probes (auto-enabled when CVM_SSH_TARGET is set)
 
@@ -37,7 +38,9 @@ STATE_DIR = REPO_ROOT / "tmp" / "dev_stack"
 STATE_FILE = STATE_DIR / "state.json"
 
 BACKEND_ORDER = ("junqin", "zenan", "lvqing", "wenhao", "junjie", "qimei")
-ALL_SERVICES = (*BACKEND_ORDER, "gateway")
+CORE_SERVICES = (*BACKEND_ORDER, "gateway")
+OPTIONAL_SERVICES = ("junjie_web",)
+ALL_SERVICES = (*CORE_SERVICES, *OPTIONAL_SERVICES)
 TUNNEL_ALIASES = {"cvm", "tunnel"}
 PUBLIC_IP_RE = re.compile(
     r"\b(?!127\.0\.0\.1\b)(?!0\.0\.0\.0\b)(?!192\.168\.\d+\.\d+\b)"
@@ -53,6 +56,7 @@ DEFAULT_PORTS = {
     "wenhao": 8004,
     "junjie": 8005,
     "qimei": 8006,
+    "junjie_web": 5178,
 }
 
 
@@ -64,6 +68,7 @@ class ServiceSpec:
     cmd: list[str]
     env: dict[str, str]
     health_path: str = "/health"
+    health_kind: str = "json"
 
 
 def _read_env_file(path: Path) -> dict[str, str]:
@@ -232,6 +237,7 @@ def _load_runtime(args: argparse.Namespace) -> dict[str, Any]:
         "gateway_host": gateway_host,
         "mock": bool(getattr(args, "mock", False)),
         "quick_login": not bool(getattr(args, "no_quick_login", False)),
+        "schedulers": bool(getattr(args, "with_schedulers", False)),
         "cvm_target": cvm_target,
         "cvm_public_url": cvm_public_url,
         "cvm_host": cvm_host,
@@ -313,7 +319,9 @@ def _build_specs(rt: dict[str, Any]) -> dict[str, ServiceSpec]:
             ),
             "DEMO_ENABLED": "false",
             "DEMO_QUICK_LOGIN": "true" if rt["quick_login"] else "false",
-            "SCAN_INTERVAL": "0",
+            "SCAN_INTERVAL": (
+                (env_file.get("SCAN_INTERVAL") or "300") if rt["schedulers"] else "0"
+            ),
             "WECOM_ENABLED": env_file.get("WECOM_ENABLED") or "false",
             "AUDIT_TIMEOUT": "30",
             "AUDIT_URL": f"http://127.0.0.1:{ports['junjie']}/api/junjie/audit/check",
@@ -446,7 +454,7 @@ def _build_specs(rt: dict[str, Any]) -> dict[str, ServiceSpec]:
         env=lvqing_env,
     )
 
-    # 4. wenhao (8004)
+    # 4. wenhao (8004, full suite: M0-08 + M3-10 + M2-02/07/08/12/13)
     wenhao_env = dict(base_env)
     if notify_key:
         wenhao_env["WENHAO_NOTIFY_KEY"] = notify_key
@@ -457,6 +465,7 @@ def _build_specs(rt: dict[str, Any]) -> dict[str, ServiceSpec]:
     if (v1.get("m3_10_reminder") or {}).get("api_key"):
         wenhao_env["DIFY_WENHAO_REMINDER_API_KEY"] = v1["m3_10_reminder"]["api_key"]
 
+    wenhao_schedule = "True" if rt["schedulers"] else "False"
     specs["wenhao"] = ServiceSpec(
         name="wenhao",
         port=ports["wenhao"],
@@ -465,10 +474,13 @@ def _build_specs(rt: dict[str, Any]) -> dict[str, ServiceSpec]:
             _service_python("wenhao", rt),
             "-c",
             (
-                "import uvicorn; "
-                "from wenhao_service.main import create_app; "
-                f"uvicorn.run(create_app(schedule=False), host='127.0.0.1', "
-                f"port={ports['wenhao']}, access_log=False)"
+                "import os, uvicorn; "
+                "from wenhao_service.__main__ import configure; "
+                "from wenhao_service.main import Store; "
+                "from wenhao_service.quality_codex.app import create_app; "
+                "store = configure(Store(os.environ['DB_DSN'])); "
+                f"uvicorn.run(create_app(store, schedule={wenhao_schedule}), "
+                f"host='127.0.0.1', port={ports['wenhao']}, access_log=False)"
             ),
         ],
         env=wenhao_env,
@@ -478,7 +490,7 @@ def _build_specs(rt: dict[str, Any]) -> dict[str, ServiceSpec]:
     junjie_env = dict(base_env)
     junjie_env.update(
         {
-            "REPORT_SCHEDULER_ENABLED": "false",
+            "REPORT_SCHEDULER_ENABLED": "true" if rt["schedulers"] else "false",
             "AUDIT_DIFY_MODEL": "deepseek-v4-flash",
             "AUDIT_DIFY_TIMEOUT_SECONDS": "30",
             "NOTIFICATION_BASE_URL": f"http://127.0.0.1:{ports['wenhao']}",
@@ -515,7 +527,7 @@ def _build_specs(rt: dict[str, Any]) -> dict[str, ServiceSpec]:
     qimei_env = dict(base_env)
     qimei_env.update(
         {
-            "QIMEI_SCHEDULER_ENABLED": "false",
+            "QIMEI_SCHEDULER_ENABLED": "true" if rt["schedulers"] else "false",
             "QIMEI_SHARED_AUTH_ENABLED": "true",
             "QIMEI_AUTO_MIGRATE": "false",
             "QIMEI_REMINDER_SCAN_ON_STARTUP": "false",
@@ -565,6 +577,31 @@ def _build_specs(rt: dict[str, Any]) -> dict[str, ServiceSpec]:
             "--no-access-log",
         ],
         env=gateway_env,
+    )
+
+    # 8. junjie_web (5178, optional Vite dev server for M5-08 dashboard)
+    npm_exe = (
+        shutil.which("npm.cmd")
+        or shutil.which("npm")
+        or ("npm.cmd" if os.name == "nt" else "npm")
+    )
+    specs["junjie_web"] = ServiceSpec(
+        name="junjie_web",
+        port=ports["junjie_web"],
+        cwd=REPO_ROOT / "frontend" / "junjie_web",
+        cmd=[
+            npm_exe,
+            "run",
+            "dev",
+            "--",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(ports["junjie_web"]),
+        ],
+        env=os.environ.copy(),
+        health_path="/",
+        health_kind="http",
     )
 
     return specs
@@ -634,7 +671,7 @@ def _port_open(port: int) -> bool:
 
 
 def _probe_health(
-    port: int, path: str = "/health"
+    port: int, path: str = "/health", kind: str = "json"
 ) -> tuple[bool, dict[str, Any] | None]:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     url = f"http://127.0.0.1:{port}{path}"
@@ -642,6 +679,8 @@ def _probe_health(
         with opener.open(url, timeout=1.5) as resp:
             if resp.status < 200 or resp.status >= 300:
                 return False, None
+            if kind == "http":
+                return True, None
             payload = json.loads(resp.read().decode("utf-8", errors="replace"))
             ok = isinstance(payload, dict) and payload.get("code") == 0
             return ok, payload if isinstance(payload, dict) else None
@@ -684,10 +723,16 @@ def _spawn_background(
 
 
 def _selected_services(
-    raw: list[str] | None, *, allow_tunnel: bool = False
+    raw: list[str] | None,
+    *,
+    allow_tunnel: bool = False,
+    include_junjie_web: bool = False,
 ) -> tuple[list[str], bool]:
     if not raw:
-        return list(ALL_SERVICES), False
+        default = list(CORE_SERVICES)
+        if include_junjie_web:
+            default.append("junjie_web")
+        return default, False
     items: list[str] = []
     explicit_tunnel = False
     valid = (*ALL_SERVICES, "cvm", "tunnel") if allow_tunnel else ALL_SERVICES
@@ -705,6 +750,8 @@ def _selected_services(
                 )
             if name not in items:
                 items.append(name)
+    if include_junjie_web and "junjie_web" not in items:
+        items.append("junjie_web")
     ordered = [name for name in ALL_SERVICES if name in items]
     return ordered, explicit_tunnel
 
@@ -1124,11 +1171,15 @@ def _resolve_cvm_plan(
 def cmd_start(args: argparse.Namespace) -> int:
     rt = _load_runtime(args)
     specs = _build_specs(rt)
-    selected, explicit_tunnel = _selected_services(args.services, allow_tunnel=True)
+    selected, explicit_tunnel = _selected_services(
+        args.services,
+        allow_tunnel=True,
+        include_junjie_web=bool(getattr(args, "with_junjie_web", False)),
+    )
     state = _load_state()
     want_cvm, want_dify = _resolve_cvm_plan(args, rt, selected, explicit_tunnel)
 
-    if selected:
+    if any(name in CORE_SERVICES for name in selected):
         mysql_port = int(rt["env_file"].get("MYSQL_PORT") or 3306)
         if not _port_open(mysql_port):
             print(
@@ -1148,11 +1199,13 @@ def cmd_start(args: argparse.Namespace) -> int:
     )
     print(
         f"[STACK] db={rt['db_name']} | mock={rt['mock']} | "
-        f"quick_login={rt['quick_login']} | cvm={cvm_label} | config={cfg_label}"
+        f"quick_login={rt['quick_login']} | schedulers={rt['schedulers']} | "
+        f"cvm={cvm_label} | config={cfg_label}"
     )
 
-    backends = [name for name in selected if name != "gateway"]
+    backends = [name for name in selected if name in BACKEND_ORDER]
     want_gateway = "gateway" in selected
+    frontends = [name for name in selected if name in OPTIONAL_SERVICES]
     started_now: list[str] = []
     conflicts: list[str] = []
 
@@ -1161,16 +1214,30 @@ def cmd_start(args: argparse.Namespace) -> int:
         existing = state["processes"].get(name) or {}
         if _pid_alive(existing.get("pid")):
             print(
-                f"[SKIP] {name:<8} :{spec.port} already running (PID {existing['pid']})"
+                f"[SKIP] {name:<10} :{spec.port} already running (PID {existing['pid']})"
             )
             return
         if _port_open(spec.port):
             conflicts.append(name)
             print(
-                f"[WARN] {name:<8} :{spec.port} occupied by an unmanaged process; "
+                f"[WARN] {name:<10} :{spec.port} occupied by an unmanaged process; "
                 "skipping launch."
             )
             return
+        if name == "junjie_web":
+            if not (shutil.which("npm.cmd") or shutil.which("npm")):
+                print(
+                    "[WARN] junjie_web requires Node.js / npm (not found in PATH); "
+                    "skipping launch."
+                )
+                return
+            if not (spec.cwd / "node_modules").is_dir():
+                print(
+                    "[WARN] junjie_web dependencies not installed "
+                    "(missing frontend/junjie_web/node_modules). "
+                    "Run 'npm --prefix frontend/junjie_web install' first."
+                )
+                return
         log_path = STATE_DIR / f"{name}.log"
         pid = _spawn_background(spec.cmd, spec.cwd, spec.env, log_path)
         state["processes"][name] = {
@@ -1183,7 +1250,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         }
         _save_state(state)
         started_now.append(name)
-        print(f"[START] {name:<7} :{spec.port} -> PID {pid}")
+        print(f"[START] {name:<9} :{spec.port} -> PID {pid}")
 
     # Launch backend services first, wait for them to become healthy before gateway
     for name in backends:
@@ -1195,6 +1262,12 @@ def cmd_start(args: argparse.Namespace) -> int:
     if want_gateway:
         launch_one("gateway")
         _wait_healthy(["gateway"], specs, state, args.timeout)
+
+    for name in frontends:
+        launch_one(name)
+
+    if frontends:
+        _wait_healthy(frontends, specs, state, args.timeout)
 
     if want_cvm:
         started_tunnel, active_tunnel = _start_tunnel(rt, want_dify, state)
@@ -1237,13 +1310,13 @@ def _wait_healthy(
         done: list[str] = []
         for name in list(pending):
             spec = specs[name]
-            ok, _ = _probe_health(spec.port, spec.health_path)
+            ok, _ = _probe_health(spec.port, spec.health_path, spec.health_kind)
             if ok:
                 done.append(name)
                 continue
             proc = state["processes"].get(name) or {}
             pid = proc.get("pid")
-            if pid and not _pid_alive(pid) and not _port_open(spec.port):
+            if (not pid or not _pid_alive(pid)) and not _port_open(spec.port):
                 done.append(name)
         for name in done:
             pending.discard(name)
@@ -1273,7 +1346,7 @@ def _print_status_report(
         pid = proc.get("pid")
         alive = _pid_alive(pid)
         listening = _port_open(spec.port)
-        healthy, payload = _probe_health(spec.port, spec.health_path)
+        healthy, payload = _probe_health(spec.port, spec.health_path, spec.health_kind)
 
         if name == "gateway" and isinstance(payload, dict):
             data = payload.get("data")
@@ -1295,7 +1368,7 @@ def _print_status_report(
         pid_text = str(pid) if alive else ("unmanaged" if listening else "-")
         note = " (port conflict)" if name in conflict_set else ""
         print(
-            f"  {name:<8} :{spec.port}  {status_text:<9}  PID={pid_text:<10}"
+            f"  {name:<10} :{spec.port:<4}  {status_text:<9}  PID={pid_text:<10}"
             f"  log=tmp/dev_stack/{name}.log{note}"
         )
         if not healthy:
@@ -1409,6 +1482,28 @@ def _print_status_report(
                 "and Dify HTTPS (:8080) - IP hidden per security policy"
             )
 
+    teammate_ui_services = {"gateway", "wenhao", "lvqing", "qimei", "junjie_web"}
+    if all_ok and any(name in teammate_ui_services for name in selected):
+        jw_port = specs["junjie_web"].port
+        jw_running = "junjie_web" in selected or _port_open(jw_port)
+        print("\n=== Teammate Web UIs ===")
+        if "wenhao" in selected or "gateway" in selected:
+            print(
+                f"  Wenhao UI : http://127.0.0.1:{gw_port}/api/wenhao/web/  "
+                f"(Quality: http://127.0.0.1:{specs['wenhao'].port}/quality)"
+            )
+        if "lvqing" in selected:
+            print(f"  Lvqing UI : http://127.0.0.1:{specs['lvqing'].port}/web/")
+        if "qimei" in selected:
+            print(f"  Qimei UI  : http://127.0.0.1:{specs['qimei'].port}/qimei/")
+        if jw_running:
+            print(f"  Junjie UI : http://127.0.0.1:{jw_port}/  (M5-08 Vite)")
+        elif "junjie" in selected or "gateway" in selected:
+            print(
+                f"  Junjie UI : http://127.0.0.1:{jw_port}/  "
+                "(optional: pass --with-junjie-web / -WithJunjieWeb)"
+            )
+
     return 0 if all_ok else 1
 
 
@@ -1442,8 +1537,13 @@ def cmd_restart(args: argparse.Namespace) -> int:
 def cmd_status(args: argparse.Namespace) -> int:
     rt = _load_runtime(args)
     specs = _build_specs(rt)
-    selected, explicit_tunnel = _selected_services(args.services, allow_tunnel=True)
     state = _load_state()
+    include_jw = bool(getattr(args, "with_junjie_web", False)) or (
+        "junjie_web" in state["processes"]
+    )
+    selected, explicit_tunnel = _selected_services(
+        args.services, allow_tunnel=True, include_junjie_web=include_jw
+    )
     has_tunnel = bool(state["processes"].get("tunnel"))
     check_cvm = explicit_tunnel or (
         not getattr(args, "no_cvm", False)
@@ -1470,7 +1570,10 @@ def _print_log_tail(path: Path, lines: int = 40, prefix: str = "") -> None:
 
 
 def cmd_logs(args: argparse.Namespace) -> int:
-    selected, explicit_tunnel = _selected_services(args.services, allow_tunnel=True)
+    include_jw = not args.services and (STATE_DIR / "junjie_web.log").is_file()
+    selected, explicit_tunnel = _selected_services(
+        args.services, allow_tunnel=True, include_junjie_web=include_jw
+    )
     targets = list(selected)
     if explicit_tunnel or (not args.services and (STATE_DIR / "tunnel.log").is_file()):
         targets.append("tunnel")
@@ -1507,6 +1610,16 @@ def build_parser() -> argparse.ArgumentParser:
             "--no-quick-login",
             action="store_true",
             help="Set DEMO_QUICK_LOGIN=false on junqin:8001",
+        )
+        p.add_argument(
+            "--with-schedulers",
+            action="store_true",
+            help="Enable background schedulers on junqin, wenhao, junjie, and qimei",
+        )
+        p.add_argument(
+            "--with-junjie-web",
+            action="store_true",
+            help="Also launch optional frontend/junjie_web Vite dev server (:5178)",
         )
         p.add_argument(
             "--no-cvm",

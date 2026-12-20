@@ -4,6 +4,8 @@ param(
     [string[]] $Services = @(),
     [switch] $Mock,
     [switch] $NoQuickLogin,
+    [switch] $WithSchedulers,
+    [switch] $WithJunjieWeb,
     [switch] $NoCvm,
     [switch] $NoDifyTunnel,
     [switch] $WithTunnel,
@@ -53,6 +55,8 @@ if ($Services.Count -gt 0) {
 if ($Action -in @('start', 'restart', 'status')) {
     if ($Mock) { $cliArgs += '--mock' }
     if ($NoQuickLogin) { $cliArgs += '--no-quick-login' }
+    if ($WithSchedulers) { $cliArgs += '--with-schedulers' }
+    if ($WithJunjieWeb) { $cliArgs += '--with-junjie-web' }
     if ($NoCvm) { $cliArgs += '--no-cvm' }
     if ($NoDifyTunnel) { $cliArgs += '--no-dify-tunnel' }
     if ($Database) { $cliArgs += @('--database', $Database) }
