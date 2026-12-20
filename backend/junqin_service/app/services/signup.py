@@ -146,7 +146,7 @@ def turn(db, scope, text, pending=None, *, wecom=False, uid=0):
             "名额": quota,
         }
     if name := args.get("customer_name"):
-        fields["姓名"] = name[:1] + "**" if len(name) > 1 else "**"
+        fields["姓名"] = name
     if args.get("contact_info"):
         fields["联系方式"] = args["contact_info"]
     fields = clean({**fields, "备注": args.get("remark", "无")})

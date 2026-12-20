@@ -209,7 +209,7 @@ export function leads(root, ctx) {
     if (!items.length) return empty('目前没有可查看的客户。')
     const rows = items.map(({ id, customer_name, contact_info, education_level, intended_country,
       intended_major, source_channel, status, follow_stage }) => [
-      '#' + id, mask(customer_name), contact_info?.includes('*') ? mask(contact_info) : '—',
+      '#' + id, mask(customer_name), mask(contact_info) || '—',
       mask(education_level), mask(intended_country), mask(intended_major), mask(source_channel),
       label(leadStages, follow_stage || status, mask(follow_stage || status))
     ])

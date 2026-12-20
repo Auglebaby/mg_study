@@ -18,8 +18,6 @@ export function button(text, onclick, action = '', className = '') {
 export const field = (label, control) => el('label', 'field', label, control)
 export const stamp = date => date ? String(date).replace('T', ' ').slice(0, 16) : '—'
 export const mask = text => String(text ?? '')
-  .replace(/(1[3-9]\d)\d{4}(\d{4})/g, '$1****$2')
-  .replace(/[\w.+-]+@([\w.-]+\.[a-z]{2,})/gi, '***@$1')
 
 export function ledger(headers, rows) {
   const header = el('tr')

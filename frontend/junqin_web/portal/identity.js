@@ -35,7 +35,7 @@ function field(form, label, name, options) {
 
 function phoneField(form, label = '手机号') {
   return field(form, label, 'phone', {
-    type: 'password', inputMode: 'tel', pattern: '1[3-9][0-9]{9}', maxLength: 11,
+    type: 'tel', inputMode: 'tel', pattern: '1[3-9][0-9]{9}', maxLength: 11,
     placeholder: '11 位手机号码',
   })
 }
@@ -213,7 +213,7 @@ export function createIdentity({api, safeText, accept, expire, enter}) {
       label: registering ? '核对注册信息' : '登录',
       confirmLabel: '确认注册',
       review: registering && (body => node('p',
-        `为${maskedName(body.real_name)}（手机尾号 ${body.phone.slice(-4)}）注册官网账号。签约后可在个人中心激活学籍。`)),
+        `为${safeText(body.real_name)}（手机号 ${safeText(body.phone)}）注册官网账号。签约后可在个人中心激活学籍。`)),
       async send(body) {
         const path = registering ? '/api/junqin/portal/register' : '/api/junqin/auth/login'
         if (!registering) body.portal_scope = 'portal'
@@ -242,20 +242,15 @@ export function createIdentity({api, safeText, accept, expire, enter}) {
     form.querySelector('input').focus()
   }
 
-  function maskedName(name) {
-    const first = safeText(name).trim().charAt(0)
-    return first ? first + '**' : '同学'
-  }
-
   function details(profile) {
     const list = node('dl')
     const basic = profile.basic_profile ?? profile
     for (const [label, value] of [
-      ['姓名', profile.real_name && maskedName(profile.real_name)],
-      ['手机', profile.phone && safeText(profile.phone)],
+      ['姓名', profile.real_name],
+      ['手机', profile.phone],
       ['学号', basic.student_no], ['学校', basic.school], ['专业', basic.major],
       ['年级', basic.grade], ['留学国家', basic.abroad_country],
-      ['班主任', basic.class_teacher_name && maskedName(basic.class_teacher_name)],
+      ['班主任', basic.class_teacher_name],
     ]) {
       if (value) list.append(node('dt', label), node('dd', safeText(value)))
     }

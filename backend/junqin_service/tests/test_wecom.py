@@ -509,6 +509,7 @@ def test_signup_before_numeric_menu(client, sent, monkeypatch, bound):
     assert "姓名" in ask("1")
     assert "邮箱" in ask("小王")
     preview = ask("18800007081")
+    assert "姓名：小王" in preview
     assert "188****7081" in preview and "18800007081" not in preview
     assert "取消" in ask("取消")
     assert "暂无" in ask("确认")

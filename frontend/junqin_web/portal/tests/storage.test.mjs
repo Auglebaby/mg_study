@@ -21,13 +21,13 @@ const history = Array.from({ length: 11 }, (_, i) => ({
   query: i + ' 联系 18800007019', answer: '<think>内部</think>a@example.org'
 }))
 
-test('客服仅保存最近十轮脱敏问答，清除一个角色不影响另一个', () => {
+test('客服仅保存最近十轮，保留联系方式并移除思考内容，按角色清除', () => {
   for (const role of ['visitor', 'prospect']) {
     saveChat(role, { history, conversation_id: 'ignored' })
     const stored = JSON.parse(localStorage.getItem('portal:chat:' + role))
     assert.deepEqual(Object.keys(stored).sort(), ['history', 'updatedAt'])
     assert.equal(stored.history.length, 10)
-    assert.deepEqual(stored.history[0], { query: '1 联系 188****7019', answer: '***@***' })
+    assert.deepEqual(stored.history[0], { query: '1 联系 18800007019', answer: 'a@example.org' })
     assert.deepEqual(readChat(role).history, stored.history)
   }
   clearChat('visitor')
@@ -69,16 +69,35 @@ test('学生只在当前标签保留会话 ID，退出清理凭证、新旧历�
 })
 
 
-test('报名原句和单独发送的姓名不进入本机历史或后续客服上下文', () => {
+test('报名原句和单独发送的姓名保留在客服历史中，后端已掩码的回执保持原样', () => {
+  const query = '选1，我叫测试访客，手机号13800001234'
   const turns = [
-    customerTurn('选1，我叫测试访客，手机号13800001234', '联系方式：138****1234', true),
+    customerTurn(query, '联系方式：138****1234', true),
     customerTurn('测试访客', '请提供手机号或邮箱', true),
     customerTurn('学费多少', '请说明项目', false)
   ]
   for (const role of ['visitor', 'prospect']) {
     saveChat(role, { history: turns })
-    assert.doesNotMatch(localStorage.getItem('portal:chat:' + role), /测试访客|13800001234/)
-    assert.deepEqual(readChat(role).history.map(t => t.query), ['活动报名', '活动报名', '学费多少'])
+    const saved = readChat(role).history
+    assert.deepEqual(saved.map(t => t.query), [query, '测试访客', '学费多少'])
+    assert.equal(saved[0].answer, '联系方式：138****1234')
+  }
+})
+
+test('演示时保留证件号、国际电话和座机，报名问答仍过滤思考内容', () => {
+  const query = '测试访客 00000000000000000X'
+  const answer = '+1 (202) 555-0100 或 010-00000000'
+  assert.deepEqual(customerTurn('<think>内部</think>' + query, answer + '<think>内部', true), { query, answer })
+})
+
+test('报名问题和回答仍隐藏双不可见字段及凭证', () => {
+  const hidden = '涉及隐私的信息已隐藏'
+  for (const text of [
+    'psych_alert', 'composite_score', 'dimension_scores', 'risk_level', '心理风险', '心理预警',
+    '风险等级', '触发词', '负向标签', 'session_token', 'binding_code', 'password',
+    '绑定码：示例', '密码是示例', '验证码=示例'
+  ]) {
+    assert.deepEqual(customerTurn(text, text, true), { query: hidden, answer: hidden })
   }
 })
 

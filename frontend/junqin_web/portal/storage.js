@@ -1,4 +1,4 @@
-// 凭证和学生会话 ID 仅限本标签页。客服只持久化脱敏问答。
+// 凭证和学生会话 ID 仅限本标签页。演示期间客服历史保留报名原句和联系方式。
 const chatRoles = ['visitor', 'prospect']
 const chatTTL = 24 * 60 * 60 * 1000
 export const sessionToken = () => sessionStorage.getItem('portal:session')
@@ -25,19 +25,11 @@ export function safeText(value) {
   if (privateFields.test(text) || credentials.test(text)) {
     return '涉及隐私的信息已隐藏'
   }
-  return text.replace(/[\w.+%-]+@[\w.-]+/g, '***@***')
-    .replace(/\b\d{17}[\dXx]\b/g, '********')
-    .replace(/\+\d{1,3}(?:[ ().-]*\d){7,14}/g, '***')
-    .replace(/(?:\+?86[ -]?)?1[3-9]\d[ -]?\d{4}[ -]?\d{4}/g, number => {
-      const digits = number.replace(/\D/g, '').slice(-11)
-      return digits.slice(0, 3) + '****' + digits.slice(-4)
-    })
-    .replace(/\b0\d{2,3}[- ]?\d{7,8}\b/g, '***')
+  return text
 }
 
 export function customerTurn(query, answer, signup) {
-  // 报名时用户可能只发姓名。历史和后续客服上下文只保留脱敏回执。
-  return { query: signup ? '活动报名' : safeText(query), answer: safeText(answer) }
+  return { query: safeText(query), answer: safeText(answer) }
 }
 
 function recent(history) {

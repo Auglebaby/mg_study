@@ -784,8 +784,9 @@ def test_signup_combined_reply(client, monkeypatch, query, index, name, phone):
     assert card["stage"] == "awaiting_confirm"
     assert card["fields"]["活动名称"] == events[index]["event_name"]
     assert card["fields"]["联系方式"] == phone[:3] + "****" + phone[-4:]
-    assert card["fields"]["姓名"] == name[0] + "**"
-    assert phone not in str(reply) and name not in str(reply)
+    assert card["fields"]["姓名"] == name
+    assert f"姓名：{name}" in reply["answer"]
+    assert phone not in str(reply)
     register.assert_not_called()
     ok(client.post(CHAT, json={"query": "确认报名", "pending_action": card}))
     register.assert_called_once_with(

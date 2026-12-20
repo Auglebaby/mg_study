@@ -69,7 +69,7 @@ function renderHeader() {
       identity.login()
     }))
   })
-  menu.append(node('summary', (profile.real_name?.[0] || '您') + '**'), controls)
+  menu.append(node('summary', profile.real_name || '您'), controls)
   user.append(menu)
 }
 
@@ -358,7 +358,7 @@ function signupFor(event, remark = '') {
     submit.disabled = false
     edit.hidden = !on
     submit.textContent = on ? '确认报名' : '核对报名信息'
-    notice.textContent = on ? '请核对姓名和场次。联系方式已隐藏，确认后将提交报名。' : ''
+    notice.textContent = on ? '请核对姓名、联系方式和场次，确认后将提交报名。' : ''
   }
   edit.onclick = () => review(false)
   form.oninput = () => review(false)
