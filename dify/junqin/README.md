@@ -74,10 +74,18 @@ python $tool --app-id $id --dry-run
 python $tool --app-id $id --backup-only
 ```
 
-`--dry-run` 读取远端草稿并校验，不保存草稿、不发布、不写备份。`--backup-only` 导出 DSL 和草稿。省略 `--workflow` 默认使用 `m4-01`。员工应用在每条命令中指定 `--workflow m3-08`，自动加载员工 DSL。可选 `--dsl <路径>` 覆盖同组 DSL。确认预检通过、草稿可覆盖后再执行对应的同步命令。
+`--dry-run` 读取远端草稿并校验，同时只读检查已发布工具是否存在及其 `synced` 状态，不保存草稿、不发布、不写备份。`--backup-only` 导出 DSL 和草稿。省略 `--workflow` 默认使用 `m4-01`。员工应用在每条命令中指定 `--workflow m3-08`，自动加载员工 DSL。可选 `--dsl <路径>` 覆盖同组 DSL。确认预检通过、草稿可覆盖后再执行对应的同步命令。
 
 ```powershell
 python $tool --app-id $id --sync
+```
+
+`--sync` 和 `--rollback` 在工作流发布成功后会自动刷新同一应用的 Workflow Tool 快照。刷新保留远端工具 ID、名称、标签、图标、说明、标签列表和隐私策略，并按七个输入重建参数。若应用尚未发布为工具，会提示跳过，不影响工作流发布。控制台更新后会重新读取并核对同步状态。
+
+如果工作流已经发布，只需单独刷新工具快照，可运行 `--sync-tool-only`。该模式先读取并校验远端草稿契约，再更新工具，不改写草稿、不发布工作流、不写备份；要求应用已有已发布的 Workflow Tool。
+
+```powershell
+python $tool --app-id $id --sync-tool-only
 ```
 
 员工应用预检和备份可单独执行。下方两条注释命令分别用于发布和恢复，按需选择一条，替换占位符后再去掉注释。
@@ -87,6 +95,7 @@ $staff = '<员工工作流 UUID>'
 python $tool --workflow m3-08 --app-id $staff --dry-run
 python $tool --workflow m3-08 --app-id $staff --backup-only
 # python $tool --workflow m3-08 --app-id $staff --sync
+# python $tool --workflow m3-08 --app-id $staff --sync-tool-only
 # python $tool --workflow m3-08 --app-id $staff --rollback 'tmp/dify_backups/<员工应用及时间戳>.draft.json'
 ```
 

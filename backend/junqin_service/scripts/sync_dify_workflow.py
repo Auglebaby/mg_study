@@ -1,4 +1,4 @@
-"""在原 Dify 1.20 应用内备份、校验、发布或恢复 M4-01 或 M3-08。"""
+"""备份、校验、发布或恢复 Dify 1.20 的 M4-01 / M3-08，并刷新工作流工具。"""
 
 import argparse
 import base64
@@ -32,6 +32,7 @@ NODE_TYPES = {
     "11": "end",
 }
 BACKUPS = ROOT / "tmp/dify_backups"
+TOOL_BASE = "workspaces/current/tool-provider/workflow"
 CALLBACK = "/api/junqin/internal/dify/execute"
 INPUTS = [
     ("session_token", "text-input", True, 256),
@@ -65,16 +66,84 @@ def console_url():
     return url + "/console/api/"
 
 
-def request(client, path, payload=None):
+def request(client, path, payload=None, *, allow_missing=False):
     response = client.get(path) if payload is None else client.post(path, json=payload)
+    if allow_missing and response.status_code == 404:
+        return None
     if not response.is_success:
         raise SystemExit(
             f"{path} 失败，HTTP {response.status_code}，请核对权限和草稿版本。"
         )
     data = response.json()
+    if not isinstance(data, dict):
+        raise SystemExit(f"{path} 返回格式异常，请检查控制台。")
     if payload is not None and data.get("result") != "success":
         raise SystemExit(f"{path} 未返回成功标记，请检查控制台。")
     return data
+
+
+def fetch_workflow_tool(client, app_id):
+    return request(
+        client, f"{TOOL_BASE}/get?workflow_app_id={app_id}", allow_missing=True
+    )
+
+
+def refresh_workflow_tool(client, app_id, *, required=False):
+    tool = fetch_workflow_tool(client, app_id)
+    if tool is None:
+        if required:
+            raise SystemExit(
+                "未找到该应用对应的已发布工作流工具，请先在控制台发布为工具。"
+            )
+        print("未绑定工作流工具，无需刷新。")
+        return
+
+    for key in ("workflow_tool_id", "name", "label"):
+        if not isinstance(tool.get(key), str) or not tool[key].strip():
+            raise SystemExit(f"工作流工具缺少有效的 {key}，已停止刷新。")
+    parameters = tool.get("parameters")
+    if parameters is None:
+        parameters = tool.get("tool", {}).get("parameters", [])
+    if (
+        not isinstance(parameters, list)
+        or len(parameters) != len(INPUTS)
+        or any(
+            not isinstance(p, dict) or not isinstance(p.get("name"), str)
+            for p in parameters
+        )
+        or {p["name"] for p in parameters} != {name for name, *_ in INPUTS}
+    ):
+        raise SystemExit("工作流工具参数与 7 入契约不符，已停止刷新。")
+
+    payload = {
+        key: tool[key]
+        for key in ("workflow_tool_id", "name", "label", "icon", "description")
+    }
+    payload.update(
+        labels=tool.get("labels") or [],
+        privacy_policy=tool.get("privacy_policy") or "",
+        parameters=[
+            {
+                "name": p["name"],
+                "description": p.get("description")
+                or p.get("llm_description")
+                or p["name"],
+                "form": p.get("form") or "llm",
+            }
+            for p in parameters
+        ],
+    )
+    request(client, f"{TOOL_BASE}/update", payload)
+    refreshed = fetch_workflow_tool(client, app_id)
+    if refreshed is None:
+        raise SystemExit("刷新后未找到工作流工具，请检查控制台。")
+    if refreshed.get("synced") is False:
+        raise SystemExit("工作流工具刷新后仍未同步（synced=False），请检查控制台。")
+    print(
+        f"工作流工具 {tool['name']} 刷新成功，synced=True。"
+        if refreshed.get("synced") is True
+        else f"工作流工具 {tool['name']} 已更新，未返回同步状态。"
+    )
 
 
 def authenticate(client):
@@ -158,6 +227,9 @@ def run(client, args):
     base = f"apps/{args.app_id}/workflows"
     draft = request(client, f"{base}/draft")
     remote = checked_nodes(draft["graph"], args.workflow)
+    if args.sync_tool_only:
+        refresh_workflow_tool(client, args.app_id, required=True)
+        return
     if not args.dry_run:
         backup(client, args.app_id, draft)
     if args.backup_only:
@@ -198,6 +270,14 @@ def run(client, args):
     }
     if args.dry_run:
         print("7 入 4 出及模型、回调校验通过，未写入。")
+        tool = fetch_workflow_tool(client, args.app_id)
+        if tool is None:
+            print("未绑定工作流工具，无需刷新。")
+        else:
+            synced = tool.get("synced")
+            print(
+                f"已绑定工作流工具，synced={synced if isinstance(synced, bool) else '未知'}。"
+            )
         return
     saved = request(client, f"{base}/draft", payload)
     if (
@@ -212,6 +292,7 @@ def run(client, args):
         {"marked_name": f"{args.workflow.upper()} {operation}"},
     )
     print("已发布，控制台有告警，请检查。" if result.get("warning") else "已发布。")
+    refresh_workflow_tool(client, args.app_id, required=False)
 
 
 def main(argv=None):
@@ -220,6 +301,11 @@ def main(argv=None):
     modes.add_argument("--backup-only", action="store_true")
     modes.add_argument("--dry-run", action="store_true")
     modes.add_argument("--sync", action="store_true")
+    modes.add_argument(
+        "--sync-tool-only",
+        action="store_true",
+        help="仅校验远端契约并刷新已发布的工作流工具",
+    )
     modes.add_argument("--rollback", type=Path, metavar="BACKUP.draft.json")
     parser.add_argument("--app-id", type=UUID, required=True)
     parser.add_argument(
