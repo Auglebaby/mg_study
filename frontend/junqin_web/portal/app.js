@@ -2,6 +2,7 @@ import { api } from './api.js'
 import { safeText, sessionToken, setSession, clearSession } from './storage.js'
 import { createCompanion } from './companion.js'
 import { createIdentity } from './identity.js'
+import { renderGuardian } from './lifecycle-hub.js'
 import { renderStudent } from './student.js'
 
 const $ = selector => document.querySelector(selector)
@@ -28,6 +29,8 @@ function button(text, click, style) {
   return el
 }
 
+const guardian = user => ['guardian','parent','guardian_parent'].includes(user?.role_code)
+
 function canEnter(user) {
   return user?.role_code === 'student' && user.can_enter_student_center === true
 }
@@ -50,6 +53,8 @@ function renderHeader() {
     return
   }
   if (canEnter(profile) && !returnPage) user.append(button('进入正式学生中心', enter, 'primary'))
+  if (guardian(profile)) user.append(button(location.hash === '#guardian' ? '返回官网' : '监护人中心',
+    () => navigate(location.hash === '#guardian' ? '' : '#guardian'), 'primary'))
   const menu = node('details')
   const link = node('a', '个人中心')
   link.href = '#account'
@@ -99,6 +104,7 @@ function mount(user, credential) {
 }
 
 function mountCompanion() {
+  if (guardian(profile)) return
   companion.mount({ role: profile?.role_code || 'visitor', token, signal: session.signal,
     profile, canEnter: canEnter(profile) })
 }
@@ -115,11 +121,13 @@ async function accept(data) {
   const activated = profile?.role_code === 'prospect' && data.role_code === 'student'
     && profile.user_id === data.user_id
   clearIdentity()
-  if (!data.session_token || !['prospect', 'student'].includes(data.role_code)) return expire()
+  if (!data.session_token || (!guardian(data) && !['prospect', 'student'].includes(data.role_code))) return expire()
   const { session_token, ...user } = data
   if (location.hash === '#account/activate' && user.role_code === 'student') {
     history.replaceState(null, '', '#account')
   }
+  if (guardian(user)) history.replaceState(null, '', '#guardian')
+  else if (location.hash === '#guardian') history.replaceState(null, '', location.pathname)
   if (activated) return restore(session_token)
   mount(user, session_token)
 }
@@ -129,7 +137,7 @@ async function restore(credential = sessionToken()) {
   const signal = session.signal
   try {
     const user = await api('/api/junqin/auth/me', { token: credential, signal })
-    if (!['student', 'prospect'].includes(user.role_code)) return expire()
+    if (!guardian(user) && !['student', 'prospect'].includes(user.role_code)) return expire()
     mount(user, credential)
   } catch {
     if (!signal.aborted) expire()
@@ -222,6 +230,15 @@ function route(prefill, fromCard = false) {
   if (returnPage) {
     returnPage = undefined
     renderHeader()
+  }
+  if (guardian(profile)) renderHeader()
+  if (hash === '#guardian') {
+    $('#public').hidden = $('#account').hidden = true
+    studentView = new AbortController()
+    const signal = AbortSignal.any([session.signal, studentView.signal])
+    renderGuardian($('#center'), {token, signal, authorized:guardian(profile), login:identity.login})
+    scrollTo(0,0)
+    return
   }
   const personal = ['#account', '#account/activate'].includes(hash)
   const showAccount = personal && !!profile

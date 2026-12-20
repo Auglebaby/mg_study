@@ -21,15 +21,17 @@ function failure(path, method, status, payload) {
 }
 
 export async function api(path, {
-  body, method = body ? 'POST' : 'GET', signal = sessionSignal(), token = sessionToken()
+  body, method = body !== undefined ? 'POST' : 'GET', signal = sessionSignal(), token = sessionToken()
 } = {}) {
   const url = new URL(path, location.origin)
-  if (url.origin !== location.origin || !/^\/api\/(junqin|wenhao|zenan|junjie)\//.test(url.pathname)) {
+  if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method) ||
+      (method === 'GET' && body !== undefined) || url.username || url.password ||
+      url.origin !== location.origin || !/^\/api\/(junqin|wenhao|zenan|junjie|qimei)\//.test(url.pathname)) {
     throw new Error('接口地址无效。')
   }
   const headers = { Accept: 'application/json' }
   if (token) headers['X-Session-Token'] = token
-  if (body) headers['Content-Type'] = 'application/json'
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
   let response, payload
   try {
     response = await fetch(url, {

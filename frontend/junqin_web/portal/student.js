@@ -1,7 +1,12 @@
 import { api } from './api.js'
 import { safeText } from './storage.js'
 import { renderButler } from './butler.js'
+import { renderLifecycle } from './lifecycle-hub.js'
 
+const domains = [
+  ['overview','总览'], ['applications','申请与文书','M4'], ['academic','学业与考务','M4'],
+  ['fees','费用与授权','M4'], ['life','生活与成长','M4']
+]
 const pages = [
   ['overview', '概览'],
   ['leave', '请假办理', 'leave', 'leave.view'],
@@ -12,7 +17,7 @@ const pages = [
 ]
 const paths = {
   leave: '/api/junqin/leave/requests', feedback: '/api/junqin/feedback/tickets',
-  scores: '/api/junqin/scores', academic: '/api/qimei/academic/deadlines',
+  scores: '/api/junqin/scores',
   progress: '/api/qimei/progress', notifications: '/api/junqin/notifications', todos: '/api/junqin/todos'
 }
 const leaveTypes = { personal: '事假', sick: '病假', emergency: '紧急请假' }
@@ -41,18 +46,14 @@ function publicMessage(row) {
     ['psych_alert', 'student_psych_alert'].includes(String(value).trim().toLowerCase()))
 }
 
-function remaining(days) {
-  if (!Number.isInteger(days)) return '—'
-  if (days < 0) return '已过 ' + -days + ' 天'
-  return days === 0 ? '今天' : '余 ' + days + ' 天'
-}
-
 export function renderStudent({ root, profile, token, signal, expire, node, button, back, conversation }) {
   const can = action => profile.capabilities.includes(action)
   const available = pages.filter(([, , module, permission]) =>
     (!module || profile.visible_modules.includes(module)) && (!permission || can(permission)))
-  const selected = available.find(([key]) => address(key) === location.hash)
-  if (!selected && profile.visible_modules.includes('M4')) {
+  const hasHub = profile.visible_modules.includes('M4')
+  const navigation = hasHub ? domains : available
+  const selected = [...navigation, ...available].find(([key]) => address(key) === location.hash)
+  if (!selected && hasHub) {
     if (location.hash !== '#student') history.replaceState(null, '', '#student')
     return renderButler({ root, token, signal, back, conversation, pages: available.map(([key]) => key) })
   }
@@ -64,20 +65,22 @@ export function renderStudent({ root, profile, token, signal, expire, node, butt
   const heading = node('h1', '正式学生中心')
   const nav = node('nav')
   nav.setAttribute('aria-label', '学生中心')
-  for (const [key, title] of available) {
+  const parent = { leave:'academic', scores:'academic', feedback:'life', progress:'applications' }
+  const active = hasHub ? parent[page] || page : page
+  for (const [key, title] of navigation) {
     const link = node('a', title)
     link.href = address(key)
-    if (page === key) link.setAttribute('aria-current', 'page')
+    if (active === key) link.setAttribute('aria-current', 'page')
     nav.append(link)
   }
   const bar = node('div', null, 'ledger-heading')
-  const title = node('h2', page === 'overview' ? '今日事项' : label)
+  const title = node('h2', page === 'overview' ? '我的留学进度' : label)
   title.tabIndex = -1
   bar.append(title)
   const message = node('div', null, 'notice')
   message.setAttribute('role', 'status')
   const content = node('div')
-  if (profile.visible_modules.includes('M4')) {
+  if (hasHub) {
     const link = node('a', '← 返回 AI 留学管家', 'ledger-back')
     link.href = '#student'
     center.append(link)
@@ -88,7 +91,7 @@ export function renderStudent({ root, profile, token, signal, expire, node, butt
 
   // 每栏独立读取。学业服务鉴权或连接失败时，仍可使用本站业务。
   async function load(target, key, render, query = '') {
-    const external = key === 'academic' || key === 'progress'
+    const external = key === 'progress'
     target.setAttribute('aria-live', 'polite')
     target.replaceChildren(node('p', '正在读取…'))
     try {
@@ -102,7 +105,7 @@ export function renderStudent({ root, profile, token, signal, expire, node, butt
     } catch (error) {
       if (signal.aborted || !target.isConnected) return
       if (!external && error.status === 401) return expire()
-      const service = { academic: '学业截止日', progress: '申请进度' }[key] || '记录'
+      const service = external ? '申请进度' : '记录'
       target.replaceChildren(node('p', service + '暂时无法读取，请稍后重试。'),
         button('重新加载', () => load(target, key, render, query), 'secondary'))
     }
@@ -153,17 +156,6 @@ export function renderStudent({ root, profile, token, signal, expire, node, butt
     }
   }
 
-  function upcoming(target, rows) {
-    const soon = rows.filter(item => !item.is_overdue && !['done', 'missed'].includes(item.status) &&
-      Number.isInteger(item.days_left) && item.days_left >= 0 && item.days_left <= 7)
-    target.append(node('p', '未来 7 天内到期（含今天）　' + soon.length + ' 项'))
-    for (const item of soon) {
-      const line = node('div', null, 'row-title ledger-row')
-      line.append(node('strong', item.title), node('b', remaining(item.days_left), 'stamp'))
-      target.append(line)
-    }
-  }
-
   function overview() {
     const today = new Intl.DateTimeFormat('zh-CN', {
       timeZone: 'Asia/Shanghai', month: 'long', day: 'numeric', weekday: 'long'
@@ -171,30 +163,19 @@ export function renderStudent({ root, profile, token, signal, expire, node, butt
     bar.append(node('time', today))
     content.className = 'daybook'
     const left = node('div')
-    const right = node('div')
-    content.append(left, right)
+    content.append(left)
     function column(parent, name, key, render) {
       const caption = node('h3', name)
       const list = node('div')
-      if (parent === right) {
-        const link = node('a', '查看全部')
-        link.href = address(key)
-        link.setAttribute('aria-label', '查看全部' + name)
-        caption.append(link)
-      }
       parent.append(caption, list)
       load(list, key, render)
     }
     column(left, '我的待办', 'todos', (target, rows) => inbox(target, rows, true))
     column(left, '站内通知', 'notifications', inbox)
-    if (profile.visible_modules.includes('M4')) {
-      column(right, '学业截止日', 'academic', upcoming)
-      column(right, '申请进度', 'progress', progress)
-    } else right.remove()
   }
 
   function ledger(target, headings, rows) {
-    if (!rows.length) return target.append(node('p', page === 'scores' ? '暂无成绩记录。' : '暂无学业截止日。'))
+    if (!rows.length) return target.append(node('p', '暂无成绩记录。'))
     const table = node('table')
     table.setAttribute('aria-label', label)
     const head = table.createTHead().insertRow()
@@ -205,7 +186,7 @@ export function renderStudent({ root, profile, token, signal, expire, node, butt
       values.forEach((value, index) => {
         const cell = row.insertCell()
         cell.dataset.label = headings[index]
-        cell.append(node('span', value ?? '—', page === 'academic' && index === 5 ? 'stamp' : ''))
+        cell.append(node('span', value ?? '—'))
       })
     }
     target.append(table)
@@ -214,13 +195,6 @@ export function renderStudent({ root, profile, token, signal, expire, node, butt
   function scores(target, rows) {
     ledger(target, ['课程名称', '学期', '成绩', '学分', '备注'],
       rows.map(item => [item.course_name, item.semester, item.score, item.credit, item.remark || '—']))
-  }
-
-  function academic(target, rows) {
-    ledger(target, ['标题', '类型', '国家', '截止日期', '剩余天数', '状态'], rows.map(item => [
-      item.title, item.deadline_type_label || item.deadline_type, item.country, date(item.deadline),
-      remaining(item.days_left), item.is_overdue ? '已逾期' : item.status_label || item.status
-    ]))
   }
 
   const leave = page === 'leave'
@@ -421,6 +395,12 @@ export function renderStudent({ root, profile, token, signal, expire, node, butt
     reset()
   }
 
+  if (hasHub && domains.some(([key]) => key === page)) {
+    return renderLifecycle(content, {
+      page, profile, token, signal, publicMessage,
+      links: available.filter(([key]) => ['leave','feedback','scores','progress'].includes(key))
+    })
+  }
   if (page === 'overview') return overview()
   if (leave || page === 'feedback') {
     if (leave) {
@@ -434,5 +414,5 @@ export function renderStudent({ root, profile, token, signal, expire, node, butt
       bar.append(button(name, () => editRecord('create', name), 'primary'))
     }
     refresh()
-  } else load(content, page, { scores, academic, progress }[page])
+  } else load(content, page, { scores, progress }[page])
 }
