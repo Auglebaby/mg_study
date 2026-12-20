@@ -1,8 +1,9 @@
 import { api } from './api.js'
 import { safeText } from './storage.js'
+import { renderButler } from './butler.js'
 
 const pages = [
-  ['', '概览'],
+  ['overview', '概览'],
   ['leave', '请假办理', 'leave', 'leave.view'],
   ['feedback', '反馈与投诉', 'feedback', 'feedback.view'],
   ['scores', '我的成绩', 'scores', 'score.view'],
@@ -33,7 +34,7 @@ function todoTitle(title) {
 }
 
 const date = value => value ? value.slice(0, 16).replace('T', ' ') : '—'
-const address = key => key ? '#student/' + key : '#student'
+const address = key => '#student/' + key
 
 function publicMessage(row) {
   return ![row.todo_type, row.notification_type, row.related_type].some(value =>
@@ -46,11 +47,16 @@ function remaining(days) {
   return days === 0 ? '今天' : '余 ' + days + ' 天'
 }
 
-export function renderStudent({ root, profile, token, signal, expire, node, button }) {
+export function renderStudent({ root, profile, token, signal, expire, node, button, back, conversation }) {
   const can = action => profile.capabilities.includes(action)
   const available = pages.filter(([, , module, permission]) =>
     (!module || profile.visible_modules.includes(module)) && (!permission || can(permission)))
-  const [page, label] = available.find(([key]) => address(key) === location.hash) || pages[0]
+  const selected = available.find(([key]) => address(key) === location.hash)
+  if (!selected && profile.visible_modules.includes('M4')) {
+    if (location.hash !== '#student') history.replaceState(null, '', '#student')
+    return renderButler({ root, token, signal, back, conversation, pages: available.map(([key]) => key) })
+  }
+  const [page, label] = selected || pages[0]
   if (location.hash !== address(page)) history.replaceState(null, '', address(page))
 
   const center = node('section')
@@ -65,12 +71,17 @@ export function renderStudent({ root, profile, token, signal, expire, node, butt
     nav.append(link)
   }
   const bar = node('div', null, 'ledger-heading')
-  const title = node('h2', page ? label : '今日事项')
+  const title = node('h2', page === 'overview' ? '今日事项' : label)
   title.tabIndex = -1
   bar.append(title)
   const message = node('div', null, 'notice')
   message.setAttribute('role', 'status')
   const content = node('div')
+  if (profile.visible_modules.includes('M4')) {
+    const link = node('a', '← 返回 AI 留学管家', 'ledger-back')
+    link.href = '#student'
+    center.append(link)
+  }
   center.append(heading, nav, bar, message, content)
   root.replaceChildren(center)
   title.focus({ preventScroll: true })
@@ -136,7 +147,7 @@ export function renderStudent({ root, profile, token, signal, expire, node, butt
         track.append(meter, node('small', '阶段 ' + stage_index + ' / ' + stage_total))
         item.append(track)
       }
-      if (page && progress_detail) item.append(node('p', progress_detail))
+      if (page === 'progress' && progress_detail) item.append(node('p', progress_detail))
       if (deadline) item.append(node('small', '截止日期　' + date(deadline)))
       target.append(item)
     }
@@ -410,7 +421,7 @@ export function renderStudent({ root, profile, token, signal, expire, node, butt
     reset()
   }
 
-  if (!page) return overview()
+  if (page === 'overview') return overview()
   if (leave || page === 'feedback') {
     if (leave) {
       filter.setAttribute('aria-label', '请假状态')

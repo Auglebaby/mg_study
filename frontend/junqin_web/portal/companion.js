@@ -446,6 +446,7 @@ function createDock(root, actions, { signal, role }, drawer) {
     })
   }
   function resize() {
+    if (document.querySelector('.butler')) return
     const point = place(position?.left, position?.top)
     if (position) {
       position = point
@@ -525,6 +526,10 @@ function createDock(root, actions, { signal, role }, drawer) {
   }
   resize()
   window.addEventListener('resize', resize, { signal })
+  // 管家只在底栏停靠。退出后按当前视口恢复用户原有雪鸮位置和环形菜单。
+  const observer = new ResizeObserver(resize)
+  observer.observe(owl)
+  signal.addEventListener('abort', () => observer.disconnect(), { once: true })
   function react(mood) {
     clearTimeout(pokeTimer)
     mascot.setMood(mood)
@@ -556,6 +561,7 @@ function createDock(root, actions, { signal, role }, drawer) {
     // Suppress native link/image dragging when crossing the masthead.
     event.preventDefault()
     moved = false
+    if (document.querySelector('.butler')) return
     const { left, top } = dock.getBoundingClientRect()
     drag = { x: event.clientX, y: event.clientY, left, top }
     owl.setPointerCapture(event.pointerId)

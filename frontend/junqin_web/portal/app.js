@@ -32,16 +32,18 @@ function canEnter(user) {
   return user?.role_code === 'student' && user.can_enter_student_center === true
 }
 
+function backToSite() {
+  const { hash, y } = returnPage
+  navigate(hash)
+  scrollTo(0, y)
+}
+
 function renderHeader() {
   const user = $('#user')
   user.replaceChildren()
   $('.mast nav').hidden = $('footer').hidden = !!returnPage
   if (returnPage) {
-    user.append(button('返回官网', () => {
-      const { hash, y } = returnPage
-      navigate(hash)
-      scrollTo(0, y)
-    }, 'secondary'))
+    user.append(button('返回官网', backToSite, 'secondary'))
   }
   if (!profile) {
     user.append(button('登录 / 注册', identity.login, 'secondary'))
@@ -170,7 +172,7 @@ async function enter(event, destination = '#student') {
       session = new AbortController()
       mountCompanion()
     }
-    returnPage = { hash: origin, y: scrollY }
+    returnPage = { hash: origin, y: scrollY, conversation: { rows: [], draft: '' } }
     $('#status').textContent = ''
     renderHeader()
     navigate(destination)
@@ -212,7 +214,8 @@ function route(prefill, fromCard = false) {
     $('#public').hidden = $('#account').hidden = true
     studentView = new AbortController()
     const signal = AbortSignal.any([session.signal, studentView.signal])
-    renderStudent({ root: $('#center'), profile, token, signal, expire, node, button })
+    renderStudent({ root: $('#center'), profile, token, signal, expire, node, button,
+      back: backToSite, conversation: returnPage.conversation })
     scrollTo(0, 0)
     return
   }
