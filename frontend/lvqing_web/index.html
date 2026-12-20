@@ -17,8 +17,19 @@
           <p class="sub">吕青 · 留学政策 / 项目推荐 / 活动报名</p>
         </div>
       </div>
-      <button id="newChat" class="ghost-btn" type="button">新对话</button>
+      <div class="top-actions">
+        <a id="modeLink" class="ghost-btn" href="?view=staff">员工入口</a>
+        <button id="newChat" class="ghost-btn" type="button">新对话</button>
+      </div>
     </header>
+
+    <nav class="feature-nav" aria-label="客服功能入口">
+      <button type="button" data-panel="projects">找项目</button>
+      <button type="button" data-panel="events">近期活动</button>
+      <button type="button" data-panel="human">转人工</button>
+      <button type="button" data-panel="staff" id="staffTab" hidden>服务状态</button>
+    </nav>
+    <section id="featurePanel" class="feature-panel" hidden aria-live="polite"></section>
 
     <main id="messages" class="messages" aria-live="polite"></main>
 

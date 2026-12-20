@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 from ..deps import get_db, ok
@@ -14,6 +14,31 @@ from ..utils import mask_text, now_shanghai
 router = APIRouter(prefix="/api/lvqing/chat", tags=["客服对话"])
 
 
+def _verified_operator(session_token: str):
+    from backend.shared.auth_client import verify_context
+
+    verified = verify_context(
+        session_token, required_permission="assistant.chat", include_profile=False
+    )
+    identity = verified.get("identity") or {}
+    role = identity.get("role_code")
+    if role not in {"employee", "manager", "admin"}:
+        raise HTTPException(status_code=403, detail="仅员工身份可发起 CRM 线索预览")
+    operator_id = identity.get("user_id")
+    if not isinstance(operator_id, int) or operator_id < 1:
+        raise HTTPException(status_code=403, detail="员工身份信息无效")
+    return {"operator_id": operator_id, "operator_role": role}
+
+
+@router.get("/staff-context")
+def staff_context(request: Request, x_session_token: str = Header(default="")):
+    operator = _verified_operator(x_session_token)
+    return ok({
+        "role": operator["operator_role"],
+        "can_submit_lead": not request.app.state.settings.mock_base_services,
+    })
+
+
 @router.post("/message")
 def chat_message(req: ChatRequest, request: Request, db: Session = Depends(get_db)):
     chat = request.app.state.chat
@@ -22,19 +47,7 @@ def chat_message(req: ChatRequest, request: Request, db: Session = Depends(get_d
     operator_context = None
     if session_token:
         # Never infer staff identity from ChatRequest.user_id, and never persist the token.
-        from backend.shared.auth_client import verify_context
-
-        verified = verify_context(
-            session_token, required_permission="assistant.chat", include_profile=False
-        )
-        identity = verified.get("identity") or {}
-        role = identity.get("role_code")
-        if role not in {"employee", "manager", "admin"}:
-            raise HTTPException(status_code=403, detail="仅员工身份可发起 CRM 线索预览")
-        operator_id = identity.get("user_id")
-        if not isinstance(operator_id, int) or operator_id < 1:
-            raise HTTPException(status_code=403, detail="员工身份信息无效")
-        operator_context = {"operator_id": operator_id, "operator_role": role}
+        operator_context = _verified_operator(session_token)
     result = chat.handle_message(
         db,
         session_id,
