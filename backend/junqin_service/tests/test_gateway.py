@@ -42,7 +42,7 @@ def test_health_and_routes(monkeypatch):
     states = client.get("/health").json()["data"]["upstreams"]
     assert len(states) == 6 and states["junqin"] and sum(states.values()) == 1
     assert client.get("/", follow_redirects=False).headers["location"] == "/junqin_web/"
-    for path in ("/junqin_web/", "/wechat_app/", "/wechat_app/h5/"):
+    for path in ("/junqin_web/", "/wechat_app/", "/wechat_app/h5/", "/zenan_web/"):
         assert client.get(path).status_code == 200
 
 

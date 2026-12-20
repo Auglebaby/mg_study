@@ -156,6 +156,39 @@ def get_lead(
     return _ok(data)
 
 
+@router.get("/{lead_id}/recommendation")
+def get_lead_recommendation(
+    lead_id: int,
+    request: Request,
+    operator_id: int = Query(...),
+    operator_role: str = Query("employee"),
+    top_n: int = Query(default=3, ge=1, le=10),
+    view: str = Query(default="external"),
+    product_lines: str | None = Query(default=None, description="逗号分隔的产品线，如 germany_elite"),
+    include_not_matched: bool = Query(default=False),
+    record_snapshot: bool = Query(default=False),
+):
+    """按线索查适配产品：解析线索关联画像后复用 M1-04 推荐（默认 external 视角）。"""
+    from backend.zenan_service.services.lead_recommendation import recommend_for_lead
+
+    service = _service(request)
+    lines = [item.strip() for item in (product_lines or "").split(",") if item.strip()] or None
+    data = recommend_for_lead(
+        service,
+        request.app.state.profile_evidence_service,
+        request.app.state.recommendation_service,
+        lead_id,
+        operator_id=operator_id,
+        operator_role=operator_role,
+        top_n=top_n,
+        view=view,
+        product_lines=lines,
+        include_not_matched=include_not_matched,
+        record_snapshot=record_snapshot,
+    )
+    return _ok(data)
+
+
 @router.get("/{lead_id}/history")
 def get_lead_history(
     lead_id: int,

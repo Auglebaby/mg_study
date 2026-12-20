@@ -12,7 +12,11 @@ from urllib.parse import quote
 from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 
-from backend.zenan_service.schemas.batch import BatchJobCreateRequest, BatchRetryRequest
+from backend.zenan_service.schemas.batch import (
+    BatchJobCreateRequest,
+    BatchRetryRequest,
+    BatchToLeadsRequest,
+)
 from backend.zenan_service.services.batch_service import BatchService
 
 router = APIRouter(prefix="/api/zenan/batch", tags=["batch"])
@@ -47,8 +51,14 @@ async def create_excel_job(
     run_async: bool = Form(default=True),
     created_by: int | None = Form(default=None),
     created_role: str | None = Form(default=None),
+    link_lead: bool = Form(default=False),
+    owner_employee_id: int | None = Form(default=None),
+    allow_duplicate: bool = Form(default=False),
 ):
-    """上传 Excel/CSV：每一行作为一条抽取任务（异步处理）。"""
+    """上传 Excel/CSV：每一行作为一条抽取任务（异步处理）。
+
+    ``link_lead=true`` 时，每条抽取成功后自动走 M3-12 写操作网关创建意向客户线索。
+    """
     content = await file.read()
     data = _svc(request).create_extract_job_from_excel(
         content,
@@ -56,6 +66,9 @@ async def create_excel_job(
         created_by=created_by,
         created_role=created_role,
         run_async=run_async,
+        link_lead=link_lead,
+        owner_employee_id=owner_employee_id,
+        allow_duplicate=allow_duplicate,
     )
     return _ok(data)
 
@@ -67,8 +80,14 @@ async def create_files_job(
     run_async: bool = Form(default=True),
     created_by: int | None = Form(default=None),
     created_role: str | None = Form(default=None),
+    link_lead: bool = Form(default=False),
+    owner_employee_id: int | None = Form(default=None),
+    allow_duplicate: bool = Form(default=False),
 ):
-    """上传多个 PDF/文档：每个文件作为一条抽取任务（异步处理）。"""
+    """上传多个 PDF/文档：每个文件作为一条抽取任务（异步处理）。
+
+    ``link_lead=true`` 时，每条抽取成功后自动走 M3-12 写操作网关创建意向客户线索。
+    """
     loaded: list[tuple[str, bytes]] = []
     for upload in files:
         loaded.append((upload.filename or "file", await upload.read()))
@@ -77,6 +96,26 @@ async def create_files_job(
         created_by=created_by,
         created_role=created_role,
         run_async=run_async,
+        link_lead=link_lead,
+        owner_employee_id=owner_employee_id,
+        allow_duplicate=allow_duplicate,
+    )
+    return _ok(data)
+
+
+@router.post("/jobs/{job_id}/to-leads")
+def job_to_leads(job_id: int, req: BatchToLeadsRequest, request: Request):
+    """把已抽取成功的批量条目逐条转成意向客户线索（幂等：已创建的跳过）。
+
+    每个条目都走 M3-12 写操作网关（预案 → 自动确认 → 独立审计 → 写库），
+    审计驳回或待人工复核的条目不会创建线索；失败只影响该条目。
+    """
+    data = _svc(request).link_job_to_leads(
+        job_id,
+        allow_duplicate=req.allow_duplicate,
+        owner_employee_id=req.owner_employee_id,
+        operator_id=req.operator_id,
+        operator_role=req.operator_role,
     )
     return _ok(data)
 

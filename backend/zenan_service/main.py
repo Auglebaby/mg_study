@@ -131,6 +131,8 @@ def create_app(
         compliance_service = ComplianceService(db)
     if stats_service is None:
         stats_service = StatsService(db)
+    if lead_service is None:
+        lead_service = LeadService(settings, db, extraction_service)
     if batch_service is None:
         batch_service = BatchService(
             settings,
@@ -139,9 +141,9 @@ def create_app(
             extraction_service,
             profile_evidence_service,
             report_service,
+            write_ops_service=write_ops_service,
+            lead_service=lead_service,
         )
-    if lead_service is None:
-        lead_service = LeadService(settings, db, extraction_service)
     if profile_dimension_client is None:
         if settings.mock_base_services:
             profile_dimension_client = MockProfileDimensionClient(settings)
