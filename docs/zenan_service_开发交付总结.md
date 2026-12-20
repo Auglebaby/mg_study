@@ -21,7 +21,7 @@
 | M3-01 意向客户录入 | 文本/语音预览（EX-08 解析）、`crm.lead.create`（重复默认阻断、回执、create 历史） | `docs/模块功能使用说明/M3-01_意向客户录入_使用说明.md` |
 | M3-02 意向客户查询 | 条件列表、自然语言规则查询 + EX-07 补漏、详情聚合、角色可见范围 | `docs/模块功能使用说明/M3-02_意向客户查询_使用说明.md` |
 | M3-03 状态更新与历史 | `crm.lead.update_status` 严格状态机、高风险理由、完整状态历史 | `docs/模块功能使用说明/M3-03_状态更新与历史_使用说明.md` |
-| M3-01 补充（三件补齐） | 按线索查适配产品 `GET /api/zenan/leads/{id}/recommendation`；批量导入 `link_lead`/`owner_employee_id`/`allow_duplicate` 与 `POST /api/zenan/batch/jobs/{id}/to-leads`（幂等转线索，走 M3-12 网关）；最小演示前端 `frontend/zenan_web/` + 网关挂载 `/zenan_web/` | `docs/模块功能使用说明/M3-01_线索适配产品与批量转线索_使用说明.md` |
+| M3-01 补充（三件补齐） | 按线索查适配产品 `GET /api/zenan/leads/{id}/recommendation`；批量导入 `link_lead`/`owner_employee_id`/`allow_duplicate` 与 `POST /api/zenan/batch/jobs/{id}/to-leads`（幂等转线索，走 M3-12 网关）；最小演示前端 `frontend/zenan_web/` + 网关挂载 `/zenan_web/` | `docs/模块功能使用说明/M3-01_线索适配产品与批量转线索_使用说明.md`；演示脚本 `docs/zenan_演示脚本_20261220.md`、固定样例 `docs/样例数据/zenan_演示导入样例.csv` |
 
 ## 2. 关键选择与理由
 
