@@ -4,12 +4,20 @@ param(
     [string[]] $Services = @(),
     [switch] $Mock,
     [switch] $NoQuickLogin,
+    [switch] $NoCvm,
+    [switch] $NoDifyTunnel,
     [switch] $WithTunnel,
     [switch] $WithDifyTunnel,
     [switch] $Foreground,
     [string] $Database = '',
     [string] $GatewayHost = '',
     [string] $Config = '',
+    [string] $CvmTarget = '',
+    [ValidateRange(1, 65535)]
+    [int] $TunnelPort = 18000,
+    [ValidateRange(0, 65535)]
+    [int] $DifyTunnelPort = 18080,
+    [string] $DifyUpstream = '',
     [ValidateRange(5, 300)]
     [int] $Timeout = 35,
     [ValidateRange(1, 500)]
@@ -45,9 +53,15 @@ if ($Services.Count -gt 0) {
 if ($Action -in @('start', 'restart', 'status')) {
     if ($Mock) { $cliArgs += '--mock' }
     if ($NoQuickLogin) { $cliArgs += '--no-quick-login' }
+    if ($NoCvm) { $cliArgs += '--no-cvm' }
+    if ($NoDifyTunnel) { $cliArgs += '--no-dify-tunnel' }
     if ($Database) { $cliArgs += @('--database', $Database) }
     if ($GatewayHost) { $cliArgs += @('--gateway-host', $GatewayHost) }
     if ($Config) { $cliArgs += @('--config', $Config) }
+    if ($CvmTarget) { $cliArgs += @('--cvm-target', $CvmTarget) }
+    if ($TunnelPort -ne 18000) { $cliArgs += @('--tunnel-port', "$TunnelPort") }
+    if ($DifyTunnelPort -ne 18080) { $cliArgs += @('--dify-tunnel-port', "$DifyTunnelPort") }
+    if ($DifyUpstream) { $cliArgs += @('--dify-upstream', $DifyUpstream) }
 }
 
 if ($Action -in @('start', 'restart')) {

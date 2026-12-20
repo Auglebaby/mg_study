@@ -3,7 +3,8 @@
 Starts, stops, restarts, inspects, and tails logs for:
 - junqin (8001), zenan (8002), lvqing (8003), wenhao (8004),
   junjie (8005), qimei (8006), and gateway (8000)
-- optional CVM reverse SSH tunnel via start_local_tunnel.ps1
+- Tencent Cloud CVM reverse proxy SSH tunnels (gateway :18000 + Dify :18080)
+  with live CVM proxy health probes (auto-enabled when CVM_SSH_TARGET is set)
 
 Never prints secrets, passwords, tokens, or public IPs.
 """
@@ -13,9 +14,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -25,7 +28,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlparse
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -35,6 +38,12 @@ STATE_FILE = STATE_DIR / "state.json"
 
 BACKEND_ORDER = ("junqin", "zenan", "lvqing", "wenhao", "junjie", "qimei")
 ALL_SERVICES = (*BACKEND_ORDER, "gateway")
+TUNNEL_ALIASES = {"cvm", "tunnel"}
+PUBLIC_IP_RE = re.compile(
+    r"\b(?!127\.0\.0\.1\b)(?!0\.0\.0\.0\b)(?!192\.168\.\d+\.\d+\b)"
+    r"(?!10\.\d+\.\d+\.\d+\b)(?!172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+\b)"
+    r"(?:\d{1,3}\.){3}\d{1,3}\b"
+)
 
 DEFAULT_PORTS = {
     "gateway": 8000,
@@ -118,6 +127,43 @@ def _normalize_dify_urls(raw_url: str) -> tuple[str, str]:
     return base, f"{base}/v1"
 
 
+def _derive_dify_upstream(dify_root: str, override: str = "") -> str:
+    explicit = (override or "").strip()
+    if explicit:
+        return explicit
+    if not dify_root:
+        return ""
+    parsed = urlparse(dify_root if "://" in dify_root else f"http://{dify_root}")
+    host = parsed.hostname or ""
+    if not host:
+        return ""
+    # CVM :8080 terminates TLS and forwards HTTP to 18080 -> LAN Dify HTTP port
+    port = parsed.port if parsed.port and parsed.port != 443 else 80
+    return f"{host}:{port}"
+
+
+def _derive_cvm_urls(cvm_target: str, env_file: dict[str, str]) -> tuple[str, str, int]:
+    pub = (
+        (os.getenv("WECOM_PUBLIC_URL") or env_file.get("WECOM_PUBLIC_URL") or "")
+        .strip()
+        .rstrip("/")
+    )
+    cvm_host = ""
+    if pub:
+        cvm_host = urlparse(pub if "://" in pub else f"http://{pub}").hostname or ""
+    if not cvm_host and cvm_target:
+        raw_host = cvm_target.rsplit("@", 1)[-1].strip()
+        if raw_host and not raw_host.startswith("-"):
+            cvm_host = raw_host
+    if not pub and cvm_host:
+        pub = f"http://{cvm_host}"
+    dify_listen_raw = (
+        os.getenv("DIFY_LISTEN_PORT") or env_file.get("DIFY_LISTEN_PORT") or "8080"
+    ).strip()
+    dify_listen = int(dify_listen_raw) if dify_listen_raw.isdigit() else 8080
+    return pub, cvm_host, dify_listen
+
+
 def _parse_ports(env_file: dict[str, str]) -> dict[str, int]:
     ports = dict(DEFAULT_PORTS)
     for name in DEFAULT_PORTS:
@@ -159,6 +205,17 @@ def _load_runtime(args: argparse.Namespace) -> dict[str, Any]:
     gateway_host = (
         getattr(args, "gateway_host", "") or env_file.get("GATEWAY_HOST") or "0.0.0.0"
     )
+
+    cvm_target = (
+        getattr(args, "cvm_target", "")
+        or os.getenv("CVM_SSH_TARGET", "")
+        or env_file.get("CVM_SSH_TARGET", "")
+    ).strip()
+    cvm_public_url, cvm_host, cvm_dify_port = _derive_cvm_urls(cvm_target, env_file)
+    dify_upstream = _derive_dify_upstream(dify_root, getattr(args, "dify_upstream", ""))
+    tunnel_port = int(getattr(args, "tunnel_port", 18000) or 18000)
+    dify_tunnel_port = int(getattr(args, "dify_tunnel_port", 18080) or 18080)
+
     return {
         "env_file": env_file,
         "config_path": config_path if config_path and config_path.is_file() else None,
@@ -169,11 +226,18 @@ def _load_runtime(args: argparse.Namespace) -> dict[str, Any]:
         "db_name": db_name,
         "dify_root": dify_root,
         "dify_v1": dify_v1,
+        "dify_upstream": dify_upstream,
         "overrides_path": overrides_path,
         "ports": ports,
         "gateway_host": gateway_host,
         "mock": bool(getattr(args, "mock", False)),
         "quick_login": not bool(getattr(args, "no_quick_login", False)),
+        "cvm_target": cvm_target,
+        "cvm_public_url": cvm_public_url,
+        "cvm_host": cvm_host,
+        "cvm_dify_port": cvm_dify_port,
+        "tunnel_port": tunnel_port,
+        "dify_tunnel_port": dify_tunnel_port,
     }
 
 
@@ -619,63 +683,335 @@ def _spawn_background(
     return proc.pid
 
 
-def _selected_services(raw: list[str] | None) -> list[str]:
+def _selected_services(
+    raw: list[str] | None, *, allow_tunnel: bool = False
+) -> tuple[list[str], bool]:
     if not raw:
-        return list(ALL_SERVICES)
+        return list(ALL_SERVICES), False
     items: list[str] = []
+    explicit_tunnel = False
+    valid = (*ALL_SERVICES, "cvm", "tunnel") if allow_tunnel else ALL_SERVICES
     for chunk in raw:
         for part in chunk.split(","):
             name = part.strip().lower()
             if not name:
                 continue
+            if allow_tunnel and name in TUNNEL_ALIASES:
+                explicit_tunnel = True
+                continue
             if name not in ALL_SERVICES:
                 raise SystemExit(
-                    f"Unknown service '{name}'. Choose from: {', '.join(ALL_SERVICES)}"
+                    f"Unknown service '{name}'. Choose from: {', '.join(valid)}"
                 )
             if name not in items:
                 items.append(name)
-    # Keep canonical startup order (junqin first, gateway last)
-    return [name for name in ALL_SERVICES if name in items]
+    ordered = [name for name in ALL_SERVICES if name in items]
+    return ordered, explicit_tunnel
 
 
-def _start_tunnel(with_dify: bool, state: dict[str, Any]) -> bool:
-    if os.name != "nt":
-        print("[WARN] Tunnel helper start_local_tunnel.ps1 is Windows-only; skipping.")
-        return False
-    tunnel_script = SCRIPTS_DIR / "start_local_tunnel.ps1"
-    if not tunnel_script.is_file():
-        print(f"[WARN] Missing tunnel script: {tunnel_script}")
-        return False
+def _scrub_public_ips(text: str) -> str:
+    return PUBLIC_IP_RE.sub("<CVM_HOST>", text)
+
+
+def _find_ssh_exe() -> str | None:
+    if os.name == "nt":
+        win_ssh = (
+            Path(os.environ.get("SystemRoot", r"C:\Windows"))
+            / "System32"
+            / "OpenSSH"
+            / "ssh.exe"
+        )
+        if win_ssh.is_file():
+            return str(win_ssh)
+    return shutil.which("ssh")
+
+
+def _validate_tunnel_params(
+    target: str, tunnel_port: int, dify_tunnel_port: int, dify_upstream: str
+) -> None:
+    if not target or target.startswith("-") or any(ch.isspace() for ch in target):
+        raise SystemExit(
+            "Invalid or missing CVM_SSH_TARGET. Set it in .env or pass --cvm-target."
+        )
+    if tunnel_port < 1 or tunnel_port > 65535 or tunnel_port == 8010:
+        raise SystemExit("Invalid gateway tunnel port (must be 1-65535 and != 8010).")
+    if dify_tunnel_port > 0:
+        if (
+            dify_tunnel_port > 65535
+            or dify_tunnel_port == 8010
+            or dify_tunnel_port == tunnel_port
+        ):
+            raise SystemExit(
+                "Invalid Dify tunnel port (must be 1-65535, != 8010, and != gateway tunnel port)."
+            )
+        m = re.match(
+            r"^(?:[a-zA-Z0-9._-]+|\[[a-fA-F0-9:]+\]):([1-9][0-9]{0,4})$",
+            dify_upstream,
+        )
+        if not m or int(m.group(1)) > 65535:
+            raise SystemExit("Supply --dify-upstream as host:port with a valid port.")
+
+
+def _cmd_tunnel_worker(args: argparse.Namespace) -> int:
+    target = os.getenv("DEV_STACK_CVM_TARGET", "").strip()
+    _validate_tunnel_params(
+        target, args.tunnel_port, args.dify_tunnel_port, args.dify_upstream
+    )
+    ssh_exe = _find_ssh_exe()
+    if not ssh_exe:
+        print("[ERROR] OpenSSH client not found on this machine.", flush=True)
+        return 1
+
+    forwards = [
+        "-R",
+        f"127.0.0.1:{args.tunnel_port}:127.0.0.1:{args.gateway_port}",
+    ]
+    desc = f"gateway(127.0.0.1:{args.tunnel_port} -> 127.0.0.1:{args.gateway_port})"
+    if args.dify_tunnel_port > 0 and args.dify_upstream:
+        forwards.extend(
+            ["-R", f"127.0.0.1:{args.dify_tunnel_port}:{args.dify_upstream}"]
+        )
+        desc += f" + dify(127.0.0.1:{args.dify_tunnel_port} -> {args.dify_upstream})"
+
+    stop_requested = False
+    active_proc: subprocess.Popen[str] | None = None
+
+    def _on_signal(_signum: int, _frame: Any) -> None:
+        nonlocal stop_requested
+        stop_requested = True
+        if active_proc and active_proc.poll() is None:
+            active_proc.terminate()
+
+    for sig_name in ("SIGTERM", "SIGBREAK"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            signal.signal(sig, _on_signal)
+
+    print(f"[TUNNEL] Supervising CVM reverse SSH tunnel: {desc}", flush=True)
+    ssh_cmd = [
+        ssh_exe,
+        "-N",
+        "-T",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
+        "-o",
+        "ServerAliveInterval=30",
+        "-o",
+        "ServerAliveCountMax=3",
+        "-o",
+        "ExitOnForwardFailure=yes",
+        *forwards,
+        target,
+    ]
+    try:
+        while not stop_requested:
+            stamp = datetime.now().strftime("%H:%M:%S")
+            print(f"[{stamp}] Connecting CVM reverse SSH tunnel...", flush=True)
+            active_proc = subprocess.Popen(
+                ssh_cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            assert active_proc.stdout is not None
+            for line in active_proc.stdout:
+                cleaned = _scrub_public_ips(line.rstrip())
+                if cleaned:
+                    print(f"[ssh] {cleaned}", flush=True)
+            rc = active_proc.wait()
+            active_proc = None
+            if stop_requested:
+                break
+            stamp = datetime.now().strftime("%H:%M:%S")
+            print(
+                f"[{stamp}] SSH tunnel exited (code={rc}); reconnecting in 5s.",
+                flush=True,
+            )
+            for _ in range(10):
+                if stop_requested:
+                    break
+                time.sleep(0.5)
+    except KeyboardInterrupt:
+        if active_proc and active_proc.poll() is None:
+            active_proc.terminate()
+    finally:
+        if active_proc and active_proc.poll() is None:
+            active_proc.terminate()
+            try:
+                active_proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                active_proc.kill()
+    return 0
+
+
+def _http_status(
+    url: str, *, timeout: float = 3.5, insecure_tls: bool = False
+) -> tuple[int, str]:
+    handlers: list[Any] = [urllib.request.ProxyHandler({})]
+    if insecure_tls:
+        handlers.append(
+            urllib.request.HTTPSHandler(context=ssl._create_unverified_context())
+        )
+    opener = urllib.request.build_opener(*handlers)
+    try:
+        with opener.open(url, timeout=timeout) as resp:
+            body = resp.read(2048).decode("utf-8", errors="replace").strip()
+            return resp.status, body
+    except urllib.error.HTTPError as exc:
+        return exc.code, ""
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return 0, ""
+
+
+def _probe_cvm_proxy(rt: dict[str, Any], check_dify: bool) -> dict[str, Any]:
+    pub = rt.get("cvm_public_url") or ""
+    host = rt.get("cvm_host") or ""
+    dify_port = int(rt.get("cvm_dify_port") or 8080)
+    result: dict[str, Any] = {
+        "configured": bool(pub or host),
+        "proxy80_ok": False,
+        "wecom_mode_status": 0,
+        "wecom_mode_ok": False,
+        "web_health_status": 0,
+        "web_upstreams_ok": None,
+        "dify_checked": bool(check_dify and host),
+        "dify_proxy_ok": False,
+        "dify_signin_status": 0,
+    }
+    if not pub:
+        return result
+
+    st, body = _http_status(f"{pub}/proxy-health", timeout=3.0)
+    result["proxy80_ok"] = st == 200 and body == "ok"
+
+    st, body = _http_status(f"{pub}/api/junqin/wecom/mode", timeout=4.0)
+    result["wecom_mode_status"] = st
+    if st == 200:
+        try:
+            payload = json.loads(body)
+            result["wecom_mode_ok"] = (
+                isinstance(payload, dict) and payload.get("code") == 0
+            )
+        except ValueError:
+            result["wecom_mode_ok"] = False
+
+    st, body = _http_status(f"{pub}/health", timeout=4.0)
+    result["web_health_status"] = st
+    if st == 200:
+        try:
+            payload = json.loads(body)
+            upstreams = (payload.get("data") or {}).get("upstreams")
+            if isinstance(upstreams, dict):
+                result["web_upstreams_ok"] = all(upstreams.values())
+        except (ValueError, AttributeError):
+            pass
+
+    if result["dify_checked"]:
+        st, body = _http_status(
+            f"https://{host}:{dify_port}/dify-proxy-health",
+            timeout=3.5,
+            insecure_tls=True,
+        )
+        result["dify_proxy_ok"] = st == 200 and body == "ok"
+        st, _ = _http_status(
+            f"https://{host}:{dify_port}/signin",
+            timeout=4.5,
+            insecure_tls=True,
+        )
+        result["dify_signin_status"] = st
+
+    return result
+
+
+def _start_tunnel(
+    rt: dict[str, Any], with_dify: bool, state: dict[str, Any]
+) -> tuple[bool, bool]:
+    """Start the CVM reverse SSH tunnel worker.
+
+    Returns (started_new_process, tunnel_active_or_started).
+    """
+    target = rt.get("cvm_target") or ""
+    if not target:
+        print(
+            "[WARN] CVM_SSH_TARGET is not set in .env; cannot start CVM reverse proxy tunnel."
+        )
+        return False, False
+    if not _find_ssh_exe():
+        print("[WARN] OpenSSH client (ssh) not found; cannot start CVM tunnel.")
+        return False, False
+
     existing = state["processes"].get("tunnel") or {}
     if _pid_alive(existing.get("pid")):
-        print(f"[SKIP] tunnel already running (PID {existing['pid']})")
-        return False
+        print(f"[SKIP] tunnel   already running (PID {existing['pid']})")
+        return False, True
 
-    ps_exe = shutil.which("powershell") or "powershell.exe"
+    gw_port = rt["ports"]["gateway"]
+    tunnel_port = rt["tunnel_port"]
+    dify_upstream = rt["dify_upstream"] or ("192.168.2.137:80" if with_dify else "")
+    dify_port = rt["dify_tunnel_port"] if (with_dify and dify_upstream) else 0
+    _validate_tunnel_params(target, tunnel_port, dify_port, dify_upstream)
+
     cmd = [
-        ps_exe,
-        "-NoProfile",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-File",
-        str(tunnel_script),
+        rt["junqin_py"],
+        str(Path(__file__).resolve()),
+        "_tunnel-worker",
+        "--gateway-port",
+        str(gw_port),
+        "--tunnel-port",
+        str(tunnel_port),
+        "--dify-tunnel-port",
+        str(dify_port),
+        "--dify-upstream",
+        dify_upstream,
     ]
-    if with_dify:
-        cmd.extend(["-DifyTunnelPort", "18080"])
+    env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["DEV_STACK_CVM_TARGET"] = target
 
     log_path = STATE_DIR / "tunnel.log"
-    pid = _spawn_background(cmd, REPO_ROOT, os.environ.copy(), log_path)
+    pid = _spawn_background(cmd, REPO_ROOT, env, log_path)
     state["processes"]["tunnel"] = {
         "pid": pid,
-        "port": 0,
+        "port": tunnel_port,
+        "gateway_port": gw_port,
         "started_at": datetime.now().isoformat(timespec="seconds"),
         "log_path": str(log_path),
-        "dify_tunnel": with_dify,
+        "dify_tunnel": bool(dify_port > 0),
+        "dify_tunnel_port": dify_port,
+        "dify_upstream": dify_upstream if dify_port > 0 else "",
     }
     _save_state(state)
-    mode = "gateway(18000) + dify(18080)" if with_dify else "gateway(18000)"
-    print(f"[START] tunnel ({mode}) -> PID {pid} (log: tmp/dev_stack/tunnel.log)")
-    return True
+    mode = (
+        f"gateway({tunnel_port}->{gw_port}) + dify({dify_port}->{dify_upstream})"
+        if dify_port > 0
+        else f"gateway({tunnel_port}->{gw_port})"
+    )
+    print(f"[START] tunnel  {mode} -> PID {pid} (log: tmp/dev_stack/tunnel.log)")
+    return True, True
+
+
+def _wait_cvm_ready(rt: dict[str, Any], state: dict[str, Any], timeout: int) -> None:
+    pub = rt.get("cvm_public_url") or ""
+    if not pub:
+        return
+    deadline = time.monotonic() + min(max(timeout, 5), 18)
+    while time.monotonic() < deadline:
+        entry = state["processes"].get("tunnel") or {}
+        if not _pid_alive(entry.get("pid")):
+            return
+        st_wecom, _ = _http_status(f"{pub}/api/junqin/wecom/mode", timeout=2.5)
+        if st_wecom == 200:
+            return
+        st_health, _ = _http_status(f"{pub}/health", timeout=2.5)
+        if st_health == 200:
+            return
+        time.sleep(0.6)
 
 
 def _stop_managed(names: list[str], state: dict[str, Any]) -> None:
@@ -755,27 +1091,64 @@ def _hold_foreground(watched: list[str], state: dict[str, Any]) -> int:
     return 0
 
 
+def _resolve_cvm_plan(
+    args: argparse.Namespace,
+    rt: dict[str, Any],
+    selected: list[str],
+    explicit_tunnel: bool,
+) -> tuple[bool, bool]:
+    no_cvm = bool(getattr(args, "no_cvm", False))
+    force_tunnel = bool(getattr(args, "with_tunnel", False))
+    force_dify = bool(getattr(args, "with_dify_tunnel", False))
+    no_dify = bool(getattr(args, "no_dify_tunnel", False))
+
+    if no_cvm and not (force_tunnel or force_dify or explicit_tunnel):
+        return False, False
+
+    if force_tunnel or force_dify or explicit_tunnel:
+        want_cvm = True
+    else:
+        want_cvm = (
+            bool(rt.get("cvm_target")) and "gateway" in selected and not rt["mock"]
+        )
+
+    if not want_cvm:
+        return False, False
+    if force_dify:
+        return True, True
+    if no_dify:
+        return True, False
+    return True, bool(rt.get("dify_upstream"))
+
+
 def cmd_start(args: argparse.Namespace) -> int:
     rt = _load_runtime(args)
     specs = _build_specs(rt)
-    selected = _selected_services(args.services)
+    selected, explicit_tunnel = _selected_services(args.services, allow_tunnel=True)
     state = _load_state()
+    want_cvm, want_dify = _resolve_cvm_plan(args, rt, selected, explicit_tunnel)
 
-    mysql_port = int(rt["env_file"].get("MYSQL_PORT") or 3306)
-    if not _port_open(mysql_port):
-        print(
-            f"[WARN] MySQL port {mysql_port} is not listening on 127.0.0.1. "
-            "Database-backed services may fail health checks."
-        )
+    if selected:
+        mysql_port = int(rt["env_file"].get("MYSQL_PORT") or 3306)
+        if not _port_open(mysql_port):
+            print(
+                f"[WARN] MySQL port {mysql_port} is not listening on 127.0.0.1. "
+                "Database-backed services may fail health checks."
+            )
 
     cfg_label = (
         str(rt["config_path"].relative_to(REPO_ROOT))
         if rt["config_path"] and rt["config_path"].is_relative_to(REPO_ROOT)
         else ("root .env" if not rt["config_path"] else str(rt["config_path"]))
     )
+    cvm_label = (
+        ("gateway+dify" if want_dify else "gateway-only")
+        if want_cvm
+        else ("disabled" if getattr(args, "no_cvm", False) else "local-only")
+    )
     print(
         f"[STACK] db={rt['db_name']} | mock={rt['mock']} | "
-        f"quick_login={rt['quick_login']} | config={cfg_label}"
+        f"quick_login={rt['quick_login']} | cvm={cvm_label} | config={cfg_label}"
     )
 
     backends = [name for name in selected if name != "gateway"]
@@ -823,12 +1196,22 @@ def cmd_start(args: argparse.Namespace) -> int:
         launch_one("gateway")
         _wait_healthy(["gateway"], specs, state, args.timeout)
 
-    if (args.with_tunnel or args.with_dify_tunnel) and _start_tunnel(
-        args.with_dify_tunnel, state
-    ):
-        started_now.append("tunnel")
+    if want_cvm:
+        started_tunnel, active_tunnel = _start_tunnel(rt, want_dify, state)
+        if started_tunnel:
+            started_now.append("tunnel")
+        if active_tunnel:
+            _wait_cvm_ready(rt, state, args.timeout)
 
-    exit_code = _print_status_report(selected, specs, state, conflicts)
+    exit_code = _print_status_report(
+        selected,
+        specs,
+        state,
+        conflicts,
+        rt=rt,
+        check_cvm=want_cvm,
+        check_dify=want_dify,
+    )
     if getattr(args, "foreground", False):
         if exit_code != 0:
             if started_now:
@@ -873,12 +1256,17 @@ def _print_status_report(
     specs: dict[str, ServiceSpec],
     state: dict[str, Any],
     conflicts: list[str] | None = None,
+    *,
+    rt: dict[str, Any] | None = None,
+    check_cvm: bool = False,
+    check_dify: bool = False,
 ) -> int:
-    print("\n=== Service Health Summary ===")
     all_ok = True
     gw_upstreams: dict[str, bool] | None = None
     conflict_set = set(conflicts or [])
 
+    if selected:
+        print("\n=== Service Health Summary ===")
     for name in selected:
         spec = specs[name]
         proc = state["processes"].get(name) or {}
@@ -924,12 +1312,88 @@ def _print_status_report(
             all_ok = False
 
     tunnel = state["processes"].get("tunnel")
-    if tunnel:
-        t_pid = tunnel.get("pid")
-        t_status = "RUNNING" if _pid_alive(t_pid) else "STOPPED"
-        print(
-            f"[TUNNEL]  status={t_status} PID={t_pid if t_status == 'RUNNING' else '-'}"
+    show_cvm = check_cvm or bool(tunnel)
+    if show_cvm:
+        print("\n=== CVM Reverse Proxy Summary ===")
+        t_pid = tunnel.get("pid") if tunnel else None
+        t_alive = _pid_alive(t_pid)
+        t_port = (tunnel or {}).get("port") or (rt or {}).get("tunnel_port", 18000)
+        t_gw = (tunnel or {}).get("gateway_port") or specs["gateway"].port
+        t_dify = bool((tunnel or {}).get("dify_tunnel"))
+        t_dify_port = (tunnel or {}).get("dify_tunnel_port") or (rt or {}).get(
+            "dify_tunnel_port", 18080
         )
+        t_mode = (
+            f"gateway({t_port}->{t_gw}) + dify({t_dify_port}->lan)"
+            if t_dify
+            else f"gateway({t_port}->{t_gw})"
+        )
+        t_state = "RUNNING" if t_alive else "DOWN"
+        print(
+            f"  tunnel   :{t_port:<5} {t_state:<9}  PID={str(t_pid) if t_alive else '-':<10}"
+            f"  mode={t_mode}  log=tmp/dev_stack/tunnel.log"
+        )
+        if not t_alive:
+            all_ok = False
+            _print_log_tail(STATE_DIR / "tunnel.log", lines=10, prefix="    | ")
+
+        if rt and (rt.get("cvm_public_url") or rt.get("cvm_host")):
+            probe = _probe_cvm_proxy(rt, check_dify or t_dify)
+            gw_tunnel_ok = probe["wecom_mode_ok"] or probe["web_health_status"] == 200
+            if probe["proxy80_ok"] and gw_tunnel_ok:
+                cvm80_state = "HEALTHY"
+            elif probe["proxy80_ok"]:
+                cvm80_state = "UNHEALTHY"
+                if check_cvm or t_alive:
+                    all_ok = False
+            else:
+                cvm80_state = "DOWN"
+                if check_cvm or t_alive:
+                    all_ok = False
+
+            if probe["web_health_status"] == 200:
+                web_mode = (
+                    "PUBLIC_WEB_MODE=1 (upstreams=OK)"
+                    if probe["web_upstreams_ok"]
+                    else "PUBLIC_WEB_MODE=1 (upstreams=DEGRADED)"
+                )
+            elif probe["web_health_status"] == 404:
+                web_mode = "PUBLIC_WEB_MODE=0 (WeCom whitelist)"
+            else:
+                web_mode = f"/health=HTTP {probe['web_health_status'] or 'ERR'}"
+
+            wecom_text = (
+                "OK"
+                if probe["wecom_mode_ok"]
+                else f"HTTP {probe['wecom_mode_status'] or 'ERR'}"
+            )
+            print(
+                f"  cvm:80   proxy  {cvm80_state:<9}  proxy-health="
+                f"{'OK' if probe['proxy80_ok'] else 'FAIL'} | "
+                f"wecom-tunnel={wecom_text} | {web_mode}"
+            )
+            if cvm80_state != "HEALTHY" and t_alive:
+                _print_log_tail(STATE_DIR / "tunnel.log", lines=10, prefix="    | ")
+
+            if probe["dify_checked"]:
+                dify_port = int(rt.get("cvm_dify_port") or 8080)
+                signin_ok = probe["dify_signin_status"] in (200, 302, 307)
+                if probe["dify_proxy_ok"] and signin_ok:
+                    cvm_dify_state = "HEALTHY"
+                elif probe["dify_proxy_ok"]:
+                    cvm_dify_state = "WARN"
+                else:
+                    cvm_dify_state = "DOWN"
+                dify_text = (
+                    "OK"
+                    if signin_ok
+                    else f"HTTP {probe['dify_signin_status'] or 'ERR'} (LAN Dify?)"
+                )
+                print(
+                    f"  cvm:{dify_port:<4} https  {cvm_dify_state:<9}  dify-proxy="
+                    f"{'OK' if probe['dify_proxy_ok'] else 'FAIL'} | "
+                    f"dify-tunnel={dify_text}"
+                )
 
     gw_port = specs["gateway"].port
     if "gateway" in selected and all_ok:
@@ -939,6 +1403,11 @@ def _print_status_report(
         print(f"  Arch Map  : http://127.0.0.1:{gw_port}/arch/")
         print(f"  WeChat    : http://127.0.0.1:{gw_port}/wechat_app/")
         print(f"  Health    : http://127.0.0.1:{gw_port}/health")
+        if show_cvm and rt and rt.get("cvm_public_url"):
+            print(
+                "  CVM Proxy : active via WECOM_PUBLIC_URL (:80) "
+                "and Dify HTTPS (:8080) - IP hidden per security policy"
+            )
 
     return 0 if all_ok else 1
 
@@ -946,9 +1415,15 @@ def _print_status_report(
 def cmd_stop(args: argparse.Namespace) -> int:
     state = _load_state()
     procs: dict[str, Any] = state.get("processes") or {}
-    targets = _selected_services(args.services) if args.services else list(procs.keys())
-    if not args.services and "tunnel" in procs and "tunnel" not in targets:
-        targets.append("tunnel")
+    if args.services:
+        selected, explicit_tunnel = _selected_services(args.services, allow_tunnel=True)
+        targets = list(selected)
+        if explicit_tunnel:
+            targets.append("tunnel")
+    else:
+        targets = list(procs.keys())
+        if "tunnel" in procs and "tunnel" not in targets:
+            targets.append("tunnel")
 
     if not targets:
         print("[STOP] No managed services recorded.")
@@ -967,9 +1442,22 @@ def cmd_restart(args: argparse.Namespace) -> int:
 def cmd_status(args: argparse.Namespace) -> int:
     rt = _load_runtime(args)
     specs = _build_specs(rt)
-    selected = _selected_services(args.services)
+    selected, explicit_tunnel = _selected_services(args.services, allow_tunnel=True)
     state = _load_state()
-    return _print_status_report(selected, specs, state)
+    has_tunnel = bool(state["processes"].get("tunnel"))
+    check_cvm = explicit_tunnel or (
+        not getattr(args, "no_cvm", False)
+        and (has_tunnel or bool(rt.get("cvm_target")))
+    )
+    check_dify = check_cvm and not getattr(args, "no_dify_tunnel", False)
+    return _print_status_report(
+        selected,
+        specs,
+        state,
+        rt=rt,
+        check_cvm=check_cvm,
+        check_dify=check_dify,
+    )
 
 
 def _print_log_tail(path: Path, lines: int = 40, prefix: str = "") -> None:
@@ -982,7 +1470,10 @@ def _print_log_tail(path: Path, lines: int = 40, prefix: str = "") -> None:
 
 
 def cmd_logs(args: argparse.Namespace) -> int:
-    targets = _selected_services(args.services)
+    selected, explicit_tunnel = _selected_services(args.services, allow_tunnel=True)
+    targets = list(selected)
+    if explicit_tunnel or (not args.services and (STATE_DIR / "tunnel.log").is_file()):
+        targets.append("tunnel")
     for name in targets:
         print(f"\n===== {name} (last {args.tail} lines) =====")
         _print_log_tail(STATE_DIR / f"{name}.log", lines=args.tail)
@@ -991,7 +1482,10 @@ def cmd_logs(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="One-click manager for EducationServiceSystem gateway + 6 services."
+        description=(
+            "One-click manager for EducationServiceSystem gateway + 6 services "
+            "+ Tencent Cloud CVM reverse proxy tunnels."
+        )
     )
     sub = parser.add_subparsers(dest="command")
 
@@ -999,7 +1493,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument(
             "--services",
             nargs="*",
-            help="Subset of services (comma or space separated), e.g. junqin gateway",
+            help="Subset of services (e.g. junqin gateway cvm), comma or space separated",
         )
         p.add_argument("--config", default="", help="Optional local_config.json path")
         p.add_argument("--database", default="", help="Override MySQL database name")
@@ -1014,9 +1508,43 @@ def build_parser() -> argparse.ArgumentParser:
             action="store_true",
             help="Set DEMO_QUICK_LOGIN=false on junqin:8001",
         )
+        p.add_argument(
+            "--no-cvm",
+            action="store_true",
+            help="Disable CVM reverse proxy tunnel (local-only mode)",
+        )
+        p.add_argument(
+            "--no-dify-tunnel",
+            action="store_true",
+            help="Keep CVM gateway tunnel (18000) only; skip Dify tunnel (18080)",
+        )
+        p.add_argument(
+            "--cvm-target",
+            default="",
+            help="Override CVM_SSH_TARGET from .env",
+        )
+        p.add_argument(
+            "--tunnel-port",
+            type=int,
+            default=18000,
+            help="CVM loopback port for gateway tunnel (default: 18000)",
+        )
+        p.add_argument(
+            "--dify-tunnel-port",
+            type=int,
+            default=18080,
+            help="CVM loopback port for Dify tunnel (default: 18080)",
+        )
+        p.add_argument(
+            "--dify-upstream",
+            default="",
+            help="Override LAN Dify upstream host:port (default derived from DIFY_BASE_URL)",
+        )
 
     for cmd_name in ("start", "restart"):
-        p = sub.add_parser(cmd_name, help=f"{cmd_name.capitalize()} services")
+        p = sub.add_parser(
+            cmd_name, help=f"{cmd_name.capitalize()} services and CVM proxy"
+        )
         add_common(p)
         p.add_argument(
             "--timeout",
@@ -1027,29 +1555,35 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument(
             "--with-tunnel",
             action="store_true",
-            help="Also launch CVM reverse SSH tunnel (port 18000 -> 8000)",
+            help="Force-enable CVM reverse SSH tunnel (auto-enabled when CVM_SSH_TARGET is set)",
         )
         p.add_argument(
             "--with-dify-tunnel",
             action="store_true",
-            help="Also launch Dify reverse SSH tunnel (port 18080 -> Dify)",
+            help="Force-enable Dify reverse SSH tunnel (auto-enabled with CVM when Dify is set)",
         )
         p.add_argument(
             "-f",
             "--foreground",
             action="store_true",
-            help="Keep supervising started services in the foreground; Ctrl+C stops all",
+            help="Keep supervising started services & CVM tunnel in foreground; Ctrl+C stops all",
         )
 
-    p_stop = sub.add_parser("stop", help="Stop managed services")
+    p_stop = sub.add_parser("stop", help="Stop managed services and CVM tunnel")
     p_stop.add_argument("--services", nargs="*", help="Subset of services to stop")
 
-    p_status = sub.add_parser("status", help="Show service health and PIDs")
+    p_status = sub.add_parser("status", help="Show service health, CVM proxy and PIDs")
     add_common(p_status)
 
-    p_logs = sub.add_parser("logs", help="Show recent service logs")
+    p_logs = sub.add_parser("logs", help="Show recent service / tunnel logs")
     p_logs.add_argument("--services", nargs="*", help="Subset of services to inspect")
     p_logs.add_argument("--tail", type=int, default=40, help="Lines per service")
+
+    p_worker = sub.add_parser("_tunnel-worker", help=argparse.SUPPRESS)
+    p_worker.add_argument("--gateway-port", type=int, default=8000)
+    p_worker.add_argument("--tunnel-port", type=int, default=18000)
+    p_worker.add_argument("--dify-tunnel-port", type=int, default=18080)
+    p_worker.add_argument("--dify-upstream", default="")
 
     return parser
 
@@ -1067,6 +1601,7 @@ def main(argv: list[str] | None = None) -> int:
         "restart": cmd_restart,
         "status": cmd_status,
         "logs": cmd_logs,
+        "_tunnel-worker": _cmd_tunnel_worker,
     }
     return handlers[args.command](args)
 
