@@ -12,7 +12,26 @@ const icons = {
   manage: 'M2 9l10-5 10 5-10 5zM6 11v6q6 4 12 0v-6M22 9v7',
   leads: 'M3 5h18v15H3zM14 10h4m-4 4h3M6 16q3-5 6 0M11 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0',
   org: 'M9 3h6v5H9zM12 8v4M5 16v-4h14v4M2 16h6v5H2zM16 16h6v5h-6z',
+  reports: 'M5 3h14v18H5zM8 8h8M8 12h8M8 16h5',
   integration: 'M4 8h16l-5-5M20 16H4l5 5'
+}
+
+// 俊杰报告与看板的挂载点：页面、样式和请求逻辑由俊杰目录提供，按需加载，
+// 不改变其他菜单的渲染与数据流；俊杰服务不可用也不会影响工作台其余功能。
+async function junjieReports(root, ctx) {
+  root.replaceChildren(el('p', 'muted', '正在加载俊杰报告与看板…'))
+  try {
+    const { reportCenter } = await import('/api/junjie/ui/integration/report-center.js')
+    if (ctx.signal.aborted) return
+    root.replaceChildren()
+    reportCenter(root, ctx)
+  } catch (error) {
+    if (ctx.signal.aborted) return
+    const retry = el('button', '', '重新加载')
+    retry.type = 'button'
+    retry.addEventListener('click', () => location.reload())
+    root.replaceChildren(el('p', 'notice', '俊杰报告入口暂不可用，请确认俊杰服务已启动后刷新重试。'), retry)
+  }
 }
 
 function navLink(key, label, active, action) {
@@ -44,6 +63,7 @@ function enter(profile) {
       ['lifecycle','留学档案',qimeiHub],
     has('M1') && ['leads', '客户研判', leads],
     has('M5') && ['org', '组织与报告', org],
+    has('M5') && ['admin', 'manager'].includes(profile.role_code) && ['reports', '智能报告与看板', junjieReports],
     can('integration.manage') && ['integration', '集成与对账', integration, 'integration.manage']
   ].filter(Boolean)
   const tabs = [

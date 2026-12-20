@@ -2,6 +2,8 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
 export default defineConfig({
+  // 产物同时支持俊杰独立端口和主站 /api/junjie/ui/app/ 子路径。
+  base: './',
   plugins: [react()],
   server: {
     host: '127.0.0.1',

@@ -46,6 +46,7 @@ interface EditorState {
 }
 
 const SESSION_STORAGE_KEY = 'junjie.report.session'
+const WORKBENCH_SESSION_KEY = 'workbench:session'
 
 interface Viewer {
   id: number
@@ -55,6 +56,13 @@ interface Viewer {
 }
 
 function readSessionToken(): string | null {
+  // 在同一标签页由员工工作台进入时，直接复用主站当前登录态；独立访问仍兼容手输令牌。
+  try {
+    const shared = window.sessionStorage.getItem(WORKBENCH_SESSION_KEY)?.trim()
+    if (shared) return shared
+  } catch {
+    // 存储不可用时继续尝试俊杰自己的临时令牌。
+  }
   try {
     const saved = window.sessionStorage.getItem(SESSION_STORAGE_KEY)?.trim()
     return saved || null
@@ -136,7 +144,10 @@ export default function App() {
         if (controller.signal.aborted) return
         setViewer(result.viewer)
         try {
-          window.sessionStorage.setItem(SESSION_STORAGE_KEY, token)
+          // 共享登录态由主站维护，不在俊杰侧复制一份，避免切换账号后残留旧会话。
+          if (!window.sessionStorage.getItem(WORKBENCH_SESSION_KEY)?.trim()) {
+            window.sessionStorage.setItem(SESSION_STORAGE_KEY, token)
+          }
         } catch {
           // 会话存储不可用时仍可在当前页面使用，刷新后需重新输入令牌。
         }
@@ -290,6 +301,12 @@ export default function App() {
     event.preventDefault()
     const next = tokenDraft.trim()
     if (!next || listLoading) return
+    try {
+      const shared = window.sessionStorage.getItem(WORKBENCH_SESSION_KEY)?.trim()
+      if (shared && shared !== next) window.sessionStorage.removeItem(WORKBENCH_SESSION_KEY)
+    } catch {
+      // 忽略无法清理的浏览器存储。
+    }
     setListError(null)
     setViewer(null)
     setTokenDraft('')
@@ -301,6 +318,7 @@ export default function App() {
   const handleLogout = () => {
     try {
       window.sessionStorage.removeItem(SESSION_STORAGE_KEY)
+      window.sessionStorage.removeItem(WORKBENCH_SESSION_KEY)
     } catch {
       // 忽略无法清理的浏览器存储。
     }
@@ -375,6 +393,20 @@ export default function App() {
     )
   }
 
+  if (!viewer && listLoading && sessionToken) {
+    return (
+      <div className="boot-screen">
+        <div className="boot-card">
+          <BrandMark />
+          <span className="eyebrow">JUNJIE · SMART REPORTING</span>
+          <h1>正在验证工作台登录态</h1>
+          <p>已复用当前标签页的员工会话，正在读取你有权限查看的看板。</p>
+          <div className="boot-loader"><span /><span /><span /></div>
+        </div>
+      </div>
+    )
+  }
+
   if (!viewer) {
     return (
       <div className="boot-screen">
@@ -382,7 +414,7 @@ export default function App() {
           <BrandMark />
           <span className="eyebrow">JUNJIE · SMART REPORTING</span>
           <h1>连接你的洞察看板</h1>
-          <p>请输入统一登录后取得的工作台会话令牌。令牌仅保存在当前浏览器标签页，由后端校验真实身份与报告权限。</p>
+          <p>当前标签页已登录员工工作台时会自动复用登录态；独立调试也可粘贴工作台会话令牌。令牌仅保存在当前标签页，由后端校验真实身份与报告权限。</p>
           {listError && <p className="session-error" role="alert">{listError}</p>}
           <form className="session-form" onSubmit={handleLogin}>
             <label htmlFor="session-token">工作台会话令牌</label>
@@ -476,6 +508,7 @@ export default function App() {
                 <strong>{viewer.real_name}{viewer.department ? ` · ${viewer.department}` : ''}</strong>
               </label>
               <button type="button" className="session-exit" onClick={handleLogout}>退出</button>
+              <a className="session-exit" href="/workbench/#reports">返回工作台</a>
             </div>
           </div>
         </header>

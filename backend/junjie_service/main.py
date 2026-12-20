@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from common import CODE_INTERNAL, CODE_PARAM, fail, ok
@@ -73,6 +75,20 @@ app.include_router(org_router, prefix="/api/junjie")
 app.include_router(audit_router, prefix="/api/junjie")
 app.include_router(report_router, prefix="/api/junjie")
 app.include_router(report_ext_router, prefix="/api/junjie")
+
+# 俊杰前端与工作台扩展作为同源静态资源由本服务托管，不代理或改写其他成员的服务。
+# dist 由 npm run build 生成；测试或尚未构建时 check_dir=False，避免影响后端启动。
+FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend" / "junjie_web"
+app.mount(
+    "/api/junjie/ui/integration",
+    StaticFiles(directory=str(FRONTEND_DIR / "integration"), check_dir=False),
+    name="junjie-ui-integration",
+)
+app.mount(
+    "/api/junjie/ui/app",
+    StaticFiles(directory=str(FRONTEND_DIR / "dist"), html=True, check_dir=False),
+    name="junjie-insight-app",
+)
 
 
 @app.get("/", include_in_schema=False)
