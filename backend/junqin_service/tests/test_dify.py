@@ -2,6 +2,7 @@
 
 import inspect
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -177,12 +178,97 @@ def fast(role, query, state=None):
 def turn(role, query, state=None, model=None):
     pre = fast(role, query, state)
     assert bool(pre["fast"]) == (model is None)
+    node = 2003 if role == "student" else 3003
+    inputs = {v["variable"] for v in NODES[str(node)]["variables"]}
     return run(
-        2003 if role == "student" else 3003,
+        node,
         raw=pre["fast"] or json.dumps(model),
         query=query,
-        **pre,
+        **{k: v for k, v in pre.items() if k in inputs},
     )
+
+
+def test_student_calendar_and_leave_preview():
+    clock = fast("student", "你好")["current_time"]
+    today = datetime.now(timezone(timedelta(hours=8))).date()
+    for offset in range(8):
+        day = today + timedelta(days=offset)
+        assert f"{day} 周{'一二三四五六日'[day.weekday()]}" in clock
+    assert "{{#2007.current_time#}}" in NODES["2002"]["prompt_template"][0]["text"]
+    tomorrow = today + timedelta(days=1)
+    params = {
+        "leave_type": "sick",
+        "start_time": f"{tomorrow}T09:00:00",
+        "end_time": f"{tomorrow}T18:00:00",
+        "reason": "腿受伤了，去医院看骨科",
+    }
+    model = {"action": "leave_create", "params": params, "confidence": 0.95}
+    preview = turn("student", "我腿受伤了，明天请一天病假去医院看骨科", model=model)
+    assert json.loads(preview["request"])["params"] == params
+    edit = turn("student", "改成上午", preview, model={**model, "params": {}})
+    assert json.loads(edit["request"]) == {
+        "action": "leave_create",
+        "params": {},
+        "query": "改成上午",
+    }
+    for query in ("确认提交", "确认执行"):
+        assert (
+            json.loads(turn("student", query, edit)["request"])["action"] == "confirm"
+        )
+        assert not turn("student", query)["request"]
+    assert (
+        json.loads(turn("student", "取消操作", edit)["request"])["action"] == "cancel"
+    )
+
+
+def test_student_chat_skips_execution_and_keeps_slot():
+    initial = turn(
+        "student", "我想请假", model={"action": "leave_create", "confidence": 1}
+    )
+    chat = {"action": "chat", "reply": "你好呀，今天想办点什么？"}
+    result = turn("student", "你好", initial, model=chat)
+    assert result["answer"] == chat["reply"] and not result["request"]
+    assert result["active_slot"] == initial["active_slot"]
+
+
+@pytest.mark.parametrize(
+    "query,action,params",
+    [
+        (
+            "我要投诉宿舍停水",
+            "feedback_create",
+            {"ticket_type": "complaint", "content": "宿舍停水"},
+        ),
+        (
+            "提交建议延长开放时间",
+            "feedback_create",
+            {"ticket_type": "suggestion", "content": "延长开放时间"},
+        ),
+        (
+            "提交咨询工单问换课流程",
+            "feedback_create",
+            {"ticket_type": "consult", "content": "换课流程"},
+        ),
+        (
+            "查询秋季英语期末成绩",
+            "score_list",
+            {"course_name": "英语", "semester": "秋季", "keyword": "期末"},
+        ),
+        ("撤销刚请的假", "leave_cancel", {"latest": True}),
+        ("我要销假", "leave_return", {}),
+        ("补充工单，仍然停水", "feedback_supplement", {"content": "仍然停水"}),
+        ("最近那条工单给四星", "feedback_rate", {"latest": True, "satisfaction": 4}),
+    ],
+)
+def test_student_optional_fields(query, action, params):
+    model = {
+        "action": action,
+        "params": {**params, "student_id": 7},
+        "confidence": 0.75,
+    }
+    result = turn("student", query, model=model)
+    assert json.loads(result["request"])["params"] == params
+    assert result["preview_action"] == ("" if action == "score_list" else action)
 
 
 @pytest.mark.parametrize("role", CAPABILITIES)

@@ -38,6 +38,42 @@
 
 子工作流将 `action`、`params` 和原文 `query` 交给 `POST /api/junqin/internal/dify/execute` 复核。成功读取 `data.answer`，业务错误显示 `message`，无有效回执时提示核对工作台。投诉摘要由后端直接调用 M4-03，使用 Dify 的 `data.outputs`，该流程无需回调网关。
 
+## M4-01 学生服务
+
+学生工作流仍使用上表七个输入和四个输出。2007 生成北京时间、星期和未来七天对照表。2002 提取主副意图和参数，2003 对问候、感谢和能力咨询直接返回 `chat.reply`，不调用 2004。查询和写操作仍交给原有回调。仓库不保存远端模型及内网网关地址。
+
+- 「我腿受伤了，明天请一天病假去医院看骨科」应直接预览病假。一天或全天为 09:00–18:00，上午为 09:00–12:00，下午为 14:00–18:00。「周五」取含今天在内最近的周五，「下周五」取下个自然周的周五。仅给日期时补问时段。
+- 预览后可依次说「改成上午」「改成后天」「事由改成复查」。每次核对新卡片，五分钟内单独发「确认提交」「确认执行」「确认」之一，或发「取消操作」放弃。只有确认并通过业务审计后才提交申请、通知班主任。
+- 工单保留 `content`，可带 `ticket_type`（`complaint`、`suggestion`、`consult`）。撤销、销假、补充、评价可以省略 `id`。明确最近时带 `latest: true`。服务端按本人和可办状态选单，有多条且未指定最近时先回复编号。成绩可按 `course_name`、`semester`、`keyword` 组合查询。
+
+### 同步和回滚现有学生工作流
+
+适用于 Dify 1.20.0 已绑定模型和回调的学生应用。先核对工作室中学生 **Workflow 的 App ID** 和未发布草稿，保存他人的待发布修改后再协调操作。请勿使用工具 ID、路由 App ID 或应用 API Key。脚本不新建应用、不重绑工具、不修改本地 DSL。
+
+在仓库根目录 PowerShell 中运行。将占位符替换为本机实际值，凭据由安全渠道注入进程环境。设置 `DIFY_CONSOLE_TOKEN`，或在未提供令牌时设置 `DIFY_CONSOLE_EMAIL` 和 `DIFY_CONSOLE_PASSWORD`。普通会话若要求 CSRF 校验，还需同一会话的 `DIFY_CONSOLE_CSRF_TOKEN`。管理员令牌按需配 `DIFY_WORKSPACE_ID`。脚本不加载 `.env`，地址可从环境变量 `DIFY_BASE_URL` 回退读取。默认验证证书，仅自签名测试实例可加 `--insecure`。
+
+```powershell
+$env:DIFY_CONSOLE_URL = 'https://<Dify-host>'
+$id = '<学生工作流 UUID>'
+$tool = 'backend/junqin_service/scripts/sync_dify_workflow.py'
+python $tool --app-id $id --dry-run
+python $tool --app-id $id --backup-only
+```
+
+`--dry-run` 读取远端草稿并校验，不保存草稿、不发布、不写备份。`--backup-only` 导出 DSL 和草稿。确认预检通过、草稿可覆盖后执行同步。可选 `--dsl <路径>` 仅使用经复核的学生 DSL。
+
+```powershell
+python $tool --app-id $id --sync
+```
+
+同步和回滚都先在 `tmp/dify_backups/` 生成同名 `.yml`、`.draft.json`，仅在本机受限保存。同步在内存中沿用远端 2002 模型、2004 回调，校验两条出口和入口后按当前草稿版本保存，再核对版本并发布。失败时先看控制台中的草稿和已发布版本，保存成功但发布失败时线上仍可能是旧版。
+
+如需回滚，选择目标操作**之前**打印的同一应用草稿路径。回滚会重新发布备份时的草稿，可能包含当时尚未上线的编辑。不会恢复历史环境变量。执行后在原路由验证问候、查询、请假预览及取消。
+
+```powershell
+python $tool --app-id $id --rollback 'tmp/dify_backups/<同一应用及时间戳>.draft.json'
+```
+
 ## 连接后端
 
 从 M0-05 和 M4-03 各自的「访问 API」页面获取应用级密钥。在仓库根目录的本机 `.env` 配置后重启俊钦服务。根目录配置优先，兼容 `backend/junqin_service/.env`。
