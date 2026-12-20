@@ -116,12 +116,18 @@ async def proxy(member: str, path: str, request: Request):
     return response
 
 
+for directory in ("junqin_web", "wechat_app"):
+    app.mount(
+        f"/{directory}",
+        StaticFiles(
+            directory=ROOT / "frontend" / directory, html=True, check_dir=False
+        ),
+    )
+
 for path, directory in (
     ("/portal", "junqin_web/portal"),
     ("/workbench", "junqin_web/workbench"),
     ("/arch", "junqin_web/arch"),
-    ("/junqin_web", "junqin_web"),
-    ("/wechat_app", "wechat_app"),
 ):
     app.mount(
         path,
