@@ -1,0 +1,1075 @@
+"""Unified local dev/integration stack launcher for EducationServiceSystem.
+
+Starts, stops, restarts, inspects, and tails logs for:
+- junqin (8001), zenan (8002), lvqing (8003), wenhao (8004),
+  junjie (8005), qimei (8006), and gateway (8000)
+- optional CVM reverse SSH tunnel via start_local_tunnel.ps1
+
+Never prints secrets, passwords, tokens, or public IPs.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote_plus
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SCRIPTS_DIR = Path(__file__).resolve().parent
+DEFAULT_LOCAL_CONFIG = REPO_ROOT / ".agent" / "demo_runtime" / "local_config.json"
+STATE_DIR = REPO_ROOT / "tmp" / "dev_stack"
+STATE_FILE = STATE_DIR / "state.json"
+
+BACKEND_ORDER = ("junqin", "zenan", "lvqing", "wenhao", "junjie", "qimei")
+ALL_SERVICES = (*BACKEND_ORDER, "gateway")
+
+DEFAULT_PORTS = {
+    "gateway": 8000,
+    "junqin": 8001,
+    "zenan": 8002,
+    "lvqing": 8003,
+    "wenhao": 8004,
+    "junjie": 8005,
+    "qimei": 8006,
+}
+
+
+@dataclass(frozen=True)
+class ServiceSpec:
+    name: str
+    port: int
+    cwd: Path
+    cmd: list[str]
+    env: dict[str, str]
+    health_path: str = "/health"
+
+
+def _read_env_file(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    if not path.is_file():
+        return values
+    for raw in path.read_text(encoding="utf-8-sig").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.lower().startswith("export "):
+            line = line[7:].strip()
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        if key:
+            values[key] = value
+    return values
+
+
+def _resolve_repo_path(raw: str | None) -> Path | None:
+    if not raw:
+        return None
+    candidate = Path(raw)
+    if candidate.is_absolute():
+        return candidate
+    return (REPO_ROOT / candidate).resolve()
+
+
+def _load_json(path: Path | None) -> dict[str, Any]:
+    if not path or not path.is_file():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def _venv_python(venv_dir: Path) -> Path | None:
+    candidates = (
+        venv_dir / "Scripts" / "python.exe",
+        venv_dir / "bin" / "python",
+    )
+    for item in candidates:
+        if item.is_file():
+            return item
+    return None
+
+
+def _pick_python(preferred: Path | None, fallback: Path) -> str:
+    if preferred and preferred.is_file():
+        return str(preferred)
+    return str(fallback)
+
+
+def _normalize_dify_urls(raw_url: str) -> tuple[str, str]:
+    base = (raw_url or "").strip().rstrip("/")
+    if not base:
+        return "", ""
+    if base.endswith("/v1"):
+        return base[:-3], base
+    return base, f"{base}/v1"
+
+
+def _parse_ports(env_file: dict[str, str]) -> dict[str, int]:
+    ports = dict(DEFAULT_PORTS)
+    for name in DEFAULT_PORTS:
+        env_key = f"{name.upper()}_PORT"
+        raw = os.getenv(env_key) or env_file.get(env_key)
+        if not raw and name == "lvqing":
+            raw = os.getenv("LVQIN_PORT") or env_file.get("LVQIN_PORT")
+        if raw and raw.isdigit():
+            ports[name] = int(raw)
+    return ports
+
+
+def _load_runtime(args: argparse.Namespace) -> dict[str, Any]:
+    env_file = _read_env_file(REPO_ROOT / ".env")
+    config_arg = getattr(args, "config", "") or os.getenv("DEV_STACK_CONFIG", "")
+    config_path = _resolve_repo_path(config_arg) if config_arg else DEFAULT_LOCAL_CONFIG
+    local_cfg = _load_json(config_path)
+
+    secrets_path = _resolve_repo_path(local_cfg.get("secrets_file"))
+    secrets = _load_json(secrets_path)
+
+    junqin_py = _venv_python(
+        REPO_ROOT / "backend" / "junqin_service" / ".venv"
+    ) or Path(sys.executable)
+    cfg_int_py = _resolve_repo_path(local_cfg.get("int_python"))
+    int_py = Path(_pick_python(cfg_int_py, junqin_py))
+
+    db_name = (
+        getattr(args, "database", "")
+        or local_cfg.get("db_name")
+        or env_file.get("MYSQL_DATABASE")
+        or "education_service"
+    )
+    dify_raw = local_cfg.get("dify_base_url") or env_file.get("DIFY_BASE_URL") or ""
+    dify_root, dify_v1 = _normalize_dify_urls(dify_raw)
+
+    overrides_path = _resolve_repo_path(local_cfg.get("wecom_portal_overrides_path"))
+    ports = _parse_ports(env_file)
+    gateway_host = (
+        getattr(args, "gateway_host", "") or env_file.get("GATEWAY_HOST") or "0.0.0.0"
+    )
+    return {
+        "env_file": env_file,
+        "config_path": config_path if config_path and config_path.is_file() else None,
+        "local_cfg": local_cfg,
+        "secrets": secrets,
+        "junqin_py": str(junqin_py),
+        "int_py": str(int_py),
+        "db_name": db_name,
+        "dify_root": dify_root,
+        "dify_v1": dify_v1,
+        "overrides_path": overrides_path,
+        "ports": ports,
+        "gateway_host": gateway_host,
+        "mock": bool(getattr(args, "mock", False)),
+        "quick_login": not bool(getattr(args, "no_quick_login", False)),
+    }
+
+
+def _service_python(name: str, rt: dict[str, Any]) -> str:
+    if name in ("gateway", "junqin"):
+        return rt["junqin_py"]
+    svc_venv = _venv_python(REPO_ROOT / "backend" / f"{name}_service" / ".venv")
+    if svc_venv:
+        return str(svc_venv)
+    return rt["int_py"]
+
+
+def _build_specs(rt: dict[str, Any]) -> dict[str, ServiceSpec]:
+    env_file: dict[str, str] = rt["env_file"]
+    sec: dict[str, Any] = rt["secrets"]
+    v1: dict[str, Any] = sec.get("v1_apps") or {}
+    ports: dict[str, int] = rt["ports"]
+
+    mysql_host = env_file.get("MYSQL_HOST") or "127.0.0.1"
+    mysql_port = env_file.get("MYSQL_PORT") or "3306"
+    mysql_user = env_file.get("MYSQL_USER") or "root"
+    mysql_pw = env_file.get("MYSQL_PASSWORD") or ""
+    db_name = rt["db_name"]
+    dsn = (
+        f"mysql+pymysql://{quote_plus(mysql_user)}:{quote_plus(mysql_pw)}"
+        f"@{mysql_host}:{mysql_port}/{db_name}?charset=utf8mb4"
+    )
+
+    mock_flag = "true" if rt["mock"] else "false"
+    base_env = os.environ.copy()
+    base_env.update(
+        {
+            "PYTHONUNBUFFERED": "1",
+            "PYTHONIOENCODING": "utf-8",
+            "MYSQL_HOST": mysql_host,
+            "MYSQL_PORT": mysql_port,
+            "MYSQL_USER": mysql_user,
+            "MYSQL_PASSWORD": mysql_pw,
+            "MYSQL_DATABASE": db_name,
+            "DB_NAME": db_name,
+            "DB_DSN": dsn,
+            "QIMEI_DB_URL": dsn,
+            "MOCK_BASE_SERVICES": mock_flag,
+            "PYTHONPATH": str(REPO_ROOT / "backend"),
+            "GATEWAY_PORT": str(ports["gateway"]),
+            "JUNQIN_PORT": str(ports["junqin"]),
+            "ZENAN_PORT": str(ports["zenan"]),
+            "LVQING_PORT": str(ports["lvqing"]),
+            "WENHAO_PORT": str(ports["wenhao"]),
+            "JUNJIE_PORT": str(ports["junjie"]),
+            "QIMEI_PORT": str(ports["qimei"]),
+        }
+    )
+
+    notify_key = sec.get("wenhao_notify_key") or env_file.get("WENHAO_NOTIFY_KEY", "")
+    audit_token = sec.get("audit_service_token") or env_file.get(
+        "AUDIT_SERVICE_TOKEN", ""
+    )
+    dify_audit_key = sec.get("dify_audit_api_key") or (
+        (v1.get("m0_04_audit") or {}).get("api_key", "")
+    )
+    dify_root: str = rt["dify_root"]
+    dify_v1: str = rt["dify_v1"]
+
+    specs: dict[str, ServiceSpec] = {}
+
+    # 1. junqin (8001)
+    junqin_env = dict(base_env)
+    junqin_env.update(
+        {
+            "INTEGRATION_DEPENDENCY_MODE": (
+                "LOCAL_MOCK" if rt["mock"] else "REMOTE_HTTP"
+            ),
+            "DEMO_ENABLED": "false",
+            "DEMO_QUICK_LOGIN": "true" if rt["quick_login"] else "false",
+            "SCAN_INTERVAL": "0",
+            "WECOM_ENABLED": env_file.get("WECOM_ENABLED") or "false",
+            "AUDIT_TIMEOUT": "30",
+            "AUDIT_URL": f"http://127.0.0.1:{ports['junjie']}/api/junjie/audit/check",
+            "NOTIFICATION_URL": (
+                f"http://127.0.0.1:{ports['wenhao']}/api/wenhao/notify/send"
+            ),
+            "LVQING_BASE_URL": f"http://127.0.0.1:{ports['lvqing']}",
+            "DIFY_TIMEOUT": "25",
+        }
+    )
+    if notify_key:
+        junqin_env["WENHAO_NOTIFY_KEY"] = notify_key
+    if audit_token:
+        junqin_env["JUNJIE_AUDIT_TOKEN"] = audit_token
+        junqin_env["AUDIT_SERVICE_TOKEN"] = audit_token
+    if dify_root:
+        junqin_env["DIFY_BASE_URL"] = dify_root
+    if rt["overrides_path"] and rt["overrides_path"].is_file():
+        junqin_env["WECOM_PORTAL_OVERRIDES_PATH"] = str(rt["overrides_path"])
+
+    router_key = (v1.get("m0_05_router") or {}).get("api_key")
+    if router_key:
+        junqin_env["DIFY_API_KEY_JUNQIN"] = router_key
+        junqin_env["DIFY_CHAT_API_KEY"] = router_key
+    summary_key = (v1.get("m4_03_summary") or {}).get("api_key")
+    if summary_key:
+        junqin_env["DIFY_SUMMARY_API_KEY"] = summary_key
+    butler_key = (v1.get("m0_06_fallback") or {}).get("api_key")
+    if butler_key:
+        junqin_env["DIFY_BUTLER_API_KEY"] = butler_key
+
+    flow_keys: dict[str, str] = {}
+    if (v1.get("m2_04_cs") or {}).get("api_key"):
+        flow_keys["m2_customer_service"] = v1["m2_04_cs"]["api_key"]
+    if (v1.get("ex_02_extract") or {}).get("api_key"):
+        flow_keys["m1_customer_eval"] = v1["ex_02_extract"]["api_key"]
+    if flow_keys:
+        junqin_env["WECOM_FLOW_KEYS"] = json.dumps(flow_keys, ensure_ascii=False)
+
+    specs["junqin"] = ServiceSpec(
+        name="junqin",
+        port=ports["junqin"],
+        cwd=REPO_ROOT / "backend" / "junqin_service",
+        cmd=[
+            _service_python("junqin", rt),
+            "-m",
+            "uvicorn",
+            "main:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(ports["junqin"]),
+            "--no-access-log",
+        ],
+        env=junqin_env,
+    )
+
+    # 2. zenan (8002)
+    zenan_env = dict(base_env)
+    zenan_env.update(
+        {
+            "ZENAN_DB_FALLBACK": "false",
+            "ZENAN_AUTH_REQUIRED": "true",
+            "ZENAN_JUNJIE_AUDIT_URL": (
+                f"http://127.0.0.1:{ports['junjie']}/api/junjie/audit/check"
+            ),
+        }
+    )
+    if audit_token:
+        zenan_env["ZENAN_JUNJIE_AUDIT_TOKEN"] = audit_token
+        zenan_env["AUDIT_SERVICE_TOKEN"] = audit_token
+    if dify_v1:
+        zenan_env["DIFY_BASE_URL"] = dify_v1
+    if (v1.get("ex_02_extract") or {}).get("api_key"):
+        zenan_env["DIFY_API_KEY_ZENAN_EXTRACT"] = v1["ex_02_extract"]["api_key"]
+
+    specs["zenan"] = ServiceSpec(
+        name="zenan",
+        port=ports["zenan"],
+        cwd=REPO_ROOT / "backend" / "zenan_service",
+        cmd=[
+            _service_python("zenan", rt),
+            "-m",
+            "uvicorn",
+            "main:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(ports["zenan"]),
+            "--no-access-log",
+        ],
+        env=zenan_env,
+    )
+
+    # 3. lvqing (8003)
+    lvqing_env = dict(base_env)
+    lvqing_env.update(
+        {
+            "LVQING_DB_FALLBACK": "false",
+            "LVQING_AUTO_SEED": "false",
+            "LVQING_AUTO_INGEST": "false",
+            "ZENAN_BASE_URL": f"http://127.0.0.1:{ports['zenan']}",
+            "WENHAO_BASE_URL": f"http://127.0.0.1:{ports['wenhao']}",
+            "JUNJIE_BASE_URL": f"http://127.0.0.1:{ports['junjie']}",
+        }
+    )
+    if dify_v1:
+        lvqing_env["DIFY_BASE_URL"] = dify_v1
+        lvqing_env["DIFY_API_BASE_URL"] = dify_v1
+    if butler_key:
+        lvqing_env["DIFY_APP_API_KEY"] = butler_key
+    if (v1.get("m2_04_cs") or {}).get("api_key"):
+        lvqing_env["DIFY_M2_CHATFLOW_API_KEY"] = v1["m2_04_cs"]["api_key"]
+
+    specs["lvqing"] = ServiceSpec(
+        name="lvqing",
+        port=ports["lvqing"],
+        cwd=REPO_ROOT / "backend" / "lvqing_service",
+        cmd=[
+            _service_python("lvqing", rt),
+            "-m",
+            "uvicorn",
+            "main:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(ports["lvqing"]),
+            "--no-access-log",
+        ],
+        env=lvqing_env,
+    )
+
+    # 4. wenhao (8004)
+    wenhao_env = dict(base_env)
+    if notify_key:
+        wenhao_env["WENHAO_NOTIFY_KEY"] = notify_key
+        wenhao_env["WENHAO_SERVICE_KEY"] = notify_key
+        wenhao_env["WENHAO_REMINDER_KEY"] = sec.get("wenhao_reminder_key") or notify_key
+    if dify_v1:
+        wenhao_env["DIFY_BASE_URL"] = dify_v1
+    if (v1.get("m3_10_reminder") or {}).get("api_key"):
+        wenhao_env["DIFY_WENHAO_REMINDER_API_KEY"] = v1["m3_10_reminder"]["api_key"]
+
+    specs["wenhao"] = ServiceSpec(
+        name="wenhao",
+        port=ports["wenhao"],
+        cwd=REPO_ROOT / "backend",
+        cmd=[
+            _service_python("wenhao", rt),
+            "-c",
+            (
+                "import uvicorn; "
+                "from wenhao_service.main import create_app; "
+                f"uvicorn.run(create_app(schedule=False), host='127.0.0.1', "
+                f"port={ports['wenhao']}, access_log=False)"
+            ),
+        ],
+        env=wenhao_env,
+    )
+
+    # 5. junjie (8005)
+    junjie_env = dict(base_env)
+    junjie_env.update(
+        {
+            "REPORT_SCHEDULER_ENABLED": "false",
+            "AUDIT_DIFY_MODEL": "deepseek-v4-flash",
+            "AUDIT_DIFY_TIMEOUT_SECONDS": "30",
+            "NOTIFICATION_BASE_URL": f"http://127.0.0.1:{ports['wenhao']}",
+        }
+    )
+    if audit_token:
+        junjie_env["AUDIT_SERVICE_TOKEN"] = audit_token
+    if dify_v1:
+        junjie_env["AUDIT_DIFY_BASE_URL"] = dify_v1
+    if dify_audit_key:
+        junjie_env["AUDIT_DIFY_API_KEY"] = dify_audit_key
+    if notify_key:
+        junjie_env["NOTIFICATION_SERVICE_TOKEN"] = notify_key
+
+    specs["junjie"] = ServiceSpec(
+        name="junjie",
+        port=ports["junjie"],
+        cwd=REPO_ROOT / "backend" / "junjie_service",
+        cmd=[
+            _service_python("junjie", rt),
+            "-m",
+            "uvicorn",
+            "main:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(ports["junjie"]),
+            "--no-access-log",
+        ],
+        env=junjie_env,
+    )
+
+    # 6. qimei (8006)
+    qimei_env = dict(base_env)
+    qimei_env.update(
+        {
+            "QIMEI_SCHEDULER_ENABLED": "false",
+            "QIMEI_SHARED_AUTH_ENABLED": "true",
+            "QIMEI_AUTO_MIGRATE": "false",
+            "QIMEI_REMINDER_SCAN_ON_STARTUP": "false",
+            "QIMEI_DEV_LOGIN": "false",
+            "ZENAN_BASE_URL": f"http://127.0.0.1:{ports['zenan']}",
+            "LVQING_BASE_URL": f"http://127.0.0.1:{ports['lvqing']}",
+            "WENHAO_BASE_URL": f"http://127.0.0.1:{ports['wenhao']}",
+            "JUNJIE_BASE_URL": f"http://127.0.0.1:{ports['junjie']}",
+        }
+    )
+
+    specs["qimei"] = ServiceSpec(
+        name="qimei",
+        port=ports["qimei"],
+        cwd=REPO_ROOT / "backend" / "qimei_service",
+        cmd=[
+            _service_python("qimei", rt),
+            "-m",
+            "uvicorn",
+            "main:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(ports["qimei"]),
+            "--no-access-log",
+        ],
+        env=qimei_env,
+    )
+
+    # 7. gateway (8000)
+    gateway_env = dict(base_env)
+    gateway_env["GATEWAY_HOST"] = rt["gateway_host"]
+
+    specs["gateway"] = ServiceSpec(
+        name="gateway",
+        port=ports["gateway"],
+        cwd=REPO_ROOT / "backend" / "gateway",
+        cmd=[
+            _service_python("gateway", rt),
+            "-m",
+            "uvicorn",
+            "main:app",
+            "--host",
+            rt["gateway_host"],
+            "--port",
+            str(ports["gateway"]),
+            "--no-access-log",
+        ],
+        env=gateway_env,
+    )
+
+    return specs
+
+
+def _load_state() -> dict[str, Any]:
+    if not STATE_FILE.is_file():
+        return {"processes": {}}
+    try:
+        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("processes"), dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {"processes": {}}
+
+
+def _save_state(state: dict[str, Any]) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = STATE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(STATE_FILE)
+
+
+def _pid_alive(pid: int | None) -> bool:
+    if not pid or pid <= 0:
+        return False
+    if os.name == "nt":
+        res = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return f'"{pid}"' in res.stdout
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _kill_pid(pid: int) -> None:
+    if not _pid_alive(pid):
+        return
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/T", "/F"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    else:
+        try:
+            os.killpg(os.getpgid(pid), signal.SIGTERM)
+        except OSError:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+
+
+def _port_open(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.3)
+        return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
+def _probe_health(
+    port: int, path: str = "/health"
+) -> tuple[bool, dict[str, Any] | None]:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    url = f"http://127.0.0.1:{port}{path}"
+    try:
+        with opener.open(url, timeout=1.5) as resp:
+            if resp.status < 200 or resp.status >= 300:
+                return False, None
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+            ok = isinstance(payload, dict) and payload.get("code") == 0
+            return ok, payload if isinstance(payload, dict) else None
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+        return False, None
+
+
+def _spawn_background(
+    cmd: list[str], cwd: Path, env: dict[str, str], log_path: Path
+) -> int:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    log_handle = log_path.open("ab")
+    banner = (
+        f"\n===== [{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] "
+        f"LAUNCH cwd={cwd} =====\n"
+    ).encode()
+    log_handle.write(banner)
+    log_handle.flush()
+
+    kwargs: dict[str, Any] = {
+        "cwd": str(cwd),
+        "env": env,
+        "stdin": subprocess.DEVNULL,
+        "stdout": log_handle,
+        "stderr": subprocess.STDOUT,
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = (
+            subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+        )
+    else:
+        kwargs["start_new_session"] = True
+
+    try:
+        proc = subprocess.Popen(cmd, **kwargs)
+    finally:
+        log_handle.close()
+    return proc.pid
+
+
+def _selected_services(raw: list[str] | None) -> list[str]:
+    if not raw:
+        return list(ALL_SERVICES)
+    items: list[str] = []
+    for chunk in raw:
+        for part in chunk.split(","):
+            name = part.strip().lower()
+            if not name:
+                continue
+            if name not in ALL_SERVICES:
+                raise SystemExit(
+                    f"Unknown service '{name}'. Choose from: {', '.join(ALL_SERVICES)}"
+                )
+            if name not in items:
+                items.append(name)
+    # Keep canonical startup order (junqin first, gateway last)
+    return [name for name in ALL_SERVICES if name in items]
+
+
+def _start_tunnel(with_dify: bool, state: dict[str, Any]) -> bool:
+    if os.name != "nt":
+        print("[WARN] Tunnel helper start_local_tunnel.ps1 is Windows-only; skipping.")
+        return False
+    tunnel_script = SCRIPTS_DIR / "start_local_tunnel.ps1"
+    if not tunnel_script.is_file():
+        print(f"[WARN] Missing tunnel script: {tunnel_script}")
+        return False
+    existing = state["processes"].get("tunnel") or {}
+    if _pid_alive(existing.get("pid")):
+        print(f"[SKIP] tunnel already running (PID {existing['pid']})")
+        return False
+
+    ps_exe = shutil.which("powershell") or "powershell.exe"
+    cmd = [
+        ps_exe,
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        str(tunnel_script),
+    ]
+    if with_dify:
+        cmd.extend(["-DifyTunnelPort", "18080"])
+
+    log_path = STATE_DIR / "tunnel.log"
+    pid = _spawn_background(cmd, REPO_ROOT, os.environ.copy(), log_path)
+    state["processes"]["tunnel"] = {
+        "pid": pid,
+        "port": 0,
+        "started_at": datetime.now().isoformat(timespec="seconds"),
+        "log_path": str(log_path),
+        "dify_tunnel": with_dify,
+    }
+    _save_state(state)
+    mode = "gateway(18000) + dify(18080)" if with_dify else "gateway(18000)"
+    print(f"[START] tunnel ({mode}) -> PID {pid} (log: tmp/dev_stack/tunnel.log)")
+    return True
+
+
+def _stop_managed(names: list[str], state: dict[str, Any]) -> None:
+    procs: dict[str, Any] = state.get("processes") or {}
+    for name in reversed(names):
+        entry = procs.get(name)
+        if not entry:
+            continue
+        pid = entry.get("pid")
+        if _pid_alive(pid):
+            _kill_pid(pid)
+            print(f"[STOP] {name:<8} (PID {pid}) terminated", flush=True)
+        else:
+            print(f"[STOP] {name:<8} already stopped", flush=True)
+        procs.pop(name, None)
+    _save_state(state)
+
+
+def _hold_foreground(watched: list[str], state: dict[str, Any]) -> int:
+    if not watched:
+        print(
+            "[FOREGROUND] All requested services were already running; "
+            "nothing new to supervise. Use 'restart --foreground' to take over.",
+            flush=True,
+        )
+        return 0
+
+    stop_requested = False
+
+    def _on_signal(signum: int, _frame: Any) -> None:
+        nonlocal stop_requested
+        stop_requested = True
+
+    previous_handlers: list[tuple[int, Any]] = []
+    for sig_name in ("SIGTERM", "SIGBREAK"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            previous_handlers.append((sig, signal.getsignal(sig)))
+            signal.signal(sig, _on_signal)
+
+    print(
+        f"\n[FOREGROUND] Supervising {len(watched)} process(es): "
+        f"{', '.join(watched)}. Press Ctrl+C to stop all.",
+        flush=True,
+    )
+    warned_dead: set[str] = set()
+    try:
+        while not stop_requested:
+            for name in watched:
+                if name in warned_dead:
+                    continue
+                entry = (state.get("processes") or {}).get(name) or {}
+                pid = entry.get("pid")
+                if not _pid_alive(pid):
+                    warned_dead.add(name)
+                    print(
+                        f"[WARN] {name} (PID {pid}) exited unexpectedly; "
+                        f"see tmp/dev_stack/{name}.log",
+                        flush=True,
+                    )
+            time.sleep(1.0)
+    except KeyboardInterrupt:
+        print(
+            "\n[FOREGROUND] Interrupt received; stopping managed services...",
+            flush=True,
+        )
+    else:
+        print(
+            "\n[FOREGROUND] Termination signal received; stopping managed services...",
+            flush=True,
+        )
+    finally:
+        for sig, handler in previous_handlers:
+            signal.signal(sig, handler)
+        _stop_managed(watched, state)
+        print("[FOREGROUND] All supervised services stopped.", flush=True)
+    return 0
+
+
+def cmd_start(args: argparse.Namespace) -> int:
+    rt = _load_runtime(args)
+    specs = _build_specs(rt)
+    selected = _selected_services(args.services)
+    state = _load_state()
+
+    mysql_port = int(rt["env_file"].get("MYSQL_PORT") or 3306)
+    if not _port_open(mysql_port):
+        print(
+            f"[WARN] MySQL port {mysql_port} is not listening on 127.0.0.1. "
+            "Database-backed services may fail health checks."
+        )
+
+    cfg_label = (
+        str(rt["config_path"].relative_to(REPO_ROOT))
+        if rt["config_path"] and rt["config_path"].is_relative_to(REPO_ROOT)
+        else ("root .env" if not rt["config_path"] else str(rt["config_path"]))
+    )
+    print(
+        f"[STACK] db={rt['db_name']} | mock={rt['mock']} | "
+        f"quick_login={rt['quick_login']} | config={cfg_label}"
+    )
+
+    backends = [name for name in selected if name != "gateway"]
+    want_gateway = "gateway" in selected
+    started_now: list[str] = []
+    conflicts: list[str] = []
+
+    def launch_one(name: str) -> None:
+        spec = specs[name]
+        existing = state["processes"].get(name) or {}
+        if _pid_alive(existing.get("pid")):
+            print(
+                f"[SKIP] {name:<8} :{spec.port} already running (PID {existing['pid']})"
+            )
+            return
+        if _port_open(spec.port):
+            conflicts.append(name)
+            print(
+                f"[WARN] {name:<8} :{spec.port} occupied by an unmanaged process; "
+                "skipping launch."
+            )
+            return
+        log_path = STATE_DIR / f"{name}.log"
+        pid = _spawn_background(spec.cmd, spec.cwd, spec.env, log_path)
+        state["processes"][name] = {
+            "pid": pid,
+            "port": spec.port,
+            "started_at": datetime.now().isoformat(timespec="seconds"),
+            "log_path": str(log_path),
+            "db_name": rt["db_name"],
+            "mock": rt["mock"],
+        }
+        _save_state(state)
+        started_now.append(name)
+        print(f"[START] {name:<7} :{spec.port} -> PID {pid}")
+
+    # Launch backend services first, wait for them to become healthy before gateway
+    for name in backends:
+        launch_one(name)
+
+    if backends:
+        _wait_healthy(backends, specs, state, args.timeout)
+
+    if want_gateway:
+        launch_one("gateway")
+        _wait_healthy(["gateway"], specs, state, args.timeout)
+
+    if (args.with_tunnel or args.with_dify_tunnel) and _start_tunnel(
+        args.with_dify_tunnel, state
+    ):
+        started_now.append("tunnel")
+
+    exit_code = _print_status_report(selected, specs, state, conflicts)
+    if getattr(args, "foreground", False):
+        if exit_code != 0:
+            if started_now:
+                print(
+                    "\n[FOREGROUND] Startup health check failed; cleaning up newly started services...",
+                    flush=True,
+                )
+                _stop_managed(started_now, state)
+            return exit_code
+        return _hold_foreground(started_now, state)
+    return exit_code
+
+
+def _wait_healthy(
+    names: list[str],
+    specs: dict[str, ServiceSpec],
+    state: dict[str, Any],
+    timeout: int,
+) -> None:
+    deadline = time.monotonic() + max(timeout, 5)
+    pending = set(names)
+    while pending and time.monotonic() < deadline:
+        done: list[str] = []
+        for name in list(pending):
+            spec = specs[name]
+            ok, _ = _probe_health(spec.port, spec.health_path)
+            if ok:
+                done.append(name)
+                continue
+            proc = state["processes"].get(name) or {}
+            pid = proc.get("pid")
+            if pid and not _pid_alive(pid) and not _port_open(spec.port):
+                done.append(name)
+        for name in done:
+            pending.discard(name)
+        if pending:
+            time.sleep(0.5)
+
+
+def _print_status_report(
+    selected: list[str],
+    specs: dict[str, ServiceSpec],
+    state: dict[str, Any],
+    conflicts: list[str] | None = None,
+) -> int:
+    print("\n=== Service Health Summary ===")
+    all_ok = True
+    gw_upstreams: dict[str, bool] | None = None
+    conflict_set = set(conflicts or [])
+
+    for name in selected:
+        spec = specs[name]
+        proc = state["processes"].get(name) or {}
+        pid = proc.get("pid")
+        alive = _pid_alive(pid)
+        listening = _port_open(spec.port)
+        healthy, payload = _probe_health(spec.port, spec.health_path)
+
+        if name == "gateway" and isinstance(payload, dict):
+            data = payload.get("data")
+            if isinstance(data, dict) and isinstance(data.get("upstreams"), dict):
+                gw_upstreams = data["upstreams"]
+
+        if healthy:
+            status_text = "HEALTHY"
+        elif listening:
+            status_text = "UNHEALTHY"
+            all_ok = False
+        elif alive:
+            status_text = "STARTING"
+            all_ok = False
+        else:
+            status_text = "DOWN"
+            all_ok = False
+
+        pid_text = str(pid) if alive else ("unmanaged" if listening else "-")
+        note = " (port conflict)" if name in conflict_set else ""
+        print(
+            f"  {name:<8} :{spec.port}  {status_text:<9}  PID={pid_text:<10}"
+            f"  log=tmp/dev_stack/{name}.log{note}"
+        )
+        if not healthy:
+            _print_log_tail(STATE_DIR / f"{name}.log", lines=10, prefix="    | ")
+
+    if gw_upstreams is not None:
+        summary = ", ".join(
+            f"{k}={'OK' if v else 'FAIL'}" for k, v in gw_upstreams.items()
+        )
+        print(f"\n[GATEWAY] /health upstreams -> {summary}")
+        if not all(gw_upstreams.values()) and set(BACKEND_ORDER).issubset(
+            set(selected)
+        ):
+            all_ok = False
+
+    tunnel = state["processes"].get("tunnel")
+    if tunnel:
+        t_pid = tunnel.get("pid")
+        t_status = "RUNNING" if _pid_alive(t_pid) else "STOPPED"
+        print(
+            f"[TUNNEL]  status={t_status} PID={t_pid if t_status == 'RUNNING' else '-'}"
+        )
+
+    gw_port = specs["gateway"].port
+    if "gateway" in selected and all_ok:
+        print("\n=== Local Entrypoints ===")
+        print(f"  Portal    : http://127.0.0.1:{gw_port}/portal/")
+        print(f"  Workbench : http://127.0.0.1:{gw_port}/workbench/")
+        print(f"  Arch Map  : http://127.0.0.1:{gw_port}/arch/")
+        print(f"  WeChat    : http://127.0.0.1:{gw_port}/wechat_app/")
+        print(f"  Health    : http://127.0.0.1:{gw_port}/health")
+
+    return 0 if all_ok else 1
+
+
+def cmd_stop(args: argparse.Namespace) -> int:
+    state = _load_state()
+    procs: dict[str, Any] = state.get("processes") or {}
+    targets = _selected_services(args.services) if args.services else list(procs.keys())
+    if not args.services and "tunnel" in procs and "tunnel" not in targets:
+        targets.append("tunnel")
+
+    if not targets:
+        print("[STOP] No managed services recorded.")
+        return 0
+
+    _stop_managed(targets, state)
+    return 0
+
+
+def cmd_restart(args: argparse.Namespace) -> int:
+    cmd_stop(args)
+    time.sleep(0.6)
+    return cmd_start(args)
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    rt = _load_runtime(args)
+    specs = _build_specs(rt)
+    selected = _selected_services(args.services)
+    state = _load_state()
+    return _print_status_report(selected, specs, state)
+
+
+def _print_log_tail(path: Path, lines: int = 40, prefix: str = "") -> None:
+    if not path.is_file():
+        print(f"{prefix}(no log file yet: {path.name})")
+        return
+    content = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    for line in content[-lines:]:
+        print(f"{prefix}{line}")
+
+
+def cmd_logs(args: argparse.Namespace) -> int:
+    targets = _selected_services(args.services)
+    for name in targets:
+        print(f"\n===== {name} (last {args.tail} lines) =====")
+        _print_log_tail(STATE_DIR / f"{name}.log", lines=args.tail)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="One-click manager for EducationServiceSystem gateway + 6 services."
+    )
+    sub = parser.add_subparsers(dest="command")
+
+    def add_common(p: argparse.ArgumentParser) -> None:
+        p.add_argument(
+            "--services",
+            nargs="*",
+            help="Subset of services (comma or space separated), e.g. junqin gateway",
+        )
+        p.add_argument("--config", default="", help="Optional local_config.json path")
+        p.add_argument("--database", default="", help="Override MySQL database name")
+        p.add_argument("--gateway-host", default="", help="Override gateway bind host")
+        p.add_argument(
+            "--mock",
+            action="store_true",
+            help="Run with MOCK_BASE_SERVICES=true instead of real cross-service calls",
+        )
+        p.add_argument(
+            "--no-quick-login",
+            action="store_true",
+            help="Set DEMO_QUICK_LOGIN=false on junqin:8001",
+        )
+
+    for cmd_name in ("start", "restart"):
+        p = sub.add_parser(cmd_name, help=f"{cmd_name.capitalize()} services")
+        add_common(p)
+        p.add_argument(
+            "--timeout",
+            type=int,
+            default=35,
+            help="Seconds to wait for services to pass /health (default: 35)",
+        )
+        p.add_argument(
+            "--with-tunnel",
+            action="store_true",
+            help="Also launch CVM reverse SSH tunnel (port 18000 -> 8000)",
+        )
+        p.add_argument(
+            "--with-dify-tunnel",
+            action="store_true",
+            help="Also launch Dify reverse SSH tunnel (port 18080 -> Dify)",
+        )
+        p.add_argument(
+            "-f",
+            "--foreground",
+            action="store_true",
+            help="Keep supervising started services in the foreground; Ctrl+C stops all",
+        )
+
+    p_stop = sub.add_parser("stop", help="Stop managed services")
+    p_stop.add_argument("--services", nargs="*", help="Subset of services to stop")
+
+    p_status = sub.add_parser("status", help="Show service health and PIDs")
+    add_common(p_status)
+
+    p_logs = sub.add_parser("logs", help="Show recent service logs")
+    p_logs.add_argument("--services", nargs="*", help="Subset of services to inspect")
+    p_logs.add_argument("--tail", type=int, default=40, help="Lines per service")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if not raw_argv or raw_argv[0].startswith("-"):
+        raw_argv = ["start", *raw_argv]
+    args = parser.parse_args(raw_argv)
+
+    handlers = {
+        "start": cmd_start,
+        "stop": cmd_stop,
+        "restart": cmd_restart,
+        "status": cmd_status,
+        "logs": cmd_logs,
+    }
+    return handlers[args.command](args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
