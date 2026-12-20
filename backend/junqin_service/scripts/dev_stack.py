@@ -33,8 +33,8 @@ from urllib.parse import quote_plus, urlparse
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS_DIR = Path(__file__).resolve().parent
-DEFAULT_LOCAL_CONFIG = REPO_ROOT / "local_config.json"
 STATE_DIR = REPO_ROOT / "tmp" / "dev_stack"
+DEFAULT_LOCAL_CONFIG = STATE_DIR / "local_config.json"
 STATE_FILE = STATE_DIR / "state.json"
 
 BACKEND_ORDER = ("junqin", "zenan", "lvqing", "wenhao", "junjie", "qimei")
@@ -205,7 +205,11 @@ def _parse_ports(env_file: dict[str, str]) -> dict[str, int]:
 
 def _load_runtime(args: argparse.Namespace) -> dict[str, Any]:
     env_file = _read_env_file(REPO_ROOT / ".env")
-    config_arg = getattr(args, "config", "") or os.getenv("DEV_STACK_CONFIG", "")
+    config_arg = (
+        getattr(args, "config", "")
+        or os.getenv("DEV_STACK_CONFIG", "")
+        or env_file.get("DEV_STACK_CONFIG", "")
+    )
     config_path = _resolve_repo_path(config_arg) if config_arg else DEFAULT_LOCAL_CONFIG
     local_cfg = _load_json(config_path)
 

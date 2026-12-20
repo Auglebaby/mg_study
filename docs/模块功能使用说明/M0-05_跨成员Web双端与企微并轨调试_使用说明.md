@@ -6,7 +6,7 @@
 ## 0. 现在是什么状态
 
 - 已完成：俊钦分支提供 `/portal/`、`/workbench/`、`/arch/`、`/wechat_app/` 入口，统一网关保留 `/junqin_web/` 兼容入口。`dev_stack.py` 可按服务顺序启动本地后端、网关、可选调度器和俊杰 Web。
-- 现在能跑：其他成员拉取包含自己服务的 `dev` 后，可以只配置本地 MySQL，使用 Mock 模式启动全栈并通过网关调试页面。没有 `local_config.json` 时，启动器默认使用根目录 `.env`，`MOCK_BASE_SERVICES` 缺省为 `true`。
+- 现在能跑：其他成员拉取包含自己服务的 `dev` 后，可以只配置本地 MySQL，使用 Mock 模式启动全栈并通过网关调试页面。启动器默认读取受 `.gitignore` 保护的 `tmp/dev_stack/local_config.json`，也支持 `--config` 或根目录 `.env` 的 `DEV_STACK_CONFIG` 指定本机私有配置；未找到指定配置时回退根目录 `.env`，`MOCK_BASE_SERVICES` 缺省为 `true`。
 - 还没做：各成员负责的真实 Dify、审计、通知和企微正式凭据联调仍需在各自环境完成。不要把私有配置提交到仓库。
 - Mock 边界：Mock 只覆盖跨成员基础服务调用。业务页面、接口权限、响应结构和本成员数据库行为仍应按真实代码验收。
 
@@ -40,7 +40,9 @@ MYSQL_PASSWORD=<password>
 MOCK_BASE_SERVICES=true
 ```
 
-没有私有 `local_config.json` 时，直接启动全部核心服务：
+默认配置路径为受 `.gitignore` 保护的 `tmp/dev_stack/local_config.json`。也可通过命令行 `--config` 或根目录 `.env` 中的 `DEV_STACK_CONFIG` 指向本机私有 JSON，路径可为绝对路径或相对仓库根的路径。未找到配置文件时，配置项回退根目录 `.env`。
+
+没有其他私有配置时，直接启动全部核心服务：
 
 ```powershell
 python backend/junqin_service/scripts/dev_stack.py start --foreground --mock
@@ -81,7 +83,7 @@ python backend/junqin_service/scripts/dev_stack.py logs --services gateway junqi
 python backend/junqin_service/scripts/dev_stack.py stop
 ```
 
-若仓库根目录存在 `local_config.json`，未显式传入 `--mock` 或 `--no-mock` 时默认关闭 Mock。没有 `CVM_SSH_TARGET` 时启动器保持纯本地模式，不需要为 CVM 配置额外参数。
+若所选私有配置文件存在，未显式传入 `--mock` 或 `--no-mock` 时默认关闭 Mock。没有 `CVM_SSH_TARGET` 时启动器保持纯本地模式，不需要为 CVM 配置额外参数。
 
 ## 3. 怎么用
 
@@ -89,8 +91,8 @@ python backend/junqin_service/scripts/dev_stack.py stop
 
 | 页面 | 用途 | 调试重点 |
 | --- | --- | --- |
-| `/portal/` | 官网、访客和潜客咨询 | 登录、报名卡、客服上下文、跨窗口记忆 |
-| `/workbench/` | 学生与员工工作台 | 身份可见菜单、权限按钮、业务确认卡 |
+| `/portal/` | 官网、访客/潜客咨询与正式学生中心（`/portal/#student`） | 登录、报名卡、客服上下文、跨窗口记忆 |
+| `/workbench/` | 内部员工统一工作台（仅内部员工，学生账号登录拦截 `403`） | 身份可见菜单、权限按钮、业务确认卡 |
 | `/arch/` | 系统架构与链路说明 | 入口链接、服务端口、Dify 画布链接 |
 | `/wechat_app/` | 微信端模拟器和 H5 | 菜单、OAuth 模拟、请假、投诉、材料上传 |
 
@@ -142,7 +144,7 @@ if (result.code !== 0) throw new Error(result.message)
 
 | 现象 | 原因 | 解决 |
 | --- | --- | --- |
-| 启动器找不到私有配置 | 本地没有 `local_config.json` | 使用根目录 `.env`，默认 `MOCK_BASE_SERVICES=true` |
+| 启动器找不到私有配置 | 默认 `tmp/dev_stack/local_config.json` 不存在，或 `--config` / `DEV_STACK_CONFIG` 路径无效 | 检查配置路径；默认路径受 `.gitignore` 的 `tmp/` 保护。可由 `--config` 或根目录 `.env` 的 `DEV_STACK_CONFIG` 指向本机私有 JSON；未找到时回退根目录 `.env`，默认 `MOCK_BASE_SERVICES=true` |
 | 启动后跨服务返回 503 | 使用了 `--no-mock`，但依赖服务或密钥未配置 | 先改用 `--mock`，或补齐对应服务的真实配置 |
 | 页面 404 | 网关未重启，或页面挂载尚未合入当前分支 | 检查网关日志、重启网关，并确认页面目录已拉取 |
 | 页面接口跨域或 Cookie 丢失 | 直接打开静态文件或绕过网关 | 使用 `http://127.0.0.1:8000/...` 入口 |
@@ -176,8 +178,8 @@ if (result.code !== 0) throw new Error(result.message)
 在仓库根目录执行：
 
 ```powershell
-python -m ruff check backend/junqin_service backend/gateway
-python -m pytest backend/junqin_service/tests/test_gateway.py -q
+backend\junqin_service\.venv\Scripts\python.exe -m ruff check backend/junqin_service backend/gateway
+backend\junqin_service\.venv\Scripts\python.exe -m pytest backend/junqin_service/tests/test_gateway.py -q
 node --check frontend/junqin_web/portal/app.js
 node --check frontend/junqin_web/workbench/app.js
 node --test frontend/junqin_web/portal/tests/*.test.mjs
@@ -186,7 +188,7 @@ node --test frontend/junqin_web/portal/tests/*.test.mjs
 改动网关挂载、页面入口或服务启动参数后必须重跑网关测试和启动器单测：
 
 ```powershell
-python -m pytest backend/junqin_service/tests/test_dev_stack.py backend/junqin_service/tests/test_gateway.py -q
+backend\junqin_service\.venv\Scripts\python.exe -m pytest backend/junqin_service/tests/test_dev_stack.py backend/junqin_service/tests/test_gateway.py -q
 $tokens = $null
 $errors = $null
 [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'backend/junqin_service/scripts/start_all_services.ps1').Path, [ref]$tokens, [ref]$errors) | Out-Null
