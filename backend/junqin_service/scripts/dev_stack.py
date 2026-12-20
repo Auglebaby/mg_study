@@ -33,7 +33,7 @@ from urllib.parse import quote_plus, urlparse
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS_DIR = Path(__file__).resolve().parent
-DEFAULT_LOCAL_CONFIG = REPO_ROOT / ".agent" / "demo_runtime" / "local_config.json"
+DEFAULT_LOCAL_CONFIG = REPO_ROOT / "local_config.json"
 STATE_DIR = REPO_ROOT / "tmp" / "dev_stack"
 STATE_FILE = STATE_DIR / "state.json"
 
@@ -104,6 +104,28 @@ def _load_json(path: Path | None) -> dict[str, Any]:
     if not path or not path.is_file():
         return {}
     return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def _env_bool(raw: str | None, default: bool) -> bool:
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _resolve_mock_mode(
+    args: argparse.Namespace,
+    env_file: dict[str, str],
+    has_local_config: bool,
+) -> bool:
+    explicit = getattr(args, "mock", None)
+    if explicit is not None:
+        return bool(explicit)
+    if has_local_config:
+        return False
+    return _env_bool(
+        os.getenv("MOCK_BASE_SERVICES") or env_file.get("MOCK_BASE_SERVICES"),
+        True,
+    )
 
 
 def _venv_python(venv_dir: Path) -> Path | None:
@@ -235,7 +257,9 @@ def _load_runtime(args: argparse.Namespace) -> dict[str, Any]:
         "overrides_path": overrides_path,
         "ports": ports,
         "gateway_host": gateway_host,
-        "mock": bool(getattr(args, "mock", False)),
+        "mock": _resolve_mock_mode(
+            args, env_file, bool(config_path and config_path.is_file())
+        ),
         "quick_login": not bool(getattr(args, "no_quick_login", False)),
         "schedulers": bool(getattr(args, "with_schedulers", False)),
         "cvm_target": cvm_target,
@@ -261,6 +285,13 @@ def _build_specs(rt: dict[str, Any]) -> dict[str, ServiceSpec]:
     sec: dict[str, Any] = rt["secrets"]
     v1: dict[str, Any] = sec.get("v1_apps") or {}
     ports: dict[str, int] = rt["ports"]
+
+    def secret(*names: str) -> str:
+        for name in names:
+            value = sec.get(name) or env_file.get(name) or os.getenv(name)
+            if value:
+                return str(value)
+        return ""
 
     mysql_host = env_file.get("MYSQL_HOST") or "127.0.0.1"
     mysql_port = env_file.get("MYSQL_PORT") or "3306"
@@ -298,11 +329,11 @@ def _build_specs(rt: dict[str, Any]) -> dict[str, ServiceSpec]:
         }
     )
 
-    notify_key = sec.get("wenhao_notify_key") or env_file.get("WENHAO_NOTIFY_KEY", "")
-    audit_token = sec.get("audit_service_token") or env_file.get(
-        "AUDIT_SERVICE_TOKEN", ""
+    notify_key = secret("wenhao_notify_key", "WENHAO_NOTIFY_KEY", "WENHAO_SERVICE_KEY")
+    audit_token = secret(
+        "audit_service_token", "AUDIT_SERVICE_TOKEN", "JUNJIE_AUDIT_TOKEN"
     )
-    dify_audit_key = sec.get("dify_audit_api_key") or (
+    dify_audit_key = secret("dify_audit_api_key", "AUDIT_DIFY_API_KEY") or (
         (v1.get("m0_04_audit") or {}).get("api_key", "")
     )
     dify_root: str = rt["dify_root"]
@@ -342,23 +373,35 @@ def _build_specs(rt: dict[str, Any]) -> dict[str, ServiceSpec]:
     if rt["overrides_path"] and rt["overrides_path"].is_file():
         junqin_env["WECOM_PORTAL_OVERRIDES_PATH"] = str(rt["overrides_path"])
 
-    router_key = (v1.get("m0_05_router") or {}).get("api_key")
+    router_key = (v1.get("m0_05_router") or {}).get("api_key") or secret(
+        "DIFY_API_KEY_JUNQIN", "DIFY_CHAT_API_KEY"
+    )
     if router_key:
         junqin_env["DIFY_API_KEY_JUNQIN"] = router_key
         junqin_env["DIFY_CHAT_API_KEY"] = router_key
-    summary_key = (v1.get("m4_03_summary") or {}).get("api_key")
+    summary_key = (v1.get("m4_03_summary") or {}).get("api_key") or secret(
+        "DIFY_SUMMARY_API_KEY"
+    )
     if summary_key:
         junqin_env["DIFY_SUMMARY_API_KEY"] = summary_key
-    butler_key = (v1.get("m0_06_fallback") or {}).get("api_key")
+    butler_key = (v1.get("m0_06_fallback") or {}).get("api_key") or secret(
+        "DIFY_BUTLER_API_KEY", "DIFY_APP_API_KEY"
+    )
     if butler_key:
         junqin_env["DIFY_BUTLER_API_KEY"] = butler_key
 
     flow_keys: dict[str, str] = {}
     if (v1.get("m2_04_cs") or {}).get("api_key"):
         flow_keys["m2_customer_service"] = v1["m2_04_cs"]["api_key"]
-    if (v1.get("ex_02_extract") or {}).get("api_key"):
-        flow_keys["m1_customer_eval"] = v1["ex_02_extract"]["api_key"]
-    if flow_keys:
+    extract_key = (v1.get("ex_02_extract") or {}).get("api_key") or secret(
+        "DIFY_API_KEY_ZENAN_EXTRACT"
+    )
+    if extract_key:
+        flow_keys["m1_customer_eval"] = extract_key
+    flow_keys_raw = secret("WECOM_FLOW_KEYS")
+    if flow_keys_raw:
+        junqin_env["WECOM_FLOW_KEYS"] = flow_keys_raw
+    elif flow_keys:
         junqin_env["WECOM_FLOW_KEYS"] = json.dumps(flow_keys, ensure_ascii=False)
 
     specs["junqin"] = ServiceSpec(
@@ -395,8 +438,8 @@ def _build_specs(rt: dict[str, Any]) -> dict[str, ServiceSpec]:
         zenan_env["AUDIT_SERVICE_TOKEN"] = audit_token
     if dify_v1:
         zenan_env["DIFY_BASE_URL"] = dify_v1
-    if (v1.get("ex_02_extract") or {}).get("api_key"):
-        zenan_env["DIFY_API_KEY_ZENAN_EXTRACT"] = v1["ex_02_extract"]["api_key"]
+    if extract_key:
+        zenan_env["DIFY_API_KEY_ZENAN_EXTRACT"] = extract_key
 
     specs["zenan"] = ServiceSpec(
         name="zenan",
@@ -433,8 +476,10 @@ def _build_specs(rt: dict[str, Any]) -> dict[str, ServiceSpec]:
         lvqing_env["DIFY_API_BASE_URL"] = dify_v1
     if butler_key:
         lvqing_env["DIFY_APP_API_KEY"] = butler_key
-    if (v1.get("m2_04_cs") or {}).get("api_key"):
-        lvqing_env["DIFY_M2_CHATFLOW_API_KEY"] = v1["m2_04_cs"]["api_key"]
+    if (v1.get("m2_04_cs") or {}).get("api_key") or secret("DIFY_M2_CHATFLOW_API_KEY"):
+        lvqing_env["DIFY_M2_CHATFLOW_API_KEY"] = (v1.get("m2_04_cs") or {}).get(
+            "api_key"
+        ) or secret("DIFY_M2_CHATFLOW_API_KEY")
 
     specs["lvqing"] = ServiceSpec(
         name="lvqing",
@@ -984,9 +1029,6 @@ def _start_tunnel(
     """
     target = rt.get("cvm_target") or ""
     if not target:
-        print(
-            "[WARN] CVM_SSH_TARGET is not set in .env; cannot start CVM reverse proxy tunnel."
-        )
         return False, False
     if not _find_ssh_exe():
         print("[WARN] OpenSSH client (ssh) not found; cannot start CVM tunnel.")
@@ -1601,10 +1643,21 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--config", default="", help="Optional local_config.json path")
         p.add_argument("--database", default="", help="Override MySQL database name")
         p.add_argument("--gateway-host", default="", help="Override gateway bind host")
-        p.add_argument(
+        mock_group = p.add_mutually_exclusive_group()
+        mock_group.add_argument(
             "--mock",
-            action="store_true",
+            dest="mock",
+            action="store_const",
+            const=True,
+            default=None,
             help="Run with MOCK_BASE_SERVICES=true instead of real cross-service calls",
+        )
+        mock_group.add_argument(
+            "--no-mock",
+            dest="mock",
+            action="store_const",
+            const=False,
+            help="Run with real cross-service calls",
         )
         p.add_argument(
             "--no-quick-login",

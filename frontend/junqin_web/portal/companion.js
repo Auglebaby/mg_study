@@ -28,6 +28,19 @@ const studentActions = [
   ['progress', '申请进度', '查看各校申请阶段']
 ]
 
+// 旧报名卡只允许继续报名入口，项目、FAQ 等咨询入口应直接透传新问题。
+export function carriesEventSignupDraft(entryIntent, pendingAction) {
+  return Boolean(
+    pendingAction?.action_type === 'event_register' &&
+    (!entryIntent || entryIntent === 'event_signup')
+  )
+}
+
+export function resolvePendingAction(role, entryIntent, pendingAction) {
+  if (role === 'student') return pendingAction
+  return carriesEventSignupDraft(entryIntent, pendingAction) ? pendingAction : undefined
+}
+
 function actionsFor({ role, profile, canEnter }) {
   if (role !== 'student') return publicActions
   return studentActions.filter(([intent]) => {
@@ -258,9 +271,15 @@ function createDrawer(root, actions, session, { navigate, expire }) {
     scrollEnd()
     icon.setMood('thinking')
     list.querySelector('.chat-confirm')?.remove()
-    const signup = !student && (chat.pending_action || /报名|预约讲座|参加.*活动/.test(raw))
+    if (!student && intent && intent !== 'event_signup' && chat.pending_action?.action_type === 'event_register') {
+      delete chat.pending_action
+      saveChat(role, chat, userId)
+    }
+    const pendingAction = resolvePendingAction(role, intent, chat.pending_action)
+    const signup = !student && (pendingAction || intent === 'event_signup' ||
+      (!intent && /报名|预约讲座|参加.*活动/.test(raw)))
     const body = { query: signup && !query.includes('隐私的信息已隐藏') ? raw : query,
-      entry_intent: intent, pending_action: chat.pending_action }
+      entry_intent: intent, pending_action: pendingAction }
     if (student && chat.conversation_id) body.conversation_id = chat.conversation_id
     if (!student) body.client_history = chat.history.slice(-10).map(({ query, answer }) => ({
       query: safeText(query).slice(0, 160), answer: safeText(answer).slice(0, 160)
@@ -273,7 +292,8 @@ function createDrawer(root, actions, session, { navigate, expire }) {
       if (!answer || data.memory_mode !== (student ? 'server' : 'browser')) throw new Error()
       if (student) chat.conversation_id = data.conversation_id || ''
       else chat.history = [...chat.history, customerTurn(query, answer, signup || data.pending_action)].slice(-10)
-      chat.pending_action = answer.includes('报名预览已失效') ? undefined : data.pending_action
+      if (answer.includes('报名预览已失效') || !data.pending_action) delete chat.pending_action
+      else chat.pending_action = data.pending_action
       saveChat(role, chat, userId)
       icon.startTalk()
       await typeText(reply, answer, active, scrollEnd)

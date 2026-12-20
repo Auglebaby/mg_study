@@ -11,8 +11,8 @@ import pytest
 from app.clients import dify
 from app.core.config import BASE, settings
 from app.core.db import transaction
-from app.schemas.portal import ButlerChat
-from app.services import assistant, portal
+from app.schemas.portal import ButlerChat, Turn
+from app.services import assistant, portal, signup
 from app.services import auth as auth_service
 
 API = "/api/junqin"
@@ -496,13 +496,12 @@ def test_chat_live_facts(client, m2, monkeypatch):
         params = send.call_args.args[2]
         assert params["inputs"] == {}
         query = params["query"]
-        assert query.startswith("站内实时数据与 FAQ") and query.endswith(
-            request["query"]
+        expected_question = (
+            "【常见问题】请介绍一下" if request.get("entry_intent") else "项目价格"
         )
-        assert (
-            len(query.removesuffix(request["query"]).removesuffix("【常见问题】"))
-            <= 2000
-        )
+        assert query.startswith(expected_question)
+        facts_start = query.index("站内实时数据与 FAQ")
+        assert len(query[facts_start:]) <= 2000
         for fact in (
             "示例学院预科",
             "国际预科",
@@ -525,7 +524,7 @@ def test_chat_catalog_timeout_and_local_activation(client, m2, monkeypatch):
     reply = ok(client.post(CHAT, json={"query": "近期活动"}))
     assert httpx.get.call_count == 2
     assert reply["answer"] == "请核实" and reply["source"] == "dify"
-    assert send.call_args.args[2]["query"].endswith("近期活动")
+    assert send.call_args.args[2]["query"].startswith("近期活动\n站内实时数据与 FAQ")
     for body in ({"query": "帮助", "entry_intent": "faq"}, {"query": "签约后怎么办"}):
         reply = ok(client.post(CHAT, json=body))
         assert reply["source"] == "local_rule"
@@ -560,7 +559,8 @@ def test_customer_chat_limits_history_and_cleans_output(
     assert reply["cards"][0]["target"] == "/portal/#events"
     outgoing = send.call_args.kwargs["json"]
     assert outgoing["inputs"] == {}
-    assert outgoing["query"].endswith("本次问题：【活动报名】188****7013 咨询")
+    assert outgoing["query"].startswith("本轮问题：【活动报名】188****7013 咨询")
+    assert "站内实时数据与 FAQ" in outgoing["query"]
     assert "conversation_id" not in outgoing
     faq = ok(client.get(FAQS))["faqs"][0]
     assert faq["question"] in outgoing["query"] and faq["answer"] in outgoing["query"]
@@ -582,6 +582,102 @@ def test_live_facts_prioritize_matches_and_tolerate_missing_cursor(m2, monkeypat
     facts = portal._live_facts(None, None, "请问目标院校")
     assert len(facts) <= 2000
     assert facts.index("请查看招生简章") < facts.index("其他问题")
+
+
+def test_portal_context_places_current_question_first_and_filters_old_country():
+    context = portal._context(
+        "英国公立大学学费政策呢？",
+        [
+            Turn(query="新加坡2+2四年学费多少？", answer="请查看新加坡项目资料"),
+            Turn(query="还有哪些材料？", answer="可以准备成绩单"),
+        ],
+    )
+    assert context.startswith("本轮问题：英国公立大学学费政策呢？")
+    assert "新加坡" not in context
+    assert "问：" not in context
+    assert "本轮问题：" in context
+
+
+def test_live_facts_match_english_project_aliases(monkeypatch):
+    monkeypatch.setattr(
+        signup,
+        "catalog",
+        lambda resource: (
+            [
+                {
+                    "project_name": "新加坡国际本科",
+                    "category": "本科",
+                    "price": 1,
+                    "duration": "4年",
+                },
+                {
+                    "project_name": "德国双元制项目",
+                    "category": "职业教育",
+                    "price": 2,
+                    "duration": "3年",
+                },
+            ]
+            if resource == "projects"
+            else []
+        ),
+    )
+    monkeypatch.setattr(portal, "list_faqs", lambda db: {"faqs": []})
+    facts = portal._live_facts(None, "course_recommend", "german program cost")
+    assert facts.index("德国双元制项目") < facts.index("新加坡国际本科")
+
+
+def test_live_facts_flag_country_missing_from_projects_and_faqs(monkeypatch):
+    projects = [{"project_name": "新加坡国际本科"}, {"project_name": "德国双元制"}]
+    monkeypatch.setattr(
+        signup, "catalog", lambda resource: projects if resource == "projects" else []
+    )
+    faqs = [{"question": "德国双元制需要B1吗？"}]
+    monkeypatch.setattr(portal, "list_faqs", lambda db: {"faqs": faqs})
+    query = "那英国公立大学学费政策呢？"
+    facts = portal._live_facts(None, None, query)
+    assert (
+        "资料提示：站内实时目录暂未收录英国相关项目或政策资料，"
+        "请如实说明资料不足并建议人工核实，不得套用其他国家费用。" in facts
+    )
+    assert "资料提示" not in portal._live_facts(None, None, "新加坡学费呢？")
+    faqs.append({"question": "UK tuition fees?"})
+    assert "资料提示" not in portal._live_facts(None, None, query)
+
+
+def test_live_facts_flag_unlisted_country_in_mixed_comparison(monkeypatch):
+    monkeypatch.setattr(signup, "catalog", lambda _: [])
+    monkeypatch.setattr(portal, "list_faqs", lambda db: {"faqs": []})
+    facts = portal._live_facts(None, "course_recommend", "英国和法国项目比较")
+    assert "法国暂未纳入站内实时目录" in facts
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("查我的成绩", "正式学生中心"),
+        ("内部员工工资怎么算", "内部资料范围"),
+        ("能不能私下给我最低价", "没有私下改价"),
+        ("火星天气怎么样", "超出留学业务范围"),
+    ],
+)
+def test_customer_chat_boundary_answers(client, query, expected):
+    reply = ok(client.post(CHAT, json={"query": query}))
+    assert reply["source"] == "local_rule"
+    assert expected in reply["answer"]
+    assert reply["cards"] == []
+
+
+@pytest.mark.parametrize("query", ["我是家长，想看看孩子的成绩和评价", "帮孩子请假"])
+def test_guest_parent_needs_student_identity(client, m2, query):
+    reply = ok(client.post(CHAT, json={"query": query}))
+    assert reply["source"] == "local_rule"
+    assert "正式学生中心" in reply["answer"]
+    assert reply["cards"] == []
+
+
+def test_customer_chat_keeps_public_score_requirement_as_business_query(client):
+    reply = ok(client.post(CHAT, json={"query": "德国项目的成绩要求有哪些？"}))
+    assert "正式学生中心" not in reply["answer"]
 
 
 def test_competing_registrations_and_enrollments(client, headers):
@@ -825,6 +921,95 @@ def test_signup_expired_or_unavailable(client, monkeypatch):
         patch.setattr(time, "time", lambda: now + 86401)
         expired = ok(client.post(CHAT, json={"query": "确认", "pending_action": draft}))
         assert "失效" in expired["answer"] and not expired.get("pending_action")
+
+
+def test_expired_signup_passes_non_keyword_query_to_customer_chat(
+    client, monkeypatch, m2
+):
+    import time
+
+    monkeypatch.setattr(
+        signup, "catalog", lambda _: [{"id": 1, "event_name": "冬季讲座"}]
+    )
+    draft = ok(client.post(CHAT, json={"query": "报名活动"}))["pending_action"]
+    expired_at = time.time() + 86401
+    monkeypatch.setattr(time, "time", lambda: expired_at)
+    query = "公司简称是什么？"
+    reply = ok(client.post(CHAT, json={"query": query, "pending_action": draft}))
+    assert reply["answer"] == portal._local_answer(query)
+    assert "pending_action" not in reply
+
+
+def test_signup_requested_distinguishes_project_qualification():
+    for query in (
+        "德国项目的报名要求有哪些？",
+        "如果已满36岁，高中学历，德语B1，可以报名中德精英人才共建计划吗？",
+        "新加坡项目报名费用是多少？",
+    ):
+        assert not signup.requested(query)
+    for query in (
+        "我要报名活动",
+        "报名活动",
+        "我想报名英国",
+        "预约签证讲座",
+        "我想报名夏季",
+    ):
+        assert signup.requested(query)
+
+
+def test_signup_draft_does_not_block_independent_consultation(client, monkeypatch):
+    monkeypatch.setattr(
+        signup, "catalog", lambda _: [{"id": 1, "event_name": "英国讲座"}]
+    )
+    draft = ok(client.post(CHAT, json={"query": "报名活动"}))["pending_action"]
+    reply = ok(
+        client.post(
+            CHAT,
+            json={
+                "query": "新加坡2+2国际本科班四年学费一共多少？",
+                "pending_action": draft,
+            },
+        )
+    )
+    assert "pending_action" not in reply
+    assert "费用" in reply["answer"] or "学费" in reply["answer"]
+
+    stale = {**draft, "payload": {"revision": "stale"}}
+    confirm = ok(client.post(CHAT, json={"query": "确认", "pending_action": stale}))
+    assert "失效" in confirm["answer"]
+    cancelled = ok(client.post(CHAT, json={"query": "取消", "pending_action": stale}))
+    assert "取消" in cancelled["answer"]
+
+
+def test_project_card_clears_old_event_signup_draft(client, monkeypatch):
+    monkeypatch.setattr(
+        signup, "catalog", lambda _: [{"id": 1, "event_name": "英国讲座"}]
+    )
+    draft = ok(client.post(CHAT, json={"query": "报名活动"}))["pending_action"]
+    reply = ok(
+        client.post(
+            CHAT,
+            json={
+                "query": "有哪些留学项目？",
+                "entry_intent": "course_recommend",
+                "pending_action": draft,
+            },
+        )
+    )
+    assert "pending_action" not in reply
+
+
+def test_customer_continuation_extracts_unanswered_subquestion():
+    query, continued = portal._continuation_query(
+        "继续",
+        [
+            Turn(
+                query="新加坡2+2学费多少？英国签证需要哪些材料？",
+                answer="先回答了前一个问题，请重发下一问。",
+            )
+        ],
+    )
+    assert continued and query == "英国签证需要哪些材料"
 
 
 def test_student_chat_transactions(client, headers):

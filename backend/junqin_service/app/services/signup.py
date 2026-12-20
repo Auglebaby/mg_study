@@ -44,14 +44,39 @@ def decision(text):
 
 
 def requested(text):
+    """判断是否要执行活动报名，而不是咨询项目资格。"""
+    text = text.strip()
+    if not text or re.search(
+        r"取消报名|如何报名|怎么报名|报名流程|报名条件|报名要求|报名资格|报名费|报名截止|报名记录",
+        text,
+    ):
+        return False
+    # 资格、要求和费用问题先交给客服问答。项目/计划本身也不是活动场次。
+    if re.search(
+        r"资格|条件|要求|流程|时间|费用|学费|政策|材料|能否|可以.*吗|是否|项目|计划|留学",
+        text,
+    ):
+        return False
+    if not re.search(r"报名|预约|参加", text):
+        return False
+    # 预约讲座、报名活动以及“报名英国/夏季”等场次简称保持可用。
     return bool(
-        re.search(
-            r"报名|预约.*(?:活动|讲座|宣讲)|参加.*(?:活动|讲座|说明会|专场|宣讲)", text
-        )
-        and not re.search(
-            r"取消报名|如何报名|怎么报名|报名流程|报名条件|报名费|报名截止|报名记录",
+        re.search(r"活动|讲座|说明会|宣讲|专场|夏季|冬季|春季|秋季", text)
+        or re.search(
+            r"(?:报名|预约|参加)\s*[中美英德法日澳加新加坡英国德国美国加拿大澳洲日本]",
             text,
         )
+    )
+
+
+def independent_query(text):
+    """报名草稿存在时识别应透传给客服的独立咨询。"""
+    return bool(
+        re.search(
+            r"费用|学费|多少钱|价格|条件|要求|资格|政策|签证|材料|项目|计划|国家|地区|留学|流程|时间",
+            text,
+        )
+        and not requested(text)
     )
 
 
@@ -79,6 +104,9 @@ def turn(db, scope, text, pending=None, *, wecom=False, uid=0):
         except InvalidToken:
             clear(db, scope)
     cmd = decision(text)
+    if cmd == "cancel":
+        clear(db, scope)
+        return {"answer": "已取消本次操作。"}
     if (
         not wecom
         and pending
@@ -86,12 +114,17 @@ def turn(db, scope, text, pending=None, *, wecom=False, uid=0):
             not draft or pending.get("payload", {}).get("revision") != draft["revision"]
         )
     ):
-        return {"answer": "报名预览已失效，请重新发送「报名活动」。"}
+        if cmd == "confirm":
+            return {"answer": "报名预览已失效，请重新发送「报名活动」。"}
+        clear(db, scope)
+        if not requested(text):
+            return None
+        draft = {}
+    elif pending and independent_query(text):
+        clear(db, scope)
+        return None
     if not wecom and not pending:
         draft = {}
-    if cmd == "cancel":
-        clear(db, scope)
-        return {"answer": "已取消本次操作。"}
     if not draft and cmd:
         return {"answer": "暂无待确认的报名，请先发送「报名活动」。"}
     if not draft and not requested(text):

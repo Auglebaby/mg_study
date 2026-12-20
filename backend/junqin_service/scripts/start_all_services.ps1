@@ -3,6 +3,7 @@ param(
     [string] $Action = 'start',
     [string[]] $Services = @(),
     [switch] $Mock,
+    [switch] $NoMock,
     [switch] $NoQuickLogin,
     [switch] $WithSchedulers,
     [switch] $WithJunjieWeb,
@@ -53,7 +54,9 @@ if ($Services.Count -gt 0) {
 }
 
 if ($Action -in @('start', 'restart', 'status')) {
+    if ($Mock -and $NoMock) { throw 'Use either -Mock or -NoMock, not both.' }
     if ($Mock) { $cliArgs += '--mock' }
+    if ($NoMock) { $cliArgs += '--no-mock' }
     if ($NoQuickLogin) { $cliArgs += '--no-quick-login' }
     if ($WithSchedulers) { $cliArgs += '--with-schedulers' }
     if ($WithJunjieWeb) { $cliArgs += '--with-junjie-web' }

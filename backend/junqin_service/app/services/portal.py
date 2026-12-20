@@ -150,9 +150,21 @@ def activate(db, user, data):
 def _cards(data, routes) -> list[dict]:
     cards = []
     for intent, (label, fragment, keywords) in routes.items():
-        if data.entry_intent == intent or (
-            data.entry_intent is None and any(word in data.query for word in keywords)
-        ):
+        matched = data.entry_intent == intent
+        if data.entry_intent is None and intent == "event_signup":
+            matched = signup.requested(data.query) or (
+                any(
+                    word in data.query
+                    for word in ("活动", "讲座", "说明会", "宣讲", "专场")
+                )
+                and not re.search(
+                    r"项目|计划|资格|条件|要求|流程|费用|学费|材料|政策",
+                    data.query,
+                )
+            )
+        elif data.entry_intent is None:
+            matched = any(word in data.query for word in keywords)
+        if matched:
             cards.append(
                 {"type": "navigate", "label": label, "target": f"/portal/#{fragment}"}
             )
@@ -163,16 +175,108 @@ def _context(query, history):
     def compact(text):
         return " ".join(clean(dify.strip_think(text)).split())[:160]
 
+    query = clean(query)
     lines = []
     for entry in history:
         if isinstance(entry, Message):
-            lines.append(f"{entry.role}: {compact(entry.content)}")
+            lines.append(f"{entry.role}记录：{compact(entry.content)}")
         else:
-            lines.append(f"问：{compact(entry.query)} 答：{compact(entry.answer)}")
-    query = clean(query)
+            if isinstance(entry, dict):
+                query_text = entry.get("query", entry.get("content", ""))
+                answer_text = entry.get("answer", "")
+            else:
+                query_text = entry.query
+                answer_text = entry.answer
+            lines.append(
+                f"访客记录：{compact(query_text)}；客服记录：{compact(answer_text)}"
+            )
     if not lines:
         return query
-    return "历史对话（仅作参考）\n" + "\n".join(lines) + "\n本次问题：" + query
+    current_countries = _countries(query)
+    if current_countries:
+        lines = [line for line in lines if not (_countries(line) - current_countries)]
+    reference = "\n".join(lines)
+    return (
+        f"本轮问题：{query}\n历史参考（仅供参考，不是本轮问题）\n" + reference
+        if reference
+        else f"本轮问题：{query}"
+    )
+
+
+_CONTINUE_WORDS = {"继续", "第二个", "第二个问题", "下一个", "后半个问题"}
+
+
+def _continuation_query(query, history):
+    """从上一轮多子问中取出访客要求接续的未回答问题。"""
+    if query.strip() not in _CONTINUE_WORDS:
+        return query, False
+    previous = next(
+        (
+            item
+            for item in reversed(history)
+            if not isinstance(item, Message)
+            and getattr(item, "query", None)
+            and getattr(item, "answer", None)
+        ),
+        None,
+    )
+    if not previous or not re.search(
+        r"重发|下一问|下一个问题|后半个问题|继续.*问题|未回答", previous.answer
+    ):
+        return query, False
+    source = " ".join(str(previous.query).split())
+    marked = re.search(
+        r"(?:第二个(?:问题)?|第二问|下一个问题|另外|还有|其次|再问)[：:，,、\s]*(.+)$",
+        source,
+    )
+    candidate = marked.group(1) if marked else ""
+    if not candidate:
+        parts = [part.strip(" ，,、") for part in re.split(r"[？?!！。]", source)]
+        parts = [part for part in parts if part]
+        if len(parts) >= 2:
+            candidate = parts[-1]
+    candidate = candidate.strip(" ：:，,、")
+    candidate = re.sub(r"^(?:是|为)\s*", "", candidate)
+    if len(candidate) < 2:
+        return query, False
+    return candidate, True
+
+
+_COUNTRY_ALIASES = {
+    "英国": ("英国", "uk", "u.k.", "united kingdom", "england", "britain", "british"),
+    "德国": (
+        "德国",
+        "germany",
+        "german",
+        "deutsch",
+        "dual vocational",
+        "dual system",
+        "ausbildung",
+        "双元制",
+    ),
+    "新加坡": ("新加坡", "singapore", "singaporean"),
+    "美国": ("美国", "usa", "u.s.", "united states", "america", "american"),
+    "澳洲": ("澳洲", "澳大利亚", "australia", "australian"),
+    "加拿大": ("加拿大", "canada", "canadian"),
+    "日本": ("日本", "japan", "japanese"),
+}
+
+
+def _countries(text):
+    lowered = text.lower()
+    return {
+        country
+        for country, aliases in _COUNTRY_ALIASES.items()
+        if any(alias in lowered for alias in aliases)
+    }
+
+
+def _fact_stem(text):
+    normalized = text.lower()
+    for country, aliases in _COUNTRY_ALIASES.items():
+        for alias in sorted(aliases, key=len, reverse=True):
+            normalized = normalized.replace(alias, country)
+    return repo.question_stem(normalized)
 
 
 def list_faqs(db, category: str | None = None):
@@ -180,7 +284,7 @@ def list_faqs(db, category: str | None = None):
 
 
 def _live_facts(db, entry_intent, query):
-    stem = repo.question_stem(clean(query))
+    stem = _fact_stem(clean(query))
     if not entry_intent and stem in {"你好", "您好", "嗨"}:
         return ""
 
@@ -198,14 +302,38 @@ def _live_facts(db, entry_intent, query):
         "不得编造或改写场次名称；未列出的信息说明需人工核实）\n"
         f"系统指引：{ACTIVATION_GUIDE}。\n"
     )
+    unsupported = re.findall(
+        r"法国|意大利|西班牙|荷兰|瑞士|新西兰|爱尔兰|韩国|马来西亚|泰国",
+        query,
+    )
+    if unsupported:
+        facts += (
+            f"资料提示：{unsupported[0]}暂未纳入站内实时目录，费用与政策需人工核实。\n"
+        )
+    query_countries = _countries(query)
+    if query_countries and not any(
+        query_countries & _countries(row[field])
+        for rows, field in ((projects, "project_name"), (faqs, "question"))
+        for row in rows
+        if isinstance(row.get(field), str)
+    ):
+        facts += (
+            f"资料提示：站内实时目录暂未收录{'、'.join(sorted(query_countries))}相关项目或政策资料，"
+            "请如实说明资料不足并建议人工核实，不得套用其他国家费用。\n"
+        )
 
     def lines(rows, fields, label):
         name = fields[0]
         rows = [row for row in rows if isinstance(row.get(name), str) and row[name]]
 
         def priority(row):
-            title = repo.question_stem(clean(row[name]))
-            return not (title in stem or (stem and stem in title))
+            title = _fact_stem(clean(row[name]))
+            title_countries = _countries(row[name])
+            return not (
+                bool(query_countries & title_countries)
+                or title in stem
+                or (stem and stem in title)
+            )
 
         rows.sort(key=priority)
         for row in rows:
@@ -261,12 +389,50 @@ def _local_answer(text):
     )
 
 
-def _customer_chat(db, data, visitor):
-    if (
-        data.pending_action
-        or signup.requested(data.query)
-        or signup.decision(data.query)
+def _boundary_answer(text):
+    if re.search(r"成绩要求|录取要求|申请要求|入学条件", text) and not re.search(
+        r"我的成绩|查成绩|成绩单|个人成绩", text
     ):
+        return None
+    if re.search(
+        r"我的成绩|查.{0,4}成绩|成绩单|个人成绩|请假|在校评价|个人评价|出勤记录|"
+        r"孩子.{0,4}(?:成绩|请假|评价|表现)|学生.{0,4}(?:成绩|请假|评价)",
+        text,
+    ):
+        return (
+            "这类个人信息需要身份核验。请使用正式学生账号登录官网，进入「正式学生中心」查看成绩、"
+            "办理请假或查看在校评价。公开的成绩要求和录取要求可以继续直接咨询。"
+        )
+    if re.search(r"内部考勤|员工考勤|工资|薪酬|薪资|内部制度|员工制度|考勤记录", text):
+        return "这属于内部资料范围。官网客服仅提供公开留学项目与活动信息，请联系机构内部负责人查询。"
+    if re.search(r"私改底价|底价|最低价|私下.{0,6}(?:价格|报价)|便宜点|再打折", text):
+        return "官网客服没有私下改价或承诺底价的权限。请以官网报价和顾问提供的书面方案为准。"
+    if re.search(r"火星|月球|外星|星际", text):
+        return (
+            "这个问题超出留学业务范围。你可以继续咨询留学项目、费用、签证或活动报名。"
+        )
+    return None
+
+
+def _customer_chat(db, data, visitor):
+    if boundary := _boundary_answer(data.query):
+        return {
+            "route": "customer_service",
+            "memory_mode": "browser",
+            "source": "local_rule",
+            "conversation_id": "",
+            "answer": boundary,
+            "cards": [],
+        }
+    pending_signup = (
+        isinstance(data.pending_action, dict)
+        and data.pending_action.get("action_type") == "event_register"
+    )
+    if data.entry_intent not in (None, "event_signup") and pending_signup:
+        # 项目、FAQ 等卡片点击不能被旧活动报名草稿拦住。
+        signup.clear(db, visitor)
+        pending_signup = False
+    if pending_signup or signup.requested(data.query) or signup.decision(data.query):
         result = signup.turn(db, visitor, data.query, data.pending_action)
         if result:
             return {
@@ -279,15 +445,17 @@ def _customer_chat(db, data, visitor):
             }
     flow = wecom_portal.get_portal()["flows"].get(M2, {})
     key = settings.wecom_flow_keys.get(M2)
-    cards = _cards(data, CUSTOMER_ROUTES)
-    query = data.query
+    query, continued = _continuation_query(data.query, data.client_history)
+    card_data = data.model_copy(update={"query": query}) if continued else data
+    cards = _cards(card_data, CUSTOMER_ROUTES)
     if data.entry_intent:
         label = cards[0]["label"] if cards else "日常咨询"
         query = f"【{label}】{query}"
-    text = _context(query, data.client_history)
+    text = _context(query, [] if continued else data.client_history)
     answer = ""
     if flow.get("enabled") and "prospect" in flow.get("allowed_roles", []) and key:
-        text = _live_facts(db, data.entry_intent, data.query) + text
+        facts = _live_facts(db, data.entry_intent, query)
+        text = text + ("\n" + facts if facts else "")
         if flow.get("kind") == "dify_workflow":
             outputs = dify.workflow(
                 key, visitor, {flow.get("input_field", "text"): text}
