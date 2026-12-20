@@ -17,6 +17,12 @@ workflow:
       selector: [env, WENHAO_NOTIFY_KEY]
       value: ''
       value_type: secret
+    - id: env-wenhao-gateway
+      name: GATEWAY_API_BASE
+      description: 业务网关基址（不带结尾 /）；默认仅同宿主机开发可用，共享 Dify 请改为容器可达的网关地址
+      selector: [env, GATEWAY_API_BASE]
+      value: http://host.docker.internal:8000
+      value_type: string
   features:
     file_upload: {enabled: false}
     opening_statement: ''
@@ -80,7 +86,7 @@ workflow:
         type: http-request
         title: 调用统一发送服务
         desc: ''
-        url: http://host.docker.internal:8000/api/wenhao/notify/send
+        url: '{{#env.GATEWAY_API_BASE#}}/api/wenhao/notify/send'
         method: post
         authorization: {type: no-auth}
         headers: |-

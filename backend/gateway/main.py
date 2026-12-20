@@ -12,6 +12,7 @@ from starlette.exceptions import HTTPException
 
 ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(ROOT / ".env")
+HOST = os.getenv("GATEWAY_HOST", "127.0.0.1")
 PORT = int(os.getenv("GATEWAY_PORT", "8000"))
 MEMBERS = ("junqin", "zenan", "lvqing", "wenhao", "junjie", "qimei")
 UPSTREAMS = {
@@ -41,7 +42,7 @@ async def http_error(request, exc):
 
 @app.get("/")
 async def home():
-    return RedirectResponse("/junqin_web/")
+    return RedirectResponse("/portal/")
 
 
 async def probe(client, url):
@@ -123,8 +124,20 @@ for directory in ("junqin_web", "wechat_app", "zenan_web"):
         ),
     )
 
+for path, directory in (
+    ("/portal", "junqin_web/portal"),
+    ("/workbench", "junqin_web/workbench"),
+    ("/arch", "junqin_web/arch"),
+):
+    app.mount(
+        path,
+        StaticFiles(
+            directory=ROOT / "frontend" / directory, html=True, check_dir=False
+        ),
+    )
+
 
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="127.0.0.1", port=PORT)
+    uvicorn.run(app, host=HOST, port=PORT)

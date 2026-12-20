@@ -12,6 +12,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 
+from backend.zenan_service.auth import bind_identity
 from backend.zenan_service.schemas.batch import (
     BatchJobCreateRequest,
     BatchRetryRequest,
@@ -33,11 +34,14 @@ def _ok(data):
 @router.post("/jobs")
 def create_job(req: BatchJobCreateRequest, request: Request):
     """按条目 JSON 创建批量任务（extract_source / evaluate_subject / generate_report）。"""
+    created_by, created_role = bind_identity(
+        getattr(request.state, "actor", None), req.created_by, req.created_role
+    )
     data = _svc(request).create_job(
         req.job_type,
         req.items,
-        created_by=req.created_by,
-        created_role=req.created_role,
+        created_by=created_by,
+        created_role=created_role,
         params=req.params,
         run_async=req.run_async,
     )
@@ -60,6 +64,9 @@ async def create_excel_job(
     ``link_lead=true`` 时，每条抽取成功后自动走 M3-12 写操作网关创建意向客户线索。
     """
     content = await file.read()
+    created_by, created_role = bind_identity(
+        getattr(request.state, "actor", None), created_by, created_role
+    )
     data = _svc(request).create_extract_job_from_excel(
         content,
         file.filename,
@@ -88,6 +95,9 @@ async def create_files_job(
 
     ``link_lead=true`` 时，每条抽取成功后自动走 M3-12 写操作网关创建意向客户线索。
     """
+    created_by, created_role = bind_identity(
+        getattr(request.state, "actor", None), created_by, created_role
+    )
     loaded: list[tuple[str, bytes]] = []
     for upload in files:
         loaded.append((upload.filename or "file", await upload.read()))

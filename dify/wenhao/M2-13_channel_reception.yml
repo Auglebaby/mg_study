@@ -17,6 +17,12 @@ workflow:
       selector: [env, WENHAO_CHATFLOW_KEY]
       value: ''
       value_type: secret
+    - id: env-wenhao-gateway
+      name: GATEWAY_API_BASE
+      description: 业务网关基址（不带结尾 /）；默认仅同宿主机开发可用，共享 Dify 请改为容器可达的网关地址
+      selector: [env, GATEWAY_API_BASE]
+      value: http://host.docker.internal:8000
+      value_type: string
   features:
     file_upload: {enabled: false}
     opening_statement: '你好，可以告诉我想了解的国家和项目。需要人工协助时，请在原咨询页点击转人工。'
@@ -71,7 +77,7 @@ workflow:
         type: http-request
         title: 验签并查询知识或登记人工接待
         desc: 按消息编号查原会话，已接待时停止自动答复
-        url: http://host.docker.internal:8000/api/wenhao/chatflow/turns
+        url: '{{#env.GATEWAY_API_BASE#}}/api/wenhao/chatflow/turns'
         method: post
         authorization: {type: no-auth}
         headers: |-

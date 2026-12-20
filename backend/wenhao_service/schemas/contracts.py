@@ -28,6 +28,14 @@ Code = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$"
 Clock = Annotated[str, StringConstraints(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")]
 Title = Annotated[str, StringConstraints(min_length=1, max_length=255)]
 Content = Annotated[str, StringConstraints(min_length=1, max_length=4000)]
+DEFAULT_TARGET_URL = "/api/wenhao/web/"
+H5_TARGET = re.compile(
+    r"/wechat_app/h5/\?view=(?:leave|feedback|scores)&id=[1-9]\d{0,19}"
+)
+QIMEI_TARGET = re.compile(
+    r"/qimei/\?view=(?:academic|chat|guardian|ops|progress|risk|workspace)"
+    r"(?:&handover_id=[1-9]\d{0,19})?"
+)
 
 
 class Input(BaseModel):
@@ -37,14 +45,32 @@ class Input(BaseModel):
 class Target(Input):
     related_type: Code | None = None
     related_id: PositiveInt | None = None
-    target_url: str = Field(default="/api/wenhao/web/", max_length=512)
+    target_url: str = Field(default=DEFAULT_TARGET_URL, max_length=512)
+
+    @field_validator("target_url", mode="before")
+    @classmethod
+    def blank_default(cls, v):
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return DEFAULT_TARGET_URL
+        return v
 
     @field_validator("target_url")
     @classmethod
     def local_only(cls, v):
-        if not re.fullmatch(r"/[a-zA-Z0-9_/-]*(?:#[a-zA-Z0-9_/-]+)?", v) or "//" in v:
+        v = v.strip()
+        if (
+            not v.startswith("/")
+            or v.startswith("//")
+            or "//" in v
+            or "\\" in v
+            or not re.fullmatch(r"[\x21-\x7e]+", v)
+        ):
             raise ValueError("请使用站内相对路径")
-        return v
+        if re.fullmatch(r"/[a-zA-Z0-9_/-]*(?:#[a-zA-Z0-9_/-]+)?", v):
+            return v
+        if H5_TARGET.fullmatch(v) or QIMEI_TARGET.fullmatch(v):
+            return v
+        raise ValueError("请使用站内相对路径或已登记的站内 H5 路由")
 
 
 class Notice(Target):

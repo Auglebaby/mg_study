@@ -8,6 +8,7 @@ from urllib.parse import quote_plus
 
 SERVICE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SERVICE_DIR.parents[1]
+DEFAULT_CORS_ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173")
 
 
 def _load_env_file(path: Path) -> None:
@@ -54,19 +55,41 @@ def _env_bool(name: str, default: bool) -> bool:
     return default
 
 
+def _cors_origins(raw: str) -> tuple[str, ...]:
+    """逗号分隔的精确 Origin 白名单；拒绝通配符和非 HTTP(S) 值。"""
+    origins: list[str] = []
+    for item in raw.split(","):
+        origin = item.strip().rstrip("/")
+        if not origin.startswith(("http://", "https://")) or "*" in origin:
+            continue
+        if origin not in origins:
+            origins.append(origin)
+    return tuple(origins) or DEFAULT_CORS_ORIGINS
+
+
 @dataclass
 class Settings:
     service_name: str = "zenan_service"
     service_version: str = "0.1.0"
     port: int = 8002
     mock_base_services: bool = True
+    # 业务接口默认必须携带共享登录态的 X-Session-Token；仅隔离演示/旧单测可关。
+    auth_required: bool = True
+    # 精确的浏览器 Origin 白名单，禁止 "*"。
+    cors_origins: tuple[str, ...] = DEFAULT_CORS_ORIGINS
 
     # 数据库（与 lvqing 共用 education_service；不可用时默认降级本地 SQLite 便于自测）
     database_url: str = ""
     db_fallback_to_sqlite: bool = True
     data_dir: Path = field(default_factory=lambda: SERVICE_DIR / "data")
 
-    # Dify 共享实例（审计模型走 Dify 工作流，不由本服务直连大模型）
+    # 独立审计走俊杰 M0-04 /api/junjie/audit/check；正式模式必须取得审计日志编号。
+    # 以下 Dify 配置仅保留给抽取/润色等其他工作流及旧版客户端兼容，不再是正式审计出口。
+    junjie_audit_url: str = "http://127.0.0.1:8005/api/junjie/audit/check"
+    # 俊杰 M0-04 要求的可选服务间凭证头 X-Audit-Token；为空时不发该头（对方会阻断，不会放行）。
+    junjie_audit_token: str = ""
+
+    # Dify 共享实例（抽取、润色、规则草案等工作流）
     dify_base_url: str = ""
     dify_api_key: str = ""
     audit_app_name: str = "EX-01_audit_review"
@@ -155,6 +178,18 @@ class Settings:
         return cls(
             port=_env_int("ZENAN_PORT", 8002),
             mock_base_services=_env_bool("MOCK_BASE_SERVICES", True),
+            auth_required=_env_bool("ZENAN_AUTH_REQUIRED", True),
+            cors_origins=_cors_origins(_env_str("ZENAN_CORS_ORIGINS", ",".join(DEFAULT_CORS_ORIGINS))),
+            junjie_audit_url=(
+                _env_str("ZENAN_JUNJIE_AUDIT_URL")
+                or _env_str("JUNJIE_AUDIT_URL")
+                or f"http://127.0.0.1:{_env_str('JUNJIE_PORT', '8005')}/api/junjie/audit/check"
+            ),
+            junjie_audit_token=(
+                _env_str("ZENAN_JUNJIE_AUDIT_TOKEN")
+                or _env_str("JUNJIE_AUDIT_TOKEN")
+                or _env_str("AUDIT_SERVICE_TOKEN")
+            ),
             database_url=database_url,
             db_fallback_to_sqlite=_env_bool("ZENAN_DB_FALLBACK", True),
             data_dir=Path(_env_str("ZENAN_DATA_DIR", str(SERVICE_DIR / "data"))),

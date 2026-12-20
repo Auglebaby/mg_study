@@ -66,12 +66,37 @@ def test_access_validation_preview(env):
     assert c.post(P + "reminders/run", headers=k["NOTIFY"], json={}).status_code == 401
     for bad in [
         {"target_url": "//other"},
+        {"target_url": "https://evil.example/x"},
+        {"target_url": "/wechat_app/h5/?view=leave&id=abc"},
+        {"target_url": "/wechat_app/h5/?view=unknown&id=1"},
+        {"target_url": "/wechat_app/h5/?view=leave&id=1&next=/x"},
+        {"target_url": "/qimei/?view=unknown"},
+        {"target_url": "/api/wenhao/web/?x=1"},
         {"channels": ["bad"]},
         {"title": " "},
         {"priority": "urgent"},
     ]:
         r = c.post(P + "notify/send", headers=k["SERVICE"], json=NOTICE | bad)
         assert r.status_code == 422 and r.json()["data"] is None
+    for i, url in enumerate(
+        [
+            "/api/wenhao/web/#todos",
+            "/workbench/#leave/1001",
+            "/wechat_app/h5/?view=leave&id=1001",
+            "/wechat_app/h5/?view=feedback&id=12",
+            "/wechat_app/h5/?view=scores&id=8",
+            "/qimei/?view=progress",
+            "/qimei/?view=risk&handover_id=9",
+            "",
+            None,
+        ]
+    ):
+        r = c.post(
+            P + "notify/send",
+            headers=k["SERVICE"],
+            json=NOTICE | {"idempotency_key": f"url-{i}", "target_url": url},
+        )
+        assert r.status_code == 200 and r.json()["code"] == 0, r.text
     data(c.put(P + "rules", headers=ADMIN, json=RULE))
     assert not data(c.get(P + "settings", headers=ADMIN))["rules"]
 
@@ -304,9 +329,14 @@ def test_dify_contract(env, notice):
     )
     req = call(1, **start)
     http = nodes[2]["data"]
-    assert workflow["environment_variables"][0]["name"] in http["headers"]
+    envs = {v["name"]: v for v in workflow["environment_variables"]}
+    assert envs["GATEWAY_API_BASE"]["value"].startswith("http://host.docker.internal:8000")
+    assert ("WENHAO_NOTIFY_KEY" if notice else "WENHAO_REMINDER_KEY") in http["headers"]
+    assert http["url"].startswith(
+        "{{#env.GATEWAY_API_BASE#}}/api/wenhao/"
+    ), http["url"]
     response = c.post(
-        http["url"].split(":8000")[1],
+        http["url"].split("}}", 1)[1],
         json=json.loads(req["request"]),
         headers=k["NOTIFY" if notice else "REMINDER"],
     )
