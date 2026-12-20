@@ -234,3 +234,84 @@ def test_resolution_does_not_claim_failed_notification(client, headers, monkeypa
         json={"version": 2, "status": "resolved", "solution": "已安排接机"},
     ).json()["data"]
     assert result["status"] == "resolved" and not result["is_notified"]
+
+
+def test_chat_confirmation_and_rejection_audit(client, headers, monkeypatch):
+    student, teacher = headers("student"), headers("team_leader")
+    check = Mock(wraps=business.audit)
+    monkeypatch.setattr(business, "audit", check)
+    endpoint = "/api/junqin/internal/dify/execute"
+
+    def command(who, action, params=None):
+        return client.post(
+            endpoint,
+            headers=who,
+            json={
+                "query": "确认" if action == "confirm" else "请假",
+                "action": action,
+                "params": params or {},
+            },
+        )
+
+    assert command(student, "leave_create", FORM).is_success
+    check.assert_not_called()
+    result = command(student, "confirm").json()["data"]["answer"]
+    item = int(result.split("#")[1].rstrip("。"))
+    assert check.call_args.kwargs["confirmed"]
+    assert command(student, "confirm").status_code == 409
+    assert command(
+        teacher,
+        "leave_preview",
+        {"id": item, "status": "rejected", "approval_comment": "请补交证明"},
+    ).is_success
+    assert command(teacher, "confirm").is_success
+    assert check.call_args.args[3] == "reject"
+    assert check.call_args.args[4]["before"] == {"status": "pending"}
+    assert command(teacher, "confirm").status_code == 409
+    assert check.call_count == 2
+    with transaction() as db:
+        assert (
+            db.execute(
+                "SELECT id FROM notification_log WHERE related_type=%s AND related_id=%s",
+                (LEAVE, item),
+            )
+            == 2
+        )
+
+
+def test_unmigrated_leave_blocks_before_audit(monkeypatch):
+    db = Mock()
+    db.fetchone.return_value = {
+        "Type": "enum('pending','approved','rejected','cancelled')"
+    }
+    monkeypatch.setattr(business, "load", Mock(return_value={"status": "approved"}))
+    check = Mock()
+    notice = Mock()
+    monkeypatch.setattr(business, "audit", check)
+    monkeypatch.setattr(business, "inform", notice)
+    with pytest.raises(business.HTTPException, match="尚未开通销假") as error:
+        business.leave_end(db, {"role_code": "student"}, 12, Mock(version=2), False)
+    assert error.value.status_code == 409
+    check.assert_not_called()
+    notice.assert_not_called()
+
+
+def test_chat_cancel_reason_survives_preview(client, headers):
+    student = headers("student")
+    item = client.post(PATH, headers=student, json=FORM).json()["data"]["id"]
+    endpoint = "/api/junqin/internal/dify/execute"
+    draft = client.post(
+        endpoint,
+        headers=student,
+        json={
+            "query": f"撤销请假单{item}，取消事由是交通卡已找回",
+            "action": "leave_cancel",
+            "params": {"id": item},
+        },
+    ).json()["data"]
+    assert "交通卡已找回" in draft["answer"]
+    assert client.post(
+        endpoint, headers=student, json={"action": "confirm", "query": "确认"}
+    ).is_success
+    row = client.get(f"{PATH}/{item}", headers=student).json()["data"]
+    assert row["cancel_reason"] == "交通卡已找回"

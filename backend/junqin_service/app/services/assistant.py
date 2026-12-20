@@ -111,7 +111,9 @@ def confirm(db, user, token):
     model, op, _ = UPDATES[action]
     data = model(**params)
     if action.startswith("leave_"):
-        return business.leave_end(db, user, item_id, data, op == "cancel", confirmed=True)
+        return business.leave_end(
+            db, user, item_id, data, op == "cancel", confirmed=True
+        )
     return business.ticket_change(db, user, item_id, data, op, confirmed=True)
 
 
@@ -181,6 +183,11 @@ def execute(db, user, token, action, params, query):
             raise HTTPException(403, "只可处理已升级工单")
     else:
         require(user, "student", "admin")
+    if action == "leave_cancel" and not args.get("cancel_reason"):
+        # 学生工作流的撤销槽位只传单号，显式事由仍在原句中。展示后再确认。
+        reason = re.search(r"(?:撤销|取消)(?:事由|原因)\s*[是为：:]\s*(.+)", query)
+        if reason:
+            args["cancel_reason"] = reason[1].strip()
     model, _, title = UPDATES[action]
     return draft(db, token, action, item_id, model(**args), f"{title} #{item_id}")
 

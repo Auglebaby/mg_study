@@ -195,7 +195,11 @@ def review(db, user, session, table, item_id, data, *, draft=False, chat=False):
         if table == LEAVE
         else {"course_name": row["course_name"], "score": str(row["score"])}
     )
-    audit(db, user, table, action, payload, item_id, confirmed=True, invalid=invalid)
+    # 预览统一绑定 approve，审计需区分批准和驳回。
+    audit_action = "reject" if table == LEAVE and data.status == "rejected" else action
+    audit(
+        db, user, table, audit_action, payload, item_id, confirmed=True, invalid=invalid
+    )
     if table == LEAVE:
         repo.change(
             db,
@@ -241,14 +245,29 @@ def leave_end(db, user, item_id, data, cancel, *, confirmed=False):
     require(user, "student", "admin")
     row = load(db, user, LEAVE, item_id, data.version)
     expected, target = ("pending", "cancelled") if cancel else ("approved", "returned")
+    if not cancel and row["status"] == expected:
+        # 团队基线的四值枚举尚未迁移时，即使非严格 SQL 模式也不能写入空状态。
+        db.execute("SHOW COLUMNS FROM student_admin_service LIKE 'status'")
+        column_type = db.fetchone()["Type"].lower()
+        if column_type.startswith("enum(") and "'returned'" not in column_type:
+            raise HTTPException(409, "当前数据库尚未开通销假，请联系管理员核对状态枚举")
+    extra = {"cancel_reason": data.cancel_reason} if cancel else {"return_time": now()}
+    payload = data.model_dump()
+    if not cancel:
+        payload["return_time"] = extra["return_time"].isoformat()
     audit(
         db,
         user,
         LEAVE,
         target,
         {
-            **data.model_dump(),
-            "before": {"status": row["status"]},
+            **payload,
+            "before": {
+                "status": row["status"],
+                "approval_time": row["approval_time"].isoformat()
+                if row["approval_time"]
+                else None,
+            },
             "status": target,
             "required_status": expected,
             "operation": (
@@ -261,7 +280,6 @@ def leave_end(db, user, item_id, data, cancel, *, confirmed=False):
         confirmed=confirmed,
         invalid="" if row["status"] == expected else "当前状态不支持此操作",
     )
-    extra = {"cancel_reason": data.cancel_reason} if cancel else {"return_time": now()}
     repo.change(db, LEAVE, row, dict(status=target, **extra))
     repo.finish_todo(db, LEAVE, item_id, cancel)
     inform(
