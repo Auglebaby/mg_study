@@ -158,7 +158,7 @@ python backend/lvqing_service/scripts/seed_demo.py
 python -m pytest backend/lvqing_service/tests -q
 ```
 
-最近一次在 Python 3.11 `(s_py311)` 环境完整回归：80 个用例通过。
+最近一次在 Python 3.11 `(s_py311)` 环境完整回归：91 个用例通过。
 覆盖：健康检查/OpenAPI、模型列表与调用、场景配置、监控告警、意图识别（含指代/多意图）、
 知识库入库/检索/问答/重建索引、多轮对话（推荐/报名/脱敏/转人工/危机）、项目查询推荐、
 活动报名取消与校验、工单与线索（含脱敏）。

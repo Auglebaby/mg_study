@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Dict, List
 
 from sqlalchemy.orm import Session
@@ -12,6 +13,20 @@ from .slot_service import clarify_question, missing_for_recommend
 logger = logging.getLogger("lvqing.recommend")
 
 DISCLAIMER = "以上建议仅供参考，最终录取、签证与费用以院校及官方最新政策为准。"
+SCHEDULE_MARKERS = (
+    "入学时间",
+    "开学时间",
+    "招生时间",
+    "申请时间",
+    "招生季",
+    "申请季",
+    "入学",
+    "开学",
+    "招生",
+    "开课",
+    "开班",
+    "入读",
+)
 COUNTRY_ALIASES = {
     "澳大利亚": ("澳大利亚", "澳洲"),
     "澳洲": ("澳洲", "澳大利亚"),
@@ -20,6 +35,34 @@ COUNTRY_ALIASES = {
 
 def _norm_target(text: str) -> str:
     return (text or "").replace("应往届", "").replace("毕业生", "").replace("毕业", "")
+
+
+def _timeline_matches(timeline: str, project_text: str) -> bool:
+    requested = (timeline or "").strip().casefold()
+    available = (project_text or "").casefold()
+    if not requested or not available:
+        return False
+    if not any(marker in available for marker in SCHEDULE_MARKERS):
+        return False
+
+    year = re.search(r"20\d{2}", requested)
+    season = next((term for term in ("春", "夏", "秋", "冬") if term in requested), None)
+    if year:
+        if season is None:
+            return year.group(0) in available
+        year_season = re.compile(
+            rf"(?:{year.group(0)}.{{0,12}}{season}|{season}.{{0,12}}{year.group(0)})"
+        )
+        return bool(year_season.search(available))
+    if season:
+        return season in available
+
+    if any(term in requested for term in ("尽快", "越快越好", "马上", "近期", "下个月")):
+        return any(
+            term in available
+            for term in ("尽快", "越快越好", "马上", "近期", "下个月")
+        )
+    return requested in available
 
 
 def recommend(
@@ -85,20 +128,24 @@ def recommend(
                 score += 0.15
                 reasons.append(f"与您的专业方向「{major}」相关")
             else:
-                reasons.append(f"可进一步了解该项目是否接受「{major}」背景")
+                risks.append(f"项目资料未明确提到「{major}」方向，建议向顾问确认匹配度")
 
         price = float(row.price) if row.price is not None else None
-        if budget_max is not None and price is not None:
-            if price <= float(budget_max):
+        if budget_max is not None:
+            if price is None:
+                risks.append("项目资料未标明总费用，暂无法核对是否符合预算")
+            elif price <= float(budget_max):
                 score += 0.15
                 reasons.append(f"总费用约 {int(price):,} 元，在预算范围内")
             else:
                 continue  # 超出预算，不推荐
 
         if timeline:
-            if any(t in text for t in ("本科", "硕士", "语言", "预科")) or "尽快" in timeline:
+            if _timeline_matches(timeline, text):
                 score += 0.05
-                reasons.append(f"时间线（{timeline}）可纳入近期规划")
+                reasons.append(f"项目资料注明「{timeline}」相关时间安排")
+            else:
+                risks.append(f"项目资料未注明与「{timeline}」匹配的招生时间，需向顾问确认")
 
         if score <= 0:
             continue
