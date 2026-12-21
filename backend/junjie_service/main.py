@@ -19,7 +19,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from common import CODE_INTERNAL, CODE_PARAM, fail, ok
 from config import Settings, load_settings
 from db import ping_database
+from routers.assistant import router as assistant_router
 from routers.audit import router as audit_router
+from routers.daily_report import router as daily_report_router
 from routers.org import router as org_router
 from routers.report import router as report_router
 from routers.report_ext import router as report_ext_router
@@ -74,6 +76,8 @@ app = FastAPI(
 app.include_router(org_router, prefix="/api/junjie")
 app.include_router(audit_router, prefix="/api/junjie")
 app.include_router(report_router, prefix="/api/junjie")
+app.include_router(daily_report_router, prefix="/api/junjie")
+app.include_router(assistant_router, prefix="/api/junjie")
 app.include_router(report_ext_router, prefix="/api/junjie")
 
 # 俊杰前端与工作台扩展作为同源静态资源由本服务托管，不代理或改写其他成员的服务。

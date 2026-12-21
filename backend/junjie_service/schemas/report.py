@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
 
 REPORT_TYPES = (
     "customer_ops",
@@ -81,6 +81,31 @@ class ReportPreviewRequest(BaseModel):
         description="数据范围（sys_organization.org_name）；当前 daily_summary 仅支持全公司（不传）",
     )
     template_config: TemplateConfig | None = Field(default=None)
+
+
+class DailyReportSaveRequest(BaseModel):
+    """员工本人日报的草稿/确认提交载荷；身份与状态只由服务端决定。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    content: StrictStr = Field(
+        ..., min_length=1, max_length=4000, description="今日完成的工作，至少 1 条，每行一项"
+    )
+    risks: StrictStr = Field(
+        default="", max_length=4000, description="问题与风险，每行一项；没有可留空"
+    )
+    next_plan: StrictStr = Field(
+        default="", max_length=4000, description="明日计划，每行一项；没有可留空"
+    )
+    expected_update_time: StrictStr | None = Field(
+        default=None, max_length=128, description="编辑已有记录时必填；取自最近一次保存返回的不透明 update_time 修订值"
+    )
+
+
+class OnboardingChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: StrictStr = Field(..., min_length=1, max_length=1000, description="希望向入职指引询问的问题")
 
 
 class ScheduleCreateRequest(BaseModel):

@@ -1,4 +1,8 @@
 import { el, button, field, mask, stamp, ledger, load } from './ui.js'
+import {
+  ensureGuideStyle, GUIDE_PROMPTS, guideFailureMessage, isOnboardingIntent,
+  ONBOARDING_CHAT_PATH, validateOnboardingResult
+} from '/api/junjie/ui/integration/onboarding-guide.js'
 export { manage } from './manage.js'
 
 const todoLabels = {
@@ -9,6 +13,15 @@ const priorities = { low: '低', medium: '中', normal: '普通', high: '高', u
 const leadStages = { new: '新线索', contacting: '跟进中', qualified: '有意向', signed: '已签约', lost: '已流失' }
 const empty = text => el('p', 'empty', text)
 const label = (names, key, fallback = '—') => Object.hasOwn(names, key) ? names[key] : fallback
+const shanghaiDate = (now = new Date()) => new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'
+}).format(now)
+function dailyEntry(text) {
+  const link = el('a', 'jump jj-daily-entry', text)
+  link.href = '#daily/' + shanghaiDate()
+  link.dataset.action = 'daily.open'
+  return link
+}
 
 // 只接受完整登记路径，不拼接任意查询参数，也不携带工作台凭据。
 function target(path, ctx) {
@@ -31,7 +44,8 @@ function todoList(items, ctx) {
     }
     return [
       label(todoLabels, item.todo_type, '其他事项'),
-      el('div', '', el('strong', '', mask(item.title)), target(item.target_url, ctx)),
+      el('div', '', el('strong', '', mask(item.title)), target(item.target_url, ctx),
+        item.todo_type === 'report_remind' ? dailyEntry('填写日报') : null),
       el('span', item.overdue ? 'danger' : '', stamp(item.due_time)),
       label(priorities, item.priority),
       item.overdue ? el('strong', 'danger', '已逾期') : item.status === 'in_progress' ? '处理中' : '待处理'
@@ -46,7 +60,7 @@ export function today(root, ctx) {
   const messages = el('div')
   const notice = el('p', 'notice')
   notice.role = 'status'
-  root.append(el('div', 'spread', counts, button('刷新', refresh)), notice,
+  root.append(el('div', 'spread', counts, el('div', 'row', dailyEntry('填写今日日报'), button('刷新', refresh))), notice,
     el('section', 'stack', el('h2', '', '待办事项'), todos),
     el('section', 'stack', el('h2', '', '站内消息'), messages))
 
@@ -91,6 +105,7 @@ export function today(root, ctx) {
 
 export function assistant(root, ctx) {
   const { chat } = ctx
+  ensureGuideStyle()
   const history = el('div', 'transcript')
   history.role = 'log'
   history.setAttribute('aria-label', '对话记录')
@@ -122,28 +137,73 @@ export function assistant(root, ctx) {
   })
   const form = el('form', 'stack')
   const prompts = el('div', 'row prompts')
+  const modeHint = el('span', 'muted')
+  const modeBar = el('div', 'guide-switch')
+  modeBar.setAttribute('role', 'group')
+  modeBar.setAttribute('aria-label', '企业助手提问模式')
+  const modeButtons = new Map()
+  for (const [value, title] of [['general', '企业通用助手'], ['guide', '新人入职指引']]) {
+    const control = button(title, () => {
+      if (send.disabled) return
+      chat.guideMode = value === 'guide'
+      paintPrompts()
+      notice.replaceChildren()
+    }, 'assistant.mode', 'guide-mode')
+    control.dataset.mode = value
+    control.setAttribute('aria-pressed', 'false')
+    modeButtons.set(value, control)
+    modeBar.append(control)
+  }
+  modeBar.append(modeHint)
   const questions = [
     ['feedback.view', '待处理工单'], ['feedback.view', '查看工单'],
     ['leave.view', ['team_leader', 'admin'].includes(ctx.role) && ctx.can('leave.approve')
       ? '待审请假' : '查看请假记录'],
     ['score.view', '查询学生成绩']
   ]
-  for (const [permission, question] of questions) {
-    if (ctx.can(permission)) prompts.append(button(question, () => {
-      input.value = question
-      form.requestSubmit()
-    }))
+  function paintPrompts() {
+    const guide = chat.guideMode === true
+    for (const [value, control] of modeButtons) control.setAttribute('aria-pressed', String((value === 'guide') === guide))
+    modeHint.textContent = guide ? '仅查询公司新人指南：不提交日报、不办理入职手续、不创建工单。' : '通用业务助手；输入明确的新人入职问题会自动转交入职指引。'
+    prompts.replaceChildren()
+    if (guide) {
+      for (const question of GUIDE_PROMPTS) prompts.append(button(question, () => ask(question, true)))
+      return
+    }
+    for (const [permission, question] of questions) {
+      if (ctx.can(permission)) prompts.append(button(question, () => {
+        input.value = question
+        form.requestSubmit()
+      }))
+    }
   }
-  form.append(el('div', 'spread chat-tools', prompts, clear), history, field('向企业助手提问', input),
+  form.append(el('div', 'spread chat-tools', prompts, clear), modeBar, history, field('向企业助手提问', input),
     el('div', 'spread', notice, send))
   root.append(form)
 
   function render() {
     history.replaceChildren()
-    for (const { query, answer, source } of chat.turns) {
-      history.append(el('p', 'question', query),
-        el('div', 'reply', el('span', source === 'dify' ? 'source' : 'source local',
-          source === 'dify' ? 'Dify' : '本地规则'), el('p', '', answer)))
+    for (const turn of chat.turns) {
+      const { query, answer, source } = turn
+      const guide = source === 'onboarding_guide'
+      const badge = guide ? 'source guide' : source === 'dify' ? 'source' : 'source local'
+      const badgeText = guide ? '新人入职指引' : source === 'dify' ? 'Dify' : '本地规则'
+      const reply = el('div', 'reply', el('span', badge, badgeText), el('p', '', answer))
+      if (guide) {
+        const citations = Array.isArray(turn.citations) ? turn.citations : []
+        const box = el('div', 'guide-citations', el('strong', '', '引用来源'))
+        box.append(citations.length ? el('ul', '', ...citations.map(item => el('li', '', mask(item))))
+          : el('p', '', '本次回答未提供引用来源。'))
+        reply.append(box)
+        if (turn.need_human_handoff === true) {
+          const handoff = el('div', 'guide-handoff')
+          handoff.setAttribute('role', 'note')
+          handoff.append(el('strong', '', '建议转人工'),
+            el('p', '', mask(turn.handoff_summary) || '未提供转人工摘要，请联系人工确认。'))
+          reply.append(handoff)
+        }
+      }
+      history.append(el('p', 'question', query), reply)
     }
     if (chat.pending?.stage === 'awaiting_confirm') {
       const controls = el('div', 'row')
@@ -156,9 +216,12 @@ export function assistant(root, ctx) {
       }
       history.lastElementChild.append(controls)
     }
-    if (!chat.turns.length) history.append(empty('选择常用问题，或在下方输入你的问题。'))
+    if (!chat.turns.length) history.append(empty(chat.guideMode === true
+      ? '选择新人入职指引问题，或在下方输入问题。'
+      : '选择常用问题，或在下方输入你的问题。'))
     history.scrollTop = history.scrollHeight
   }
+  paintPrompts()
   render()
   input.onkeydown = event => {
     if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) {
@@ -166,17 +229,35 @@ export function assistant(root, ctx) {
       form.requestSubmit()
     }
   }
-  form.onsubmit = async event => {
-    event.preventDefault()
+  async function ask(rawQuery, guideRequested) {
     if (send.disabled) return
-    const query = input.value.trim()
+    const query = String(rawQuery ?? '').trim()
     if (!query) {
       notice.textContent = '请先输入问题。'
       return input.focus()
     }
+    const guide = guideRequested || isOnboardingIntent(query)
+    if (guide && chat.guideMode !== true) {
+      chat.guideMode = true
+      paintPrompts()
+    }
     for (const control of form.elements) control.disabled = true
-    notice.textContent = '正在等待回复…'
+    notice.textContent = guide ? '正在查阅已发布的新人入职指引…' : '正在等待回复…'
     try {
+      if (guide) {
+        const raw = await ctx.api(ONBOARDING_CHAT_PATH, { body: { query } })
+        if (ctx.signal.aborted) return
+        const result = validateOnboardingResult(raw)
+        chat.turns.push({
+          query: mask(query), answer: mask(result.answer), source: 'onboarding_guide',
+          citations: result.citations.map(mask), need_human_handoff: result.need_human_handoff,
+          handoff_summary: mask(result.handoff_summary)
+        })
+        input.value = ''
+        notice.replaceChildren()
+        render()
+        return
+      }
       const result = await ctx.api('/api/junqin/dify/chat', { body: { query, conversation_id: chat.conversation, pending_action: chat.pending } })
       if (ctx.signal.aborted) return
       if (!result?.answer) throw new Error('未收到回复，请先核实办理结果。')
@@ -191,11 +272,15 @@ export function assistant(root, ctx) {
         chat.pending = null
         render()
       }
-      if (!ctx.signal.aborted) notice.replaceChildren(el('span', 'danger', error.message))
+      if (!ctx.signal.aborted) notice.replaceChildren(el('span', 'danger', guide ? guideFailureMessage(error) : error.message))
     } finally {
       for (const control of form.elements) control.disabled = false
       if (!ctx.signal.aborted) input.focus()
     }
+  }
+  form.onsubmit = event => {
+    event.preventDefault()
+    return ask(input.value, chat.guideMode === true)
   }
 }
 

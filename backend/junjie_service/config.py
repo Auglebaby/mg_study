@@ -63,6 +63,11 @@ class Settings:
     dify_m5_08_api_url: str = ""
     dify_m5_08_api_key: str = ""
     dify_m5_08_timeout_seconds: float = 45.0
+    # M3-07 新人入职指引：只读知识问答，凭据仅在服务端；未配置时明确拒绝。
+    dify_m3_07_base_url: str = ""
+    dify_m3_07_api_key: str = ""
+    dify_m3_07_timeout_seconds: float = 60.0
+    dify_m3_07_insecure_tls: bool = False
     # M0-04 independent audit. Credentials stay server-side; the caller never
     # chooses which audit model is used.
     audit_service_token: str = ""
@@ -125,6 +130,10 @@ def load_settings() -> Settings:
         dify_m5_08_api_url=os.getenv("DIFY_M5_08_API_URL", "").strip(),
         dify_m5_08_api_key=os.getenv("DIFY_M5_08_API_KEY", "").strip(),
         dify_m5_08_timeout_seconds=_env_float("DIFY_M5_08_TIMEOUT_SECONDS", 45.0),
+        dify_m3_07_base_url=os.getenv("DIFY_M3_07_BASE_URL", "").strip(),
+        dify_m3_07_api_key=os.getenv("DIFY_M3_07_API_KEY", "").strip(),
+        dify_m3_07_timeout_seconds=_env_float("DIFY_M3_07_TIMEOUT_SECONDS", 60.0),
+        dify_m3_07_insecure_tls=_env_bool("DIFY_M3_07_INSECURE_TLS", False),
         audit_service_token=os.getenv("AUDIT_SERVICE_TOKEN", "").strip(),
         audit_dify_base_url=os.getenv("AUDIT_DIFY_BASE_URL", "").strip(),
         audit_dify_api_key=os.getenv("AUDIT_DIFY_API_KEY", "").strip(),

@@ -8,6 +8,7 @@ import { today, assistant, manage, leads, org, integration } from './modules.js'
 const icons = {
   lifecycle: 'M4 3h16v18H4zM8 3v18M11 8h6m-6 4h6',
   today: 'M3 5h18v16H3zM7 3v4m10-4v4M3 10h18M7 14h3m4 0h3M7 17h3',
+  daily: 'M5 3h14v18H5zM8 3v3m8-3v3M8 10h8M8 14h8M8 18h5',
   assistant: 'M4 4h16q2 0 2 2v10q0 2-2 2H9l-6 4v-4q-1 0-1-2V6q0-2 2-2ZM7 9h10M7 13h6',
   manage: 'M2 9l10-5 10 5-10 5zM6 11v6q6 4 12 0v-6M22 9v7',
   leads: 'M3 5h18v15H3zM14 10h4m-4 4h3M6 16q3-5 6 0M11 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0',
@@ -34,6 +35,23 @@ async function junjieReports(root, ctx) {
   }
 }
 
+// 俊杰员工日报：真实读写只由俊杰后端校验，工作台只提供菜单、今日入口与会话转发。
+async function junjieDaily(root, ctx) {
+  root.replaceChildren(el('p', 'muted', '正在加载员工日报…'))
+  try {
+    const { dailyReports } = await import('/api/junjie/ui/integration/daily-report.js')
+    if (ctx.signal.aborted) return
+    root.replaceChildren()
+    dailyReports(root, ctx)
+  } catch (error) {
+    if (ctx.signal.aborted) return
+    const retry = el('button', '', '重新加载')
+    retry.type = 'button'
+    retry.addEventListener('click', () => location.reload())
+    root.replaceChildren(el('p', 'notice', '员工日报入口暂不可用，请确认俊杰服务已启动后刷新重试。'), retry)
+  }
+}
+
 function navLink(key, label, active, action) {
   const link = el('a', '', label)
   link.href = '#' + key
@@ -57,6 +75,7 @@ function enter(profile) {
   const has = code => profile.visible_modules.includes(code)
   const pages = [
     ['today', '今日待办与消息', today],
+    ['admin', 'manager', 'team_leader', 'employee'].includes(profile.role_code) && ['daily', '员工日报', junjieDaily],
     can('assistant.chat') && ['assistant', '企业助手', assistant, 'assistant.chat'],
     has('manage') && ['manage', '学生综管', manage],
     has('manage') && ['employee','team_leader','manager','admin'].includes(profile.role_code) &&
@@ -85,7 +104,8 @@ function enter(profile) {
     const [key, requested, ...extra] = location.hash.slice(1).split('/')
     const match = pages.find(([id]) => id === key)
     const valid = match && !extra.length && (requested === undefined ||
-      (key === 'manage' && tabs.some(([id]) => id === requested)))
+      (key === 'manage' && tabs.some(([id]) => id === requested)) ||
+      (key === 'daily' && /^\d{4}-\d{2}-\d{2}$/.test(requested)))
     const [page, label, render] = valid ? match : pages[0]
     if (!valid) history.replaceState(null, '', '#' + page)
     const tab = page === 'manage' ? requested || tabs[0][0] : null
@@ -122,7 +142,8 @@ function enter(profile) {
       }
     }
     render(root, { api: request, can, tab, signal, chat, role: profile.role_code, userId: profile.user_id,
-      allowsTab: id => has('manage') && tabs.some(([name]) => name === id) })
+      allowsTab: id => has('manage') && tabs.some(([name]) => name === id),
+      requested: page === 'daily' ? requested : undefined })
   }
 
   window.addEventListener('hashchange', route, { signal: session })
