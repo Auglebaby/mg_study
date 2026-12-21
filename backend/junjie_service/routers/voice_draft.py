@@ -8,10 +8,11 @@ from common import fail, ok
 from config import Settings
 from deps import get_settings
 from routers.report import get_report_actor
-from schemas.closure import VoiceDraftRequest
+from schemas.closure import DailyAnalysisRequest, VoiceDraftRequest
 from services.report_permissions import Actor
 from services.report_service import ReportServiceError
 from services.voice_draft import MAX_AUDIO_BYTES, asr_unavailable, build_voice_draft, transcribe_audio
+from services.daily_analysis import build_daily_analysis
 
 logger = logging.getLogger("junjie.voice_draft")
 router = APIRouter(prefix="/daily-reports", tags=["M3-04 口述日报草稿"])
@@ -32,6 +33,17 @@ def text_to_draft(payload: VoiceDraftRequest, settings: Settings = Depends(get_s
     except Exception as exc:  # noqa: BLE001
         logger.error("voice draft failed: %s", type(exc).__name__)
         return JSONResponse(status_code=500, content=fail(5000, "口述整理暂不可用，请稍后重试"))
+
+
+@router.post("/me/ai-analyze", summary="对当前输入的日报作真实模型分析；只读、不保存、不提交")
+def analyze_daily(payload: DailyAnalysisRequest, settings: Settings = Depends(get_settings), actor: Actor = Depends(get_report_actor)):
+    try:
+        return ok(build_daily_analysis(settings, actor, payload.text, payload.report_date))
+    except ReportServiceError as exc:
+        return _fail(exc, "日报 AI 分析暂不可用")
+    except Exception as exc:  # noqa: BLE001
+        logger.error("daily analysis failed: %s", type(exc).__name__)
+        return JSONResponse(status_code=500, content=fail(5000, "日报 AI 分析暂不可用，请稍后重试"))
 
 
 @router.post("/me/ai/transcribe", summary="上传单个短音频，由俊杰自有客户端调用真实语音转写；不改写日报")

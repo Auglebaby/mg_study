@@ -34,7 +34,7 @@ MAX_PLAN_LINE = 1000
 MAX_RISK_LINE = 500
 _BAD_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 COLUMNS = """
-id, employee_id, report_date, raw_content, content, key_progress, risks,
+id, employee_id, report_date, raw_content, structured_sections, content, key_progress, risks,
 next_plan, status, create_time, update_time
 """
 
@@ -100,6 +100,39 @@ def _parse_lines(raw: str, label: str, *, required: bool, max_chars: int) -> lis
 
 def normalize_daily_payload(payload: Any) -> dict[str, Any]:
     """按白名单取文本并规范化；拒绝控制字符，行数与单行长度有上限。"""
+    raw_text = getattr(payload, "raw_text", None)
+    if raw_text is not None:
+        if not isinstance(raw_text, str):
+            raise ReportServiceError(CODE_PARAM, "日报原文必须是文本")
+        if str(getattr(payload, "content", "") or "").strip() or str(getattr(payload, "risks", "") or "").strip() or str(getattr(payload, "next_plan", "") or "").strip():
+            raise ReportServiceError(CODE_PARAM, "单框日报与旧版分栏不能混用")
+        text = raw_text.replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not text:
+            raise ReportServiceError(CODE_PARAM, "请填写日报原文")
+        if len(text) > 4000:
+            raise ReportServiceError(CODE_PARAM, "日报原文不能超过 4000 字")
+        if _BAD_CONTROL.search(text):
+            raise ReportServiceError(CODE_PARAM, "日报原文含非法控制字符")
+        structured = None
+        if getattr(payload, "structured_sections", None) is not None:
+            from services.voice_draft import normalize_draft
+
+            try:
+                structured = normalize_draft(json.dumps(payload.structured_sections, ensure_ascii=False))
+            except (TypeError, ValueError):
+                raise ReportServiceError(CODE_PARAM, "AI 结构化建议格式不合格；请重新整理，或改为仅保存原文") from None
+            if not structured["completed_today"]:
+                raise ReportServiceError(CODE_PARAM, "AI 结构化建议没有提取到已完成事项；请重试或改为仅保存原文")
+        # 原文是单框模式的唯一事实来源；不按行拆成多栏，也不增加标题或推断结构。
+        return {
+            "content": "\n".join(structured["completed_today"]) if structured else text,
+            "risks": "\n".join(structured["issues_and_risks"]) if structured else "",
+            "next_plan": "\n".join(structured["tomorrow_plan"]) if structured else "",
+            "key_progress": json.dumps(structured["key_progress"] if structured else [text], ensure_ascii=False),
+            "risks_json": json.dumps(structured["issues_and_risks"] if structured else [], ensure_ascii=False),
+            "raw_content": text,
+            "structured_sections": json.dumps(structured, ensure_ascii=False) if structured else None,
+        }
     content_raw = getattr(payload, "content", None)
     risks_raw = getattr(payload, "risks", "")
     plan_raw = getattr(payload, "next_plan", "")
@@ -119,6 +152,7 @@ def normalize_daily_payload(payload: Any) -> dict[str, Any]:
         "key_progress": json.dumps(content, ensure_ascii=False),
         "risks_json": json.dumps(risks, ensure_ascii=False),
         "raw_content": raw_content,
+        "structured_sections": None,
     }
 
 
@@ -152,6 +186,7 @@ def _revision(row: dict[str, Any]) -> str:
         str(row.get("employee_id", "")),
         _iso(row.get("report_date")),
         str(row.get("raw_content") or ""),
+        str(row.get("structured_sections") or ""),
         str(row.get("content") or ""),
         str(row.get("key_progress") or ""),
         str(row.get("risks") or ""),
@@ -167,11 +202,32 @@ def _row_to_item(row: dict[str, Any]) -> dict[str, Any]:
     progress = _json_list(row.get("key_progress"))
     risks = _json_list(row.get("risks"))
     plan = str(row.get("next_plan") or "").strip()
+    content = str(row.get("content") or "").strip()
+    raw_content = str(row.get("raw_content") or "").strip()
+    structured_sections = None
+    stored_sections = row.get("structured_sections")
+    if stored_sections:
+        try:
+            parsed_sections = json.loads(stored_sections) if isinstance(stored_sections, str) else stored_sections
+            section_keys = ("completed_today", "key_progress", "issues_and_risks", "coordination_needed", "tomorrow_plan")
+            if isinstance(parsed_sections, dict) and set(parsed_sections) == set(section_keys) and all(
+                isinstance(parsed_sections[k], list) and all(isinstance(v, str) for v in parsed_sections[k]) for k in section_keys
+            ):
+                structured_sections = parsed_sections
+        except (TypeError, ValueError):
+            structured_sections = None
+    if raw_content and (raw_content == content or structured_sections is not None):
+        raw_text = raw_content
+    else:
+        # 旧版三栏记录：仅用于把既有内容无损放回单框继续编辑，不添加模型推断。
+        raw_text = "\n".join(part for part in (content, "\n".join(risks), plan) if part)
     return {
         "id": int(row["id"]),
         "report_date": _iso(row.get("report_date")),
         "status": str(row.get("status") or ""),
-        "completed_today": str(row.get("content") or "").strip(),
+        "raw_text": raw_text,
+        "structured_sections": structured_sections,
+        "completed_today": content,
         "key_progress": progress,
         "risks": risks,
         "risks_text": "\n".join(risks),
@@ -259,11 +315,12 @@ def _write_my_report(
                 raise ReportServiceError(CODE_CONFLICT, "日报已被其他操作更新，请刷新后重新核对")
             if submit:
                 cur.execute(
-                    "UPDATE employee_daily_report SET raw_content = %s, content = %s, "
+                    "UPDATE employee_daily_report SET raw_content = %s, structured_sections = %s, content = %s, "
                     "key_progress = %s, risks = %s, next_plan = %s, status = 'submitted', "
                     "create_time = NOW(), update_time = NOW() WHERE id = %s AND employee_id = %s AND status = 'draft'",
                     (
                         fields["raw_content"],
+                        fields["structured_sections"],
                         fields["content"],
                         fields["key_progress"],
                         fields["risks_json"],
@@ -274,11 +331,12 @@ def _write_my_report(
                 )
             else:
                 cur.execute(
-                    "UPDATE employee_daily_report SET raw_content = %s, content = %s, "
+                    "UPDATE employee_daily_report SET raw_content = %s, structured_sections = %s, content = %s, "
                     "key_progress = %s, risks = %s, next_plan = %s, update_time = NOW() "
                     "WHERE id = %s AND employee_id = %s AND status = 'draft'",
                     (
                         fields["raw_content"],
+                        fields["structured_sections"],
                         fields["content"],
                         fields["key_progress"],
                         fields["risks_json"],
@@ -296,12 +354,13 @@ def _write_my_report(
             try:
                 cur.execute(
                     "INSERT INTO employee_daily_report "
-                    "(employee_id, report_date, raw_content, content, key_progress, risks, next_plan, status) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                    "(employee_id, report_date, raw_content, structured_sections, content, key_progress, risks, next_plan, status) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
                     (
                         actor.id,
                         day,
                         fields["raw_content"],
+                        fields["structured_sections"],
                         fields["content"],
                         fields["key_progress"],
                         fields["risks_json"],

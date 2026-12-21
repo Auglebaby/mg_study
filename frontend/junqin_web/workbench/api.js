@@ -38,7 +38,7 @@ export async function api(path, {
   try {
     response = await fetch(url, {
       method, headers, body: body === undefined || isForm ? body : JSON.stringify(body), cache: 'no-store', redirect: 'error',
-      signal: AbortSignal.any([signal, AbortSignal.timeout(path.endsWith('/chat') || path.endsWith('/ai-draft') ? 120000 : path.includes('/ai/transcribe') || path.includes('/ai-observations') || path.includes('ai-summary') ? 120000 : 30000)])
+      signal: AbortSignal.any([signal, AbortSignal.timeout(path.endsWith('/chat') || path.endsWith('/ai-draft') || path.endsWith('/ai-analyze') ? 120000 : path.includes('/ai/transcribe') || path.includes('/ai-observations') || path.includes('ai-summary') ? 120000 : 30000)])
     })
     payload = await response.json().catch(() => null)
   } catch {

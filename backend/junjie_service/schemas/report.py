@@ -88,8 +88,17 @@ class DailyReportSaveRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    raw_text: StrictStr | None = Field(
+        default=None,
+        max_length=4000,
+        description="单框日报原文；与旧版三栏互斥。可含任意段落与换行，由服务端按原文保存",
+    )
+    structured_sections: dict | None = Field(
+        default=None,
+        description="可选：用户明确采用的 AI 整理建议（五类字符串数组），仅与 raw_text 一并提交；原文保持不变",
+    )
     content: StrictStr = Field(
-        ..., min_length=1, max_length=4000, description="今日完成的工作，至少 1 条，每行一项"
+        default="", max_length=4000, description="旧版三栏：今日完成的工作，每行一项"
     )
     risks: StrictStr = Field(
         default="", max_length=4000, description="问题与风险，每行一项；没有可留空"

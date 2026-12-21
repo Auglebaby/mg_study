@@ -61,13 +61,13 @@ class FakeCursor:
             )
             self._all = rows[offset: offset + limit]
         elif q.startswith("INSERT INTO employee_daily_report"):
-            employee_id, day, raw, content, progress, risks, plan, status = params
+            employee_id, day, raw, structured, content, progress, risks, plan, status = params
             row_id = self.next_id
             self.next_id += 1
             self.now += timedelta(seconds=1)
             self.rows[row_id] = {
                 "id": row_id, "employee_id": employee_id, "report_date": day,
-                "raw_content": raw, "content": content, "key_progress": progress,
+                "raw_content": raw, "structured_sections": structured, "content": content, "key_progress": progress,
                 "risks": risks, "next_plan": plan, "status": status,
                 "create_time": self.now, "update_time": self.now,
             }
@@ -78,8 +78,8 @@ class FakeCursor:
             row = self.rows.get(row_id)
             assert row is not None
             self.now += timedelta(seconds=1)
-            row.update(raw_content=params[0], content=params[1], key_progress=params[2],
-                       risks=params[3], next_plan=params[4], update_time=self.now)
+            row.update(raw_content=params[0], structured_sections=params[1], content=params[2], key_progress=params[3],
+                       risks=params[4], next_plan=params[5], update_time=self.now)
             if "status = 'submitted'" in q:
                 row.update(status="submitted", create_time=self.now)
             self.rowcount = 1
@@ -185,6 +185,56 @@ class DailyReportUnitTests(unittest.TestCase):
         disabled = Actor(4, "陈顾问", "employee", "employee", 1, "项目组", "disabled")
         with self.assertRaises(ReportServiceError):
             svc.get_my_report(self.settings, disabled, "2026-12-20")
+
+    def test_single_box_keeps_free_text_verbatim_without_invented_sections(self):
+        raw_text = "今天把回访做完，家长担心材料截止时间。\n细节还在等教务同事确认，明天继续。"
+        saved = svc.save_my_draft(
+            self.settings, self.actor, "2026-12-20", DailyReportSaveRequest(raw_text=raw_text)
+        )["report"]
+        self.assertEqual(saved["raw_text"], raw_text)
+        self.assertEqual(saved["completed_today"], raw_text)
+        self.assertIsNone(saved["structured_sections"])
+        self.assertEqual(saved["risks"], [])
+        self.assertEqual(saved["tomorrow_plan"], "")
+        loaded = svc.get_my_report(self.settings, self.actor, "2026-12-20")
+        self.assertEqual(loaded["raw_text"], raw_text)
+
+        sections = {
+            "completed_today": ["完成回访"],
+            "key_progress": ["已向家长说明情况"],
+            "issues_and_risks": ["截止时间尚未确认"],
+            "coordination_needed": ["等待教务同事确认"],
+            "tomorrow_plan": ["继续跟进"],
+        }
+        updated = svc.save_my_draft(
+            self.settings, self.actor, "2026-12-20",
+            DailyReportSaveRequest(
+                raw_text=raw_text, structured_sections=sections,
+                expected_update_time=saved["update_time"],
+            ),
+        )["report"]
+        self.assertEqual(updated["raw_text"], raw_text)
+        self.assertEqual(updated["structured_sections"], sections)
+        self.assertEqual(updated["completed_today"], "完成回访")
+        self.assertEqual(updated["risks"], ["截止时间尚未确认"])
+        self.assertEqual(updated["tomorrow_plan"], "继续跟进")
+
+    def test_single_box_rejects_mixed_shapes_blank_and_bad_structured_sections(self):
+        with self.assertRaises(ReportServiceError) as mixed:
+            svc.normalize_daily_payload(DailyReportSaveRequest(raw_text="原文", content="旧三栏"))
+        self.assertEqual(mixed.exception.code, 4001)
+        with self.assertRaises(Exception):
+            DailyReportSaveRequest(raw_text="字" * 4001)
+        for raw_text in (" \n ", "无效\x00字符"):
+            with self.subTest(raw_text=raw_text[:20]):
+                with self.assertRaises(ReportServiceError) as invalid:
+                    svc.normalize_daily_payload(DailyReportSaveRequest(raw_text=raw_text))
+                self.assertEqual(invalid.exception.code, 4001)
+        with self.assertRaises(ReportServiceError) as malformed:
+            svc.normalize_daily_payload(
+                DailyReportSaveRequest(raw_text="原文", structured_sections={"completed_today": ["只有一项"]})
+            )
+        self.assertEqual(malformed.exception.code, 4001)
 
 
 if __name__ == "__main__":

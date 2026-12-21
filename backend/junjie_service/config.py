@@ -81,6 +81,11 @@ class Settings:
     dify_m3_04_api_key: str = ""
     dify_m3_04_timeout_seconds: float = 60.0
     dify_m3_04_insecure_tls: bool = False
+    # 独立“日报分析”工作流：只读取本次输入并返回非正式分析，不保存、不提交日报。
+    dify_daily_analysis_base_url: str = ""
+    dify_daily_analysis_api_key: str = ""
+    dify_daily_analysis_timeout_seconds: float = 60.0
+    dify_daily_analysis_insecure_tls: bool = False
     dify_asr_base_url: str = ""
     dify_asr_api_key: str = ""
     dify_asr_timeout_seconds: float = 60.0
@@ -174,6 +179,10 @@ def load_settings() -> Settings:
         dify_m3_04_api_key=os.getenv("DIFY_M3_04_API_KEY", "").strip(),
         dify_m3_04_timeout_seconds=_env_float("DIFY_M3_04_TIMEOUT_SECONDS", 60.0),
         dify_m3_04_insecure_tls=_env_bool("DIFY_M3_04_INSECURE_TLS", False),
+        dify_daily_analysis_base_url=os.getenv("DIFY_DAILY_ANALYSIS_BASE_URL", "").strip(),
+        dify_daily_analysis_api_key=os.getenv("DIFY_DAILY_ANALYSIS_API_KEY", "").strip(),
+        dify_daily_analysis_timeout_seconds=_env_float("DIFY_DAILY_ANALYSIS_TIMEOUT_SECONDS", 60.0),
+        dify_daily_analysis_insecure_tls=_env_bool("DIFY_DAILY_ANALYSIS_INSECURE_TLS", False),
         dify_asr_base_url=os.getenv("DIFY_ASR_BASE_URL", "").strip(),
         dify_asr_api_key=os.getenv("DIFY_ASR_API_KEY", "").strip(),
         dify_asr_timeout_seconds=_env_float("DIFY_ASR_TIMEOUT_SECONDS", 60.0),

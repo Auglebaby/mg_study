@@ -34,6 +34,20 @@ class VoiceDraftRequest(BaseModel):
         return value
 
 
+class DailyAnalysisRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    report_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    text: str = Field(min_length=1, max_length=4000)
+
+    @field_validator("text")
+    @classmethod
+    def nonblank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("请先填写日报，再查看 AI 分析")
+        return value
+
+
 class HandoffCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     summary: str = Field(min_length=1, max_length=2000)

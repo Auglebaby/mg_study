@@ -1,12 +1,13 @@
-// 员工日报：本人编辑 + 个人台账 + 负责人只读管理视图。浏览器只经工作台会话访问俊杰后端，不接触数据库或模型密钥。
-import { ensureDailyInsightsStyle, mountManagement, mountMyLedger } from './daily-insights.js?v=20261221-closure-v1'
+// 员工日报：本人单框编辑 + 个人台账 + 负责人只读管理视图。浏览器只经工作台会话访问俊杰后端，不接触数据库或模型密钥。
+import { ensureDailyInsightsStyle, mountManagement, mountMyLedger } from './daily-insights.js?v=20261221-closure-v2'
 
 export const DAILY_API = '/api/junjie/daily-reports/me'
-export const DAILY_STYLE_VERSION = 'jj-daily.v3-ai-confirm'
+export const DAILY_STYLE_VERSION = 'jj-daily.v4-single-box'
 export const DAILY_LIMITS = Object.freeze({
   raw: 4000, lines: 50, contentLine: 1000, riskLine: 500, planLine: 1000
 })
-
+const DRAFT_KEYS = ['completed_today', 'key_progress', 'issues_and_risks', 'coordination_needed', 'tomorrow_plan']
+const ANALYSIS_KEYS = ['overall', 'completed', 'risks_or_gaps', 'manager_brief', 'suggestions']
 const BAD_CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/
 
 function h(tag, className = '', ...children) {
@@ -47,22 +48,51 @@ export function splitDailyLines(value) {
   return String(value ?? '').replace(/\r\n?/g, '\n').split('\n').map(line => line.trim()).filter(Boolean)
 }
 
-function parseField(raw, label, { required, maxChars }) {
-  if (typeof raw !== 'string') return { ok: false, field: label, error: `${label}必须是文本。` }
-  const text = raw.replace(/\r\n?/g, '\n').trim()
-  if ([...text].length > DAILY_LIMITS.raw) return { ok: false, field: label, error: `${label}不能超过 ${DAILY_LIMITS.raw} 字。` }
-  if (BAD_CONTROL.test(text)) return { ok: false, field: label, error: `${label}含有不可见的控制字符，请删除后重试。` }
-  const lines = splitDailyLines(text)
-  if (required && !lines.length) return { ok: false, field: label, error: `请填写${label}。` }
-  if (lines.length > DAILY_LIMITS.lines) return { ok: false, field: label, error: `${label}最多填写 ${DAILY_LIMITS.lines} 条，每行一条。` }
-  if (lines.some(line => [...line].length > maxChars)) {
-    return { ok: false, field: label, error: `${label}每条不能超过 ${maxChars} 字，请拆分或精简。` }
-  }
-  return { ok: true, raw: text, lines, value: lines.join('\n') }
+// 单框原文是本人自由填写的事实来源：只做长度、控制字符与空白校验，不按行分栏、不替员工补写。
+export function buildSingleDailyPayload(rawText) {
+  if (typeof rawText !== 'string') return { ok: false, field: '日报原文', key: 'raw_text', error: '日报原文必须是文本。' }
+  const text = rawText.replace(/\r\n?/g, '\n').trim()
+  if (!text) return { ok: false, field: '日报原文', key: 'raw_text', error: '请先在日报框里输入或转写今天的日报。' }
+  if ([...text].length > DAILY_LIMITS.raw) return { ok: false, field: '日报原文', key: 'raw_text', error: `日报原文不能超过 ${DAILY_LIMITS.raw} 字。` }
+  if (BAD_CONTROL.test(text)) return { ok: false, field: '日报原文', key: 'raw_text', error: '日报原文含有不可见的控制字符，请删除后重试。' }
+  return { ok: true, payload: { raw_text: text } }
 }
 
-// 与后端相同的三项文本规范；后端仍是权威校验者，这里避免明显无效请求和不必要试错。
+function validDraft(draft) {
+  return !!draft && typeof draft === 'object' && !Array.isArray(draft) && DRAFT_KEYS.every(key =>
+    Array.isArray(draft[key]) && draft[key].every(item => typeof item === 'string')) &&
+    Object.keys(draft).length === DRAFT_KEYS.length
+}
+
+// 仅当本人点击“采用”时，才把 AI 五类建议和原文一起随草稿保存；原文不会被建议替换。
+export function buildStructuredDailyPayload(rawText, draft) {
+  const raw = buildSingleDailyPayload(rawText)
+  if (!raw.ok) return raw
+  if (!validDraft(draft)) return { ok: false, field: 'AI 整理建议', key: 'raw_text', error: 'AI 整理建议格式不合格，未采用；原文未改动。' }
+  const sections = {}
+  for (const key of DRAFT_KEYS) {
+    sections[key] = draft[key].map(item => item.trim()).filter(Boolean)
+    if (sections[key].length > 12 || sections[key].some(item => [...item].length > 800 || BAD_CONTROL.test(item))) {
+      return { ok: false, field: 'AI 整理建议', key: 'raw_text', error: 'AI 整理建议过长或含不可见字符，未采用；可重试或直接保存原文。' }
+    }
+  }
+  if (!sections.completed_today.length) return { ok: false, field: 'AI 整理建议', key: 'raw_text', error: 'AI 没有提取到已完成事项，未采用；可重试或直接保存原文。' }
+  return { ok: true, payload: { raw_text: raw.payload.raw_text, structured_sections: sections } }
+}
+
+// 旧三栏格式保留给历史记录与台账兼容；新填写页只使用下面的 raw_text。
 export function buildDailyPayload({ content = '', risks = '', next_plan = '' } = {}) {
+  const parseField = (raw, label, { required, maxChars }) => {
+    if (typeof raw !== 'string') return { ok: false, field: label, error: `${label}必须是文本。` }
+    const text = raw.replace(/\r\n?/g, '\n').trim()
+    if ([...text].length > DAILY_LIMITS.raw) return { ok: false, field: label, error: `${label}不能超过 ${DAILY_LIMITS.raw} 字。` }
+    if (BAD_CONTROL.test(text)) return { ok: false, field: label, error: `${label}含有不可见的控制字符，请删除后重试。` }
+    const lines = splitDailyLines(text)
+    if (required && !lines.length) return { ok: false, field: label, error: `请填写${label}。` }
+    if (lines.length > DAILY_LIMITS.lines) return { ok: false, field: label, error: `${label}最多填写 ${DAILY_LIMITS.lines} 条，每行一条。` }
+    if (lines.some(line => [...line].length > maxChars)) return { ok: false, field: label, error: `${label}每条不能超过 ${maxChars} 字，请拆分或精简。` }
+    return { ok: true, raw: text, lines, value: lines.join('\n') }
+  }
   const today = parseField(content, '今日完成的工作', { required: true, maxChars: DAILY_LIMITS.contentLine })
   if (!today.ok) return { ...today, key: 'content' }
   const risk = parseField(risks, '问题与风险', { required: false, maxChars: DAILY_LIMITS.riskLine })
@@ -81,14 +111,39 @@ export function dailyEditorValues(report) {
   }
 }
 
+export function singleEditorValue(report) {
+  if (!report) return ''
+  if (typeof report.raw_text === 'string') return report.raw_text
+  const legacy = dailyEditorValues(report)
+  return [legacy.content, legacy.risks, legacy.next_plan].filter(Boolean).join('\n')
+}
+
 export function aiPreviewRows(draft, transcript = '') {
   return [
     ['strong', '', 'AI 草稿建议 · 尚未保存'],
     transcript ? ['p', 'jd-muted', `口述原文：${transcript}`] : null,
     ['p', '', `关键进展建议：${(draft.key_progress || []).join('；') || '无'}`],
-    ['p', '', `需协调事项建议：${(draft.coordination_needed || []).join('；') || '无'}`],
-    ['p', 'jd-muted', '关键进展与协调事项目前没有独立存储列，仅供你核对采纳；可把同意的事项补进上面对应输入区。']
+    ['p', '', `需协调事项建议：${(draft.coordination_needed || []).join('；') || '无'}`]
   ].filter(Boolean)
+}
+
+export function validAnalysis(analysis) {
+  return !!(analysis && typeof analysis === 'object' && !Array.isArray(analysis) &&
+    Object.keys(analysis).length === ANALYSIS_KEYS.length && ANALYSIS_KEYS.every(key => Object.hasOwn(analysis, key)) &&
+    typeof analysis.overall === 'string' && analysis.overall.trim() && typeof analysis.manager_brief === 'string' && analysis.manager_brief.trim() &&
+    ['completed', 'risks_or_gaps', 'suggestions'].every(key => Array.isArray(analysis[key]) && analysis[key].every(item => typeof item === 'string' && item.trim())))
+}
+
+// The renderer reads a nested view. Keep that contract in one tested helper so a
+// valid server response cannot be spread into the wrong shape and fail to paint.
+export function buildAnalysisView(result) {
+  if (!result || typeof result !== 'object' || !validAnalysis(result.analysis)) return null
+  return {
+    analysis: result.analysis,
+    workflow_run_id: typeof result.workflow_run_id === 'string' ? result.workflow_run_id : '',
+    persisted: false,
+    formal: false
+  }
 }
 
 export function ensureDailyStyle(documentRef = globalThis.document) {
@@ -102,7 +157,7 @@ export function ensureDailyStyle(documentRef = globalThis.document) {
 
 function failureMessage(error, action = 'save') {
   if (error?.status === 409) return '该日期的日报已被其他页面更新或提交。请重新载入后再修改。'
-  if (error?.status === 422) return '内容未通过服务端校验，请检查各项长度与格式后重试。'
+  if (error?.status === 422) return '内容未通过服务端校验，请检查原文长度与格式后重试。'
   if (error?.status === 403) return '当前账号不能操作员工本人日报。'
   if (error?.status === 401) return error.message || '登录已失效，请重新登录后重试。'
   if (error?.status >= 500 || error?.status === 502) {
@@ -117,9 +172,10 @@ export function dailyReports(root, ctx) {
   const today = shanghaiToday()
   const requested = typeof ctx.requested === 'string' && validateDailyDate(ctx.requested, today) === null
     ? ctx.requested : today
-  let state = {
+  const state = {
     date: requested, record: undefined, loadError: null, dirty: false, saving: false,
-    notice: null, history: [], historyTotal: 0, historyLoading: true, historyError: null,
+    notice: null, ai: null, aiAnalysis: null, aiStatus: null, structured: null,
+    history: [], historyTotal: 0, historyLoading: true, historyError: null,
     tab: 'mine', scope: undefined, scopeError: null
   }
   let insightCleanup = null
@@ -135,6 +191,8 @@ export function dailyReports(root, ctx) {
   let saveButton = null
   let previewButton = null
   let tabBar = null
+  let aiRegion = null
+  let aiButtons = {}
   let mediaRecorder = null
   let mediaStream = null
   let audioChunks = []
@@ -156,7 +214,7 @@ export function dailyReports(root, ctx) {
   }
 
   function switchTab(tab) {
-    if (tab === state.tab) return
+    if (tab === state.tab || aiBusy) return
     if (tab === 'manage' && !state.scope?.can_manage) return
     if (state.tab === 'mine' && state.dirty && !window.confirm('当前日报有尚未保存的修改，切换页签会丢失这些修改。是否继续？')) return
     state.tab = tab
@@ -217,8 +275,22 @@ export function dailyReports(root, ctx) {
     const area = fields[key]
     const node = counterNodes[key]
     if (!area || !node) return
-    const count = splitDailyLines(area.value).length
-    node.textContent = `${count} 项 · ${[...area.value.replace(/\r\n?/g, '\n').trim()].length} / ${DAILY_LIMITS.raw} 字`
+    node.textContent = `${[...area.value].length} / ${DAILY_LIMITS.raw} 字`
+  }
+
+  function syncAiControls() {
+    const area = fields.raw_text
+    const unavailable = !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined'
+    if (aiButtons.voice) {
+      const recording = mediaRecorder?.state === 'recording'
+      aiButtons.voice.disabled = state.saving || submitted() || unavailable || (aiBusy && !recording)
+      aiButtons.voice.textContent = recording ? '停止录音并转文字' : '开始录音转文字'
+      aiButtons.voice.setAttribute('aria-pressed', String(recording))
+    }
+    if (aiButtons.organize) aiButtons.organize.disabled = state.saving || submitted() || aiBusy || !area
+    if (aiButtons.analyze) aiButtons.analyze.disabled = state.saving || aiBusy || !area
+    if (aiButtons.adopt) aiButtons.adopt.disabled = state.saving || aiBusy
+    if (aiButtons.revert) aiButtons.revert.disabled = state.saving || aiBusy
   }
 
   function setBusy(busy, label = '') {
@@ -226,22 +298,26 @@ export function dailyReports(root, ctx) {
     if (busy) {
       for (const control of controls) control.disabled = true
       if (saveButton && label) saveButton.textContent = label
+      syncAiControls()
       return
     }
     for (const control of controls) control.disabled = false
     for (const area of Object.values(fields)) area.disabled = submitted()
     if (saveButton) saveButton.textContent = '保存草稿'
     if (previewButton) previewButton.textContent = '预览并提交'
+    syncAiControls()
   }
 
-  function readValues() {
-    return {
-      content: fields.content?.value ?? '', risks: fields.risks?.value ?? '', next_plan: fields.next_plan?.value ?? ''
-    }
+  function readValues() { return { raw_text: fields.raw_text?.value ?? '' } }
+
+  function currentPayload() {
+    const text = fields.raw_text?.value ?? ''
+    if (state.structured && state.structured.source === text.trim()) return { ok: true, payload: state.structured.payload }
+    return buildSingleDailyPayload(text)
   }
 
   function focusField(key) {
-    const target = fields[key || 'content']
+    const target = fields[key || 'raw_text']
     if (target) target.focus()
   }
 
@@ -252,26 +328,17 @@ export function dailyReports(root, ctx) {
 
   function paintHistory() {
     if (!historyBody) return
-    if (state.historyLoading) {
-      historyBody.replaceChildren(h('p', 'jd-state', '正在读取我的历史日报…'))
-      return
-    }
+    if (state.historyLoading) { historyBody.replaceChildren(h('p', 'jd-state', '正在读取我的历史日报…')); return }
     if (state.historyError) {
-      historyBody.replaceChildren(
-        h('p', 'jd-error', state.historyError),
-        button('重试读取记录', () => refreshHistory(), 'daily-history-retry')
-      )
+      historyBody.replaceChildren(h('p', 'jd-error', state.historyError), button('重试读取记录', () => refreshHistory(), 'daily-history-retry'))
       return
     }
-    if (!state.history.length) {
-      historyBody.replaceChildren(h('p', 'jd-state', '还没有历史日报。保存第一份草稿后，会出现在这里。'))
-      return
-    }
+    if (!state.history.length) { historyBody.replaceChildren(h('p', 'jd-state', '还没有历史日报。保存第一份草稿后，会出现在这里。')); return }
     const list = h('div', 'jd-history-list')
     for (const item of state.history) {
       const active = item.report_date === state.date
       const isSubmitted = item.status === 'submitted'
-      const excerpt = (Array.isArray(item.key_progress) ? item.key_progress : []).slice(0, 2).join('；')
+      const excerpt = splitDailyLines(item.raw_text || '')[0] || (Array.isArray(item.key_progress) ? item.key_progress : []).slice(0, 1).join('；')
         || String(item.completed_today || '').split('\n')[0] || '尚无完成事项'
       const row = h('button', `jd-history-item${active ? ' is-active' : ''}`,
         h('span', 'jd-history-top', h('strong', '', dateLabel(String(item.report_date || ''))),
@@ -286,11 +353,8 @@ export function dailyReports(root, ctx) {
       list.append(row)
     }
     historyBody.replaceChildren(list)
-    if (state.historyTotal > state.history.length) {
-      historyBody.append(h('p', 'jd-muted', `共 ${state.historyTotal} 条，当前显示最近 ${state.history.length} 条。`))
-    } else {
-      historyBody.append(h('p', 'jd-muted', `共 ${state.historyTotal} 条，仅显示当前账号自己的日报。`))
-    }
+    if (state.historyTotal > state.history.length) historyBody.append(h('p', 'jd-muted', `共 ${state.historyTotal} 条，当前显示最近 ${state.history.length} 条。`))
+    else historyBody.append(h('p', 'jd-muted', `共 ${state.historyTotal} 条，仅显示当前账号自己的日报。`))
   }
 
   async function refreshHistory() {
@@ -323,14 +387,16 @@ export function dailyReports(root, ctx) {
     state.saving = false
     state.notice = null
     state.ai = null
+    state.aiAnalysis = null
+    state.aiStatus = null
+    state.structured = null
     stopMicrophone()
+    aiBusy = false
     render()
     try {
       const data = await ctx.api(`${DAILY_API}/${encodeURIComponent(day)}`, { signal: ctx.signal })
       if (ctx.signal.aborted || seq !== loadSeq) return
-      if (!data || (data.report !== null && (typeof data.report !== 'object' || Array.isArray(data.report)))) {
-        throw new Error('日报详情格式异常。')
-      }
+      if (!data || (data.report !== null && (typeof data.report !== 'object' || Array.isArray(data.report)))) throw new Error('日报详情格式异常。')
       state.record = data.report || null
       render()
     } catch (error) {
@@ -341,12 +407,12 @@ export function dailyReports(root, ctx) {
   }
 
   function reloadDate() {
-    if (state.saving) return
+    if (state.saving || aiBusy) return
     loadRecord(state.date)
   }
 
   function openHistory(day) {
-    if (state.saving) return
+    if (state.saving || aiBusy) return
     if (day === state.date) return
     if (state.dirty && !window.confirm('当前日期有尚未保存的修改，切换日期会丢失这些修改。是否继续？')) return
     loadRecord(day)
@@ -363,151 +429,247 @@ export function dailyReports(root, ctx) {
     audioChunks = []
   }
 
-  function renderAiResult(node) {
-    if (!node) return
-    if (!state.ai) { node.replaceChildren(); node.hidden = true; return }
-    node.hidden = false
-    const { draft, transcript } = state.ai
-    node.replaceChildren(...aiPreviewRows(draft, transcript).map(([tag, className, text]) => h(tag, className, text)))
+  function setAiStatus(text, kind = 'info') {
+    state.aiStatus = text ? { text, kind } : null
+    paintAiRegion()
   }
 
-  function applyDraft(result, transcript = '') {
-    const draft = result?.draft
-    const keys = ['completed_today', 'key_progress', 'issues_and_risks', 'coordination_needed', 'tomorrow_plan']
-    if (!draft || typeof draft !== 'object' || keys.some(k => !Array.isArray(draft[k]) || draft[k].some(v => typeof v !== 'string'))) {
-      throw new Error('口述整理返回格式异常，未写入表单。')
+  function analysisSection(title, content, attr) {
+    const section = h('section', 'jd-ai-subsection')
+    section.dataset.analysisSection = attr
+    section.append(h('h4', '', title))
+    if (Array.isArray(content)) {
+      if (!content.length) section.append(h('p', 'jd-muted', '本次结果没有列出这一项，不代表实际不存在；可结合原文判断。'))
+      else section.append(h('ul', '', ...content.map(item => h('li', '', item))))
+    } else section.append(h('p', '', content))
+    return section
+  }
+
+  function paintAiRegion() {
+    if (!aiRegion) return
+    const children = []
+    if (state.aiStatus) {
+      const status = h('p', `jd-ai-status is-${state.aiStatus.kind}`, state.aiStatus.text)
+      status.setAttribute('role', state.aiStatus.kind === 'error' ? 'alert' : 'status')
+      children.push(status)
     }
-    if (submitted()) throw new Error('已提交的日报不可修改，本次 AI 结果未写入。')
-    if (!fields.content || !fields.risks || !fields.next_plan) throw new Error('日报编辑区尚未就绪，请稍后重试。')
-    const hasContent = [fields.content, fields.risks, fields.next_plan].some(a => a.value.trim())
-    if (hasContent && !window.confirm('AI 整理会覆盖当前三个输入区中的已有内容。是否继续？')) return false
-    fields.content.value = draft.completed_today.join('\n')
-    fields.risks.value = draft.issues_and_risks.join('\n')
-    fields.next_plan.value = draft.tomorrow_plan.join('\n')
-    state.ai = { draft, transcript, workflow_run_id: result.workflow_run_id || '' }
+    if (state.ai) {
+      const { draft } = state.ai
+      const adopted = !!state.structured
+      const card = h('section', 'jd-ai-result jd-ai-draft')
+      card.dataset.aiResult = 'true'
+      card.append(
+        h('div', 'jd-ai-result-head', h('h3', '', 'AI 整理建议 · 待确认'),
+          h('span', `jd-ai-badge${adopted ? ' is-adopted' : ''}`, adopted ? '已采用 · 随草稿保存' : '尚未采用')),
+        h('p', 'jd-ai-result-lead', 'AI 只从上方原文提取，不替换原文，不替你保存或提交。请逐项核对后再决定是否采用为结构化草稿。'))
+      const labels = [['completed_today', '已完成事项'], ['key_progress', '关键进展'], ['issues_and_risks', '问题与风险'], ['coordination_needed', '需协调事项'], ['tomorrow_plan', '明日计划']]
+      const grid = h('div', 'jd-ai-draft-grid')
+      for (const [key, label] of labels) {
+        const items = draft[key].map(item => item.trim()).filter(Boolean)
+        const block = h('section', 'jd-ai-draft-block')
+        block.dataset.draftSection = key
+        block.append(h('h4', '', label))
+        if (!items.length) block.append(h('p', 'jd-muted', '原文未提到'))
+        else block.append(h('ul', '', ...items.map(item => h('li', '', item))))
+        grid.append(block)
+      }
+      card.append(grid)
+      const actions = h('div', 'jd-ai-result-actions')
+      if (adopted) {
+        aiButtons.revert = button('改为仅保存原文', revertStructured, 'daily-ai-clear-structure', 'jd-link-btn')
+        actions.append(aiButtons.revert, h('span', 'jd-muted', '当前提交会同时保存原文和以上五类结构；尚未保存或提交。'))
+      } else {
+        aiButtons.adopt = button('采用为结构化草稿', adoptStructured, 'daily-ai-apply-structure', 'primary')
+        actions.append(aiButtons.adopt, h('span', 'jd-muted', '不点采用则只保存上方原文。采用只影响后续保存/提交，不会自动提交。'))
+      }
+      card.append(actions)
+      children.push(card)
+    }
+    if (state.aiAnalysis) {
+      const { analysis, workflow_run_id: runId } = state.aiAnalysis
+      const card = h('section', 'jd-ai-result jd-analysis')
+      card.dataset.aiAnalysis = 'true'
+      card.append(
+        h('div', 'jd-ai-result-head', h('h3', '', 'AI 分析 · 基于当前日报原文'), h('span', 'jd-ai-badge', '非正式参考 · 未保存')),
+        h('p', 'jd-ai-result-lead', '以下由 AI 依据上方文字生成，仅供你本人核对，不是评分或正式结论，不会自动发送给管理者。'))
+      card.append(
+        analysisSection('这份日报写得怎么样', analysis.overall, 'overall'),
+        analysisSection('原文明确提到的完成事项', analysis.completed, 'completed'),
+        analysisSection('可能的风险、遗漏或待补充信息', analysis.risks_or_gaps, 'risks_or_gaps'),
+        analysisSection('可参考的补充建议', analysis.suggestions, 'suggestions'))
+      const brief = analysisSection('给管理者的提炼（只在此展示，未发送）', analysis.manager_brief, 'manager_brief')
+      brief.classList.add('jd-ai-manager')
+      card.append(brief, h('p', 'jd-ai-disclaimer', 'AI 分析可能有误漏；未核实的信息请以原文与实际情况为准。本次分析不会自动改写、保存、提交日报，也不会生成通知或绩效结论。'))
+      if (runId) card.append(h('p', 'jd-ai-run', `模型工作流运行编号：${runId}`))
+      children.push(card)
+    }
+    aiRegion.replaceChildren(...children)
+    aiRegion.hidden = !children.length
+    syncAiControls()
+  }
+
+  function clearAiSuggestions() {
+    state.ai = null
+    state.aiAnalysis = null
+    state.aiStatus = null
+    state.structured = null
+    paintAiRegion()
+  }
+
+  async function organizeDraft() {
+    if (aiBusy || state.saving || submitted()) return
+    const text = readValues().raw_text.trim()
+    if (!text) { setAiStatus('请先在日报框里输入文字，或使用录音转文字，再让 AI 整理结构。', 'error'); focusField('raw_text'); return }
+    if ([...text].length > DAILY_LIMITS.raw) { setAiStatus(`日报原文不能超过 ${DAILY_LIMITS.raw} 字，请精简后再整理。`, 'error'); focusField('raw_text'); return }
+    clearNotice()
+    aiBusy = true
+    state.ai = null
+    state.structured = null
+    setAiStatus('正在由 AI 整理为五类待确认建议，不会改动原文，也不会自动保存…', 'info')
+    try {
+      const result = await ctx.api('/api/junjie/daily-reports/me/ai-draft', {
+        method: 'POST', body: { text, report_date: state.date }, signal: ctx.signal
+      })
+      if (ctx.signal.aborted) return
+      if (readValues().raw_text.trim() !== text) { state.aiStatus = null; paintAiRegion(); return }
+      if (!validDraft(result?.draft)) throw new Error('AI 整理返回格式异常，未生成可用建议；原文未改动，也尚未保存。')
+      state.ai = { draft: result.draft, workflow_run_id: result.workflow_run_id || '' }
+      setAiStatus('AI 已拆出五类建议，尚未采用、尚未保存；请先核对，也可不采用而直接保存原文。', 'info')
+    } catch (error) {
+      if (!ctx.signal.aborted) setAiStatus(error?.message || 'AI 整理暂时不可用，原文未改动，也尚未保存。', 'error')
+    } finally {
+      aiBusy = false
+      syncAiControls()
+    }
+  }
+
+  function adoptStructured() {
+    if (!state.ai || aiBusy || state.saving || submitted()) return
+    const text = readValues().raw_text
+    const built = buildStructuredDailyPayload(text, state.ai.draft)
+    if (!built.ok) { setAiStatus(built.error, 'error'); return }
+    state.structured = { payload: built.payload, source: text.trim(), draft: state.ai.draft }
     state.dirty = true
     paintDirty()
-    for (const key of ['content', 'risks', 'next_plan']) updateCounter(key)
-    const node = root.querySelector('[data-ai-result]')
-    renderAiResult(node)
-    showNotice('success', result.notice || 'AI 草稿已预填；尚未保存或提交，请逐项核对。')
-    return true
+    setAiStatus('已采用为结构化草稿，尚未保存或提交；原文保持不变。可在“预览并提交”里核对原文与五类结构，也可改为仅保存原文。', 'success')
   }
 
-  function aiPanel() {
-    const box = h('section', 'jd-card jd-ai-panel')
-    box.dataset.aiPanel = 'm3-04'
-    const status = h('p', 'jd-muted', '可先口述或输入文字，再由 AI 整理为待确认草稿。AI 不保存、不提交，也不会替代你的判断。')
-    status.setAttribute('role', 'status')
-    const raw = h('textarea')
-    raw.rows = 3
-    raw.maxLength = 12000
-    raw.dataset.aiRaw = 'true'
-    raw.placeholder = '例如：今天完成了三份申请材料核对，发现两份缺少证明，明天上午联系学生补交。'
-    raw.setAttribute('aria-label', '口述文字或语音转写内容')
-    const textButton = button('AI 整理为草稿', async () => {
-      if (aiBusy) return
-      const value = raw.value.trim()
-      if (!value) { status.textContent = '请先输入或转写口述内容。'; raw.focus(); return }
-      aiBusy = true; textButton.disabled = true
-      status.textContent = '正在由 M3-04 整理，结果只作预填，不会自动保存…'
-      try {
-        const result = await ctx.api('/api/junjie/daily-reports/me/ai-draft', { method: 'POST', body: { text: value, report_date: state.date }, signal: ctx.signal })
-        if (ctx.signal.aborted) return
-        if (applyDraft(result)) status.textContent = result.notice || 'AI 草稿已预填；尚未保存或提交，请逐项核对。'
-        else status.textContent = '已保留你现有的填写内容，未应用 AI 草稿。'
-      } catch (error) {
-        if (!ctx.signal.aborted) { status.textContent = error?.message || '口述整理暂时失败，原输入未改动。'; showNotice('error', status.textContent) }
-      } finally { aiBusy = false; textButton.disabled = false }
-    }, 'daily-ai-text-draft')
-    const voiceButton = button('开始录音并转文字', async () => {
-      if (mediaRecorder && mediaRecorder.state === 'recording') {
-        status.textContent = '正在转写语音并整理草稿，请稍候…'
-        mediaRecorder.stop()
-        return
-      }
-      if (aiBusy) return
-      if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-        status.textContent = '当前浏览器不支持页内录音，请使用文字输入整理。'
-        return
-      }
-      try {
-        mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true })
-        audioChunks = []
-        mediaRecorder = new MediaRecorder(mediaStream)
-        mediaRecorder.ondataavailable = event => { if (event.data?.size) audioChunks.push(event.data) }
-        mediaRecorder.onstop = async () => {
-          const mime = (mediaRecorder?.mimeType || 'audio/webm').split(';')[0]
-          const ext = mime === 'audio/mp4' ? 'mp4' : mime === 'audio/ogg' ? 'ogg' : mime === 'audio/wav' || mime === 'audio/x-wav' ? 'wav' : mime === 'audio/mpeg' || mime === 'audio/mp3' ? 'mp3' : mime === 'audio/x-m4a' || mime === 'audio/m4a' ? 'm4a' : 'webm'
-          const blob = new Blob(audioChunks, { type: mime })
-          stopMicrophone()
-          voiceButton.textContent = '开始录音并转文字'
-          if (!blob.size) { status.textContent = '没有录到有效声音，请重试或改用文字输入。'; aiBusy = false; return }
-          if (blob.size > 10 * 1024 * 1024) { status.textContent = '录音超过 10MB，请缩短后重试。'; aiBusy = false; return }
-          const fd = new FormData()
-          fd.append('audio', blob, `daily-voice.${ext}`)
-          status.textContent = '正在由语音服务转写为文字，随后整理为待确认草稿…'
-          try {
-            const transcribed = await ctx.api('/api/junjie/daily-reports/me/ai/transcribe', { method: 'POST', body: fd, signal: ctx.signal })
-            if (ctx.signal.aborted) return
-            const transcript = typeof transcribed?.text === 'string' ? transcribed.text.trim() : ''
-            if (!transcript) throw new Error('未收到可用的转写文字，未改动你的日报。')
-            raw.value = transcript
-            status.textContent = '转写已完成，正在由 M3-04 整理为待确认草稿…'
-            const result = await ctx.api('/api/junjie/daily-reports/me/ai-draft', { method: 'POST', body: { text: transcript, report_date: state.date }, signal: ctx.signal })
-            if (ctx.signal.aborted) return
-            if (applyDraft(result, transcript)) status.textContent = result.notice || 'AI 草稿已预填；尚未保存或提交，请逐项核对。'
-            else status.textContent = '转写原文已保留在口述框；已保留你现有的填写内容，未应用 AI 草稿。'
-          } catch (error) {
-            if (!ctx.signal.aborted) { status.textContent = error?.message || '语音转写暂时失败，未生成草稿；可改用文字输入。'; showNotice('error', status.textContent) }
-          } finally { aiBusy = false; voiceButton.disabled = false }
+  function revertStructured() {
+    if (aiBusy || state.saving || submitted()) return
+    state.structured = null
+    setAiStatus('已改为仅保存原文；以下 AI 建议仍可查看，但不会写入或随日报提交。', 'info')
+  }
+
+  async function analyzeReport() {
+    if (aiBusy || state.saving) return
+    const text = readValues().raw_text.trim()
+    if (!text) { setAiStatus('请先在日报框里输入文字，或使用录音转文字，再生成 AI 分析。', 'error'); focusField('raw_text'); return }
+    if ([...text].length > DAILY_LIMITS.raw) { setAiStatus(`日报原文不能超过 ${DAILY_LIMITS.raw} 字，请精简后再分析。`, 'error'); focusField('raw_text'); return }
+    clearNotice()
+    aiBusy = true
+    state.aiAnalysis = null
+    setAiStatus('正在让 AI 分析这份日报的文字，仅用于本人核对；不会修改、保存或提交日报…', 'info')
+    try {
+      const result = await ctx.api('/api/junjie/daily-reports/me/ai-analyze', {
+        method: 'POST', body: { text, report_date: state.date }, signal: ctx.signal
+      })
+      if (ctx.signal.aborted) return
+      if (readValues().raw_text.trim() !== text) { state.aiAnalysis = null; setAiStatus(null); return }
+      const view = buildAnalysisView(result)
+      if (!view) throw new Error('AI 分析返回格式异常，本次结果未展示；日报原文与保存状态均未改变。')
+      state.aiAnalysis = view
+      setAiStatus('AI 分析已完成，仅供核对、未保存；它不会自动提交日报、生成通知或向管理者发送。', 'success')
+    } catch (error) {
+      state.aiAnalysis = null
+      if (!ctx.signal.aborted) setAiStatus(error?.message || 'AI 分析暂时不可用或结果未通过校验，本次未展示；原文与保存状态均未改变。', 'error')
+    } finally {
+      aiBusy = false
+      syncAiControls()
+    }
+  }
+
+  async function voiceButtonHandler(voiceButton) {
+    if (mediaRecorder && mediaRecorder.state === 'recording') {
+      setAiStatus('正在结束录音并交由本地语音服务转写，请稍候…', 'info')
+      mediaRecorder.stop()
+      return
+    }
+    if (aiBusy || state.saving || submitted()) return
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setAiStatus('当前浏览器不支持页内录音，请直接在日报框里输入文字。', 'error')
+      return
+    }
+    try {
+      mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      audioChunks = []
+      mediaRecorder = new MediaRecorder(mediaStream)
+      mediaRecorder.ondataavailable = event => { if (event.data?.size) audioChunks.push(event.data) }
+      mediaRecorder.onstop = async () => {
+        const mime = (mediaRecorder?.mimeType || 'audio/webm').split(';')[0]
+        const ext = mime === 'audio/mp4' ? 'mp4' : mime === 'audio/ogg' ? 'ogg' : mime === 'audio/wav' || mime === 'audio/x-wav' ? 'wav' : mime === 'audio/mpeg' || mime === 'audio/mp3' ? 'mp3' : mime === 'audio/x-m4a' || mime === 'audio/m4a' ? 'm4a' : 'webm'
+        const blob = new Blob(audioChunks, { type: mime })
+        const recordedDay = state.date
+        stopMicrophone()
+        syncAiControls()
+        if (!blob.size) { aiBusy = false; setAiStatus('没有录到有效声音，请重试或直接在日报框输入文字。', 'error'); return }
+        if (blob.size > 10 * 1024 * 1024) { aiBusy = false; setAiStatus('录音超过 10MB，请缩短后重试，或直接输入文字。', 'error'); return }
+        const fd = new FormData()
+        fd.append('audio', blob, `daily-voice.${ext}`)
+        setAiStatus('录音已结束，正在由本机已启用的语音服务转写为文字；结果会先填进日报框，不会自动保存或提交。', 'info')
+        try {
+          const transcribed = await ctx.api('/api/junjie/daily-reports/me/ai/transcribe', { method: 'POST', body: fd, signal: ctx.signal })
+          if (ctx.signal.aborted || state.date !== recordedDay) return
+          const transcript = typeof transcribed?.text === 'string' ? transcribed.text.trim() : ''
+          if (!transcript) throw new Error('未收到可用的转写文字，未改动日报框；可重试或改用文字输入。')
+          const area = fields.raw_text
+          if (!area) throw new Error('日报框尚未就绪，本次转写未写入；请稍后重试。')
+          const existing = area.value.trim()
+          if (existing && existing !== transcript && !window.confirm('转写文字会替换日报框里已有的内容。是否用新的转写替换？')) {
+            setAiStatus('已保留日报框原有内容，本次转写未替换。可重新录音或直接编辑文字。', 'info')
+            return
+          }
+          area.value = transcript
+          clearAiSuggestions()
+          updateCounter('raw_text')
+          state.dirty = true
+          paintDirty()
+          if (!state.notice?.persistent) clearNotice()
+          setAiStatus('转写完成，文字已填入上面的日报框，尚未保存或提交。请先检查文字；随后可点“AI 整理结构”“AI 分析这份日报”，或直接保存/提交。', 'success')
+        } catch (error) {
+          if (!ctx.signal.aborted && state.date === recordedDay) setAiStatus(error?.message || '语音转写暂时不可用，未改动日报框；可重试或直接输入文字。', 'error')
+        } finally {
+          aiBusy = false
+          syncAiControls()
         }
-        mediaRecorder.start()
-        aiBusy = true
-        voiceButton.textContent = '停止录音并转文字'
-        status.textContent = '正在录音（最长约 120 秒）。完成后请点击停止；音频只用于本次转写，不上传为日报附件。'
-        setTimeout(() => { if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop() }, 120000)
-      } catch {
-        stopMicrophone(); aiBusy = false; voiceButton.textContent = '开始录音并转文字'
-        status.textContent = '未获得麦克风权限或录音启动失败；仍可直接输入文字整理，或手工填写。'
       }
-    }, 'daily-ai-voice-draft')
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') voiceButton.disabled = true
-    const resultNode = h('div', 'jd-ai-result')
-    resultNode.dataset.aiResult = 'true'
-    resultNode.hidden = true
-    box.append(h('div', 'jd-card-head', h('h3', '', '口述整理（可选）'),
-      h('span', 'jd-muted', 'AI 辅助 · 需本人确认')), raw,
-      h('div', 'jd-actions', textButton, voiceButton), status, resultNode)
-    renderAiResult(resultNode)
-    return box
+      mediaRecorder.start()
+      aiBusy = true
+      syncAiControls()
+      setAiStatus('正在录音（最长约 120 秒）。再次点击“停止录音并转文字”后才会开始转写；音频仅用于本次转写，不上传为日报附件。', 'info')
+      setTimeout(() => { if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop() }, 120000)
+    } catch {
+      stopMicrophone()
+      aiBusy = false
+      syncAiControls()
+      setAiStatus('未获得麦克风权限或录音启动失败；仍可直接在日报框里输入文字。', 'error')
+    }
   }
 
   function onDateInput() {
     const input = dateControl
     const next = input.value
     const error = validateDailyDate(next, today)
-    if (error) {
-      input.value = state.date
-      showNotice('error', error)
-      return
-    }
+    if (error) { input.value = state.date; showNotice('error', error); return }
     if (next === state.date) return
-    if (state.dirty && !window.confirm('当前日期有尚未保存的修改，切换日期会丢失这些修改。是否继续？')) {
-      input.value = state.date
-      return
-    }
+    if (aiBusy) { input.value = state.date; showNotice('error', '语音或 AI 请求仍在进行，请稍候再切换日期。'); return }
+    if (state.dirty && !window.confirm('当前日期有尚未保存的修改，切换日期会丢失这些修改。是否继续？')) { input.value = state.date; return }
     loadRecord(next)
   }
 
   async function saveDraft() {
-    if (state.saving || submitted()) return
-    const built = buildDailyPayload(readValues())
-    if (!built.ok) {
-      showNotice('error', built.error)
-      focusField(built.key)
-      return
-    }
+    if (state.saving || aiBusy || submitted()) return
+    const built = currentPayload()
+    if (!built.ok) { showNotice('error', built.error); focusField(built.key); return }
     state.saving = true
     clearNotice()
     setBusy(true, '正在保存…')
@@ -523,7 +685,10 @@ export function dailyReports(root, ctx) {
       state.dirty = false
       state.loadError = null
       state.ai = null
-      state.notice = { kind: 'success', text: `草稿已保存（编号 #${result.report.id}）。仅你本人可见，下次进入仍可继续编辑。` }
+      state.aiAnalysis = null
+      state.aiStatus = null
+      state.structured = null
+      state.notice = { kind: 'success', text: `草稿已保存（编号 #${result.report.id}）。${result.report.structured_sections ? '已同时保存原文与你采用的结构化建议。' : '已按原文保存；仅你本人可见。'}下次进入仍可继续编辑。` }
       render()
       refreshHistory()
     } catch (error) {
@@ -543,13 +708,9 @@ export function dailyReports(root, ctx) {
   }
 
   function openPreview() {
-    if (state.saving || submitted()) return
-    const built = buildDailyPayload(readValues())
-    if (!built.ok) {
-      showNotice('error', built.error)
-      focusField(built.key)
-      return
-    }
+    if (state.saving || aiBusy || submitted()) return
+    const built = currentPayload()
+    if (!built.ok) { showNotice('error', built.error); focusField(built.key); return }
     const values = built.payload
     const dialog = h('dialog', 'jd-dialog')
     dialog.setAttribute('aria-labelledby', 'jd-daily-preview-title')
@@ -559,13 +720,22 @@ export function dailyReports(root, ctx) {
     dialogTitle.id = 'jd-daily-preview-title'
     dialog.append(
       h('div', 'jd-dialog-head', h('p', 'jd-kicker', '提交前核对'), dialogTitle),
-      h('p', 'jd-dialog-sub', `日报日期：${dateLabel(state.date)}。请确认下面的内容由你本人填写。`),
-      previewSection('今日完成的工作', values.content, ''),
-      previewSection('问题与风险', values.risks, '未填写问题与风险。'),
-      previewSection('明日计划', values.next_plan, '未填写明日计划。'),
+      h('p', 'jd-dialog-sub', `日报日期：${dateLabel(state.date)}。请确认下面的内容由你本人填写或明确确认。`),
+      h('section', 'jd-preview-section', h('h3', '', '日报原文'), h('div', 'jd-preview-raw', values.raw_text)))
+    if (values.structured_sections) {
+      dialog.append(
+        h('p', 'jd-dialog-warning', '你已明确采用 AI 整理建议。提交时会同时保存上方原文和以下五类结构；原文不改写，AI 不会代你提交。'),
+        previewSection('已完成事项', values.structured_sections.completed_today.join('\n'), ''),
+        previewSection('关键进展', values.structured_sections.key_progress.join('\n'), '原文未提取到关键进展。'),
+        previewSection('问题与风险', values.structured_sections.issues_and_risks.join('\n'), '原文未提取到问题与风险。'),
+        previewSection('需协调事项', values.structured_sections.coordination_needed.join('\n'), '原文未提取到需协调事项。'),
+        previewSection('明日计划', values.structured_sections.tomorrow_plan.join('\n'), '原文未提取到明日计划。'))
+    } else {
+      dialog.append(h('p', 'jd-muted', '本次将仅按上面的单框原文保存，不添加 AI 推断的结构；如需结构化，可返回修改并明确采用 AI 建议。'))
+    }
+    dialog.append(
       h('p', 'jd-dialog-warning', '提交后计入日报汇总，个人不可再修改或撤回。'),
-      h('div', 'jd-dialog-actions', cancel, confirm)
-    )
+      h('div', 'jd-dialog-actions', cancel, confirm))
     dialog.addEventListener('close', () => {
       const confirmed = dialog.returnValue === 'confirm'
       dialog.remove()
@@ -587,14 +757,15 @@ export function dailyReports(root, ctx) {
         method: 'POST', body: { ...values, expected_update_time: expected ?? null }, signal: ctx.signal
       })
       if (ctx.signal.aborted) return
-      if (!result?.report || result.report.status !== 'submitted' || !result.submitted) {
-        throw new Error('服务端未确认日报已提交，请重新载入该日期核实。')
-      }
+      if (!result?.report || result.report.status !== 'submitted' || !result.submitted) throw new Error('服务端未确认日报已提交，请重新载入该日期核实。')
       state.saving = false
       state.record = result.report
       state.dirty = false
       state.loadError = null
       state.ai = null
+      state.aiAnalysis = null
+      state.aiStatus = null
+      state.structured = null
       state.notice = { kind: 'success', text: `日报已提交（编号 #${result.report.id}，${state.date}）。本次记录已只读；提交的真实内容将进入对应日期的汇总材料。` }
       render()
       refreshHistory()
@@ -606,36 +777,33 @@ export function dailyReports(root, ctx) {
     }
   }
 
-  function areaField({ key, label, required, hint, value, maxChars, disabled }) {
+  function composerField({ value, disabled }) {
     const area = h('textarea')
-    area.rows = key === 'content' ? 6 : 4
+    area.rows = 12
     area.maxLength = DAILY_LIMITS.raw
     area.value = value
-    area.dataset.field = key
-    area.setAttribute('aria-required', required ? 'true' : 'false')
-    area.setAttribute('aria-describedby', `jd-hint-${key} jd-count-${key}`)
+    area.dataset.field = 'raw_text'
+    area.placeholder = '今天做了什么、遇到什么问题、还需要谁配合、接下来准备做什么……都可以写在这里。也可以点下方“开始录音转文字”口述。'
+    area.setAttribute('aria-label', '日报内容（可直接输入或口述转成文字）')
+    area.setAttribute('aria-required', 'true')
+    area.setAttribute('aria-describedby', 'jd-hint-raw_text jd-count-raw_text')
     if (disabled) area.disabled = true
     const counter = h('small', 'jd-counter')
-    counter.id = `jd-count-${key}`
-    const hintNode = h('small', 'jd-hint', hint)
-    hintNode.id = `jd-hint-${key}`
-    const wrapper = h('label', `jd-field jd-field-${key}`,
-      h('span', 'jd-field-label', h('strong', '', label),
-        h('span', `jd-required ${required ? 'is-required' : ''}`, required ? '必填' : '选填')),
-      area, h('span', 'jd-field-meta', hintNode, counter),
-      key === 'content' ? h('details', 'jd-format', h('summary', '', '填写示例'),
-        h('p', '', '每行写一项已完成的工作，例如：'),
-        h('ul', '', h('li', '', '完成新加坡项目 3 份申请材料核对'), h('li', '', '整理并录入 2 条意向学生的跟进结果'))) : null)
-    fields[key] = area
-    counterNodes[key] = counter
+    counter.id = 'jd-count-raw_text'
+    const hintNode = h('small', 'jd-hint', '一个框自由写，支持任意段落；必填，最多 4000 字。')
+    hintNode.id = 'jd-hint-raw_text'
+    const wrapper = h('label', 'jd-field jd-field-raw_text',
+      h('span', 'jd-field-label', h('strong', '', '今天的日报'), h('span', 'jd-required is-required', disabled ? '已提交' : '必填')),
+      area, h('span', 'jd-field-meta', hintNode, counter))
+    fields.raw_text = area
+    counterNodes.raw_text = counter
     controls.push(area)
     area.addEventListener('input', () => {
-      updateCounter(key)
-      if (!state.dirty) {
-        state.dirty = true
-        paintDirty()
-      }
+      updateCounter('raw_text')
+      if (!state.dirty) { state.dirty = true; paintDirty() }
       if (!state.saving && !state.notice?.persistent) clearNotice()
+      if (!aiBusy && (state.ai || state.aiAnalysis || state.aiStatus || state.structured)) clearAiSuggestions()
+      syncAiControls()
     })
     return wrapper
   }
@@ -654,6 +822,8 @@ export function dailyReports(root, ctx) {
     dirtyNode = null
     historyBody = null
     tabBar = null
+    aiRegion = null
+    aiButtons = {}
     const article = h('article', 'jd-daily')
 
     const dateInput = h('input')
@@ -675,7 +845,7 @@ export function dailyReports(root, ctx) {
       h('div', 'jd-daily-title',
         h('p', 'jd-kicker', '我的真实工作记录'),
         h('h2', '', '员工日报'),
-        h('p', '', '记录今天完成的工作、问题风险与明日计划。你可以先保存草稿，确认无误后再提交。')),
+        h('p', '', '一份日报，一个框。把今天的工作、问题与打算写在一起，也可口述转成文字；可选让 AI 整理结构或分析这份日报。')),
       h('div', 'jd-daily-controls',
         h('label', 'jd-date-label', '日报日期', dateInput),
         h('p', 'jd-muted', '可选今天或过去日期补写；不能填写未来日期。'),
@@ -694,42 +864,46 @@ export function dailyReports(root, ctx) {
     if (loading) {
       editor.append(h('p', 'jd-state', '正在读取该日期的日报…'))
     } else if (state.loadError) {
-      editor.append(h('p', 'jd-error', state.loadError),
-        button('重试读取该日期', () => reloadDate(), 'daily-retry', 'primary'))
+      editor.append(h('p', 'jd-error', state.loadError), button('重试读取该日期', () => reloadDate(), 'daily-retry', 'primary'))
     } else {
-      const values = dailyEditorValues(state.record)
+      const value = singleEditorValue(state.record)
       const disabled = submitted()
       const form = h('form', 'jd-form')
       form.noValidate = true
-      form.append(
-        areaField({ key: 'content', label: '今日完成的工作', required: true, value: values.content, maxChars: DAILY_LIMITS.contentLine, disabled,
-          hint: '每行一项，最多 50 项，单条最多 1000 字。' }),
-        areaField({ key: 'risks', label: '问题与风险', required: false, value: values.risks, maxChars: DAILY_LIMITS.riskLine, disabled,
-          hint: '每行一项，最多 50 项，单条最多 500 字；没有可留空。' }),
-        areaField({ key: 'next_plan', label: '明日计划', required: false, value: values.next_plan, maxChars: DAILY_LIMITS.planLine, disabled,
-          hint: '每行一项，最多 50 项，单条最多 1000 字；没有可留空。' })
-      )
+      form.append(composerField({ value, disabled }))
       if (editable) {
-        editor.append(aiPanel())
+        const voice = button('开始录音转文字', () => voiceButtonHandler(aiButtons.voice), 'daily-ai-voice-draft', 'jd-ai-tool')
+        const organize = button('AI 整理结构', organizeDraft, 'daily-ai-text-draft', 'jd-ai-tool')
+        const analyze = button('AI 分析这份日报', analyzeReport, 'daily-ai-analyze', 'jd-ai-tool is-analysis')
+        if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') voice.disabled = true
+        aiButtons = { voice, organize, analyze }
+        form.append(h('div', 'jd-compose-tools', h('span', 'jd-tools-label', '可选辅助'), voice, organize, analyze),
+          h('p', 'jd-ai-privacy', '语音仅用于转写并填进上面的同一个框。AI 整理只给待确认建议，不改写原文、不自动保存或提交；采用为结构化草稿必须由你点击确认。AI 分析仅供核对，不会替你做决定。'))
+      } else {
+        const analyze = button('AI 分析这份日报', analyzeReport, 'daily-ai-analyze', 'jd-ai-tool is-analysis')
+        aiButtons = { analyze }
+        form.append(h('p', 'jd-submitted-note', '该日报已提交，内容与提交时间已归档；本人不可再修改或撤回。要补写其他日期，请选择上方日期或左侧记录。'),
+          h('div', 'jd-compose-tools', h('span', 'jd-tools-label', '只读辅助'), analyze),
+          h('p', 'jd-ai-privacy', '已提交日报只读。仍可让 AI 分析当前内容供你查看，不会修改归档、自动保存或发送给他人。'))
+      }
+      aiRegion = h('section', 'jd-ai-workspace')
+      aiRegion.dataset.aiRegion = 'true'
+      aiRegion.hidden = true
+      form.append(aiRegion)
+      if (editable) {
         saveButton = button('保存草稿', saveDraft, 'daily-save-draft')
         previewButton = h('button', 'primary', '预览并提交')
         previewButton.type = 'submit'
         previewButton.dataset.action = 'daily-preview-submit'
         controls.push(saveButton, previewButton)
-        form.append(h('div', 'jd-form-foot', h('p', 'jd-muted', '草稿仅你本人可见；提交前会再次请你确认。'), h('div', 'jd-actions', saveButton, previewButton)))
-        form.addEventListener('submit', event => {
-          event.preventDefault()
-          openPreview()
-        })
-      } else {
-        form.append(h('p', 'jd-submitted-note', '该日报已提交，内容与提交时间已归档；本人不可再修改或撤回。要补写其他日期，请选择上方日期或左侧记录。'))
+        form.append(h('div', 'jd-form-foot', h('p', 'jd-muted', '草稿仅你本人可见；提交前会再次请你确认原文及是否采用结构。'), h('div', 'jd-actions', saveButton, previewButton)))
+        form.addEventListener('submit', event => { event.preventDefault(); openPreview() })
       }
       editor.append(form)
     }
-    editor.append(h('p', 'jd-footnote', '可直接手工填写，或自愿选择 AI/语音辅助预填。AI 与转写结果尚未保存，必须由本人核对后点击保存草稿或预览提交；不会自动提交、生成汇总报告或发送通知。语音使用后台已启用的转写服务（可由部署方配置为本机模型）；若转写不可用，可改用文字整理。'))
+    editor.append(h('p', 'jd-footnote', '只需填写原文。手工输入与语音转写使用同一个框；转写/分析需后台已启用对应服务，若不可用仍可直接输入和保存原文。AI 产出的建议与分析均未保存，须本人明确决定；不会自动提交、生成汇总报告、发送通知或形成正式评价。'))
 
-    const side = h('aside', 'jd-card jd-side', h('div', 'jd-card-head', h('h2', '', '我的日报记录'),
-      h('span', 'jd-muted', '仅自己可见')))
+    const side = h('aside', 'jd-card jd-side', h('div', 'jd-card-head', h('h2', '', '我的日报记录'), h('span', 'jd-muted', '仅自己可见')))
     historyBody = h('div', 'jd-history-body')
     side.append(historyBody)
     paintHistory()
@@ -744,15 +918,16 @@ export function dailyReports(root, ctx) {
     } else {
       const host = h('div', 'jd-insights')
       article.append(host)
-      if (state.tab === 'ledger') {
-        mountMyLedger(host, ctx, { today, onOpenOriginal: openOriginalFromInsight })
-      } else {
-        mountManagement(host, ctx, { today, scope: state.scope, onOpenOriginal: openOriginalFromInsight })
-      }
+      if (state.tab === 'ledger') mountMyLedger(host, ctx, { today, onOpenOriginal: openOriginalFromInsight })
+      else mountManagement(host, ctx, { today, scope: state.scope, onOpenOriginal: openOriginalFromInsight })
       insightCleanup = host._cleanup || null
     }
     root.replaceChildren(article)
-    if (state.tab === 'mine') for (const key of ['content', 'risks', 'next_plan']) updateCounter(key)
+    if (state.tab === 'mine') {
+      updateCounter('raw_text')
+      syncAiControls()
+      paintAiRegion()
+    }
   }
 
   render()
