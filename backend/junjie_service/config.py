@@ -85,6 +85,18 @@ class Settings:
     dify_asr_api_key: str = ""
     dify_asr_timeout_seconds: float = 60.0
     dify_asr_insecure_tls: bool = False
+    # 离线语音转写：ASR_PROVIDER=local_whisper 时只在本机运行，不发送音频到外部；
+    # asr_model_path 指向已下载的 CTranslate2 Whisper 目录（例如 .../small）。
+    asr_provider: str = "disabled"
+    asr_model: str = "small"
+    asr_model_path: str = ""
+    asr_model_cache_dir: str = ""
+    asr_device: str = "cpu"
+    asr_compute_type: str = "int8"
+    asr_cpu_threads: int = 4
+    asr_language: str = "zh"
+    asr_ffmpeg_path: str = ""
+    asr_timeout_seconds: float = 120.0
     onboarding_handoff_fallback_user_ids: str = ""
     # M0-04 independent audit. Credentials stay server-side; the caller never
     # chooses which audit model is used.
@@ -166,6 +178,16 @@ def load_settings() -> Settings:
         dify_asr_api_key=os.getenv("DIFY_ASR_API_KEY", "").strip(),
         dify_asr_timeout_seconds=_env_float("DIFY_ASR_TIMEOUT_SECONDS", 60.0),
         dify_asr_insecure_tls=_env_bool("DIFY_ASR_INSECURE_TLS", False),
+        asr_provider=os.getenv("ASR_PROVIDER", "disabled").strip().lower(),
+        asr_model=os.getenv("ASR_MODEL", "small").strip(),
+        asr_model_path=os.getenv("ASR_MODEL_PATH", "").strip(),
+        asr_model_cache_dir=os.getenv("ASR_MODEL_CACHE_DIR", "").strip(),
+        asr_device=os.getenv("ASR_DEVICE", "cpu").strip().lower(),
+        asr_compute_type=os.getenv("ASR_COMPUTE_TYPE", "int8").strip(),
+        asr_cpu_threads=_env_int("ASR_CPU_THREADS", 4),
+        asr_language=os.getenv("ASR_LANGUAGE", "zh").strip(),
+        asr_ffmpeg_path=os.getenv("ASR_FFMPEG_PATH", "").strip(),
+        asr_timeout_seconds=_env_float("ASR_TIMEOUT_SECONDS", 120.0),
         onboarding_handoff_fallback_user_ids=os.getenv("ONBOARDING_HANDOFF_FALLBACK_USER_IDS", "").strip(),
         audit_service_token=os.getenv("AUDIT_SERVICE_TOKEN", "").strip(),
         audit_dify_base_url=os.getenv("AUDIT_DIFY_BASE_URL", "").strip(),

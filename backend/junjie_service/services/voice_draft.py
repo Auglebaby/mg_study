@@ -1,7 +1,11 @@
 """M3-04 real ASR text intake and strict, non-persisting workflow drafts."""
 from __future__ import annotations
 import json
+import importlib.util
+import subprocess
+import threading
 import re
+from pathlib import Path
 from typing import Any, Callable
 import httpx
 from config import Settings
@@ -11,6 +15,10 @@ from services.report_service import ReportServiceError
 
 FORBIDDEN, UNAVAILABLE, VALIDATION, UPSTREAM, CONFLICT = 4003, 4004, 422, 502, 4090
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
+MAX_AUDIO_SECONDS = 120
+_LOCAL_SAMPLE_RATE = 16000
+_LOCAL_MODEL_LOCK = threading.RLock()
+_LOCAL_MODELS: dict[tuple[str, str, str, str, int], Any] = {}
 _BAD_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _KEYS = ("completed_today", "key_progress", "issues_and_risks", "coordination_needed", "tomorrow_plan")
 # MIME -> (allowed extensions, magic check)
@@ -31,8 +39,111 @@ def _dify_ready(s: Settings) -> bool:
     return bool(s.dify_m3_04_base_url.strip().lower().startswith("https://") and s.dify_m3_04_api_key.strip() and s.dify_m3_04_timeout_seconds > 0)
 
 
+def _provider(s: Settings) -> str:
+    return (getattr(s, "asr_provider", "") or "disabled").strip().lower()
+
+
+def _local_ready(s: Settings) -> bool:
+    if importlib.util.find_spec("faster_whisper") is None or importlib.util.find_spec("imageio_ffmpeg") is None:
+        return False
+    if s.asr_device != "cpu" or s.asr_compute_type != "int8" or s.asr_cpu_threads < 1 or s.asr_timeout_seconds <= 0:
+        return False
+    if s.asr_ffmpeg_path and not Path(s.asr_ffmpeg_path).is_file():
+        return False
+    if s.asr_model_path:
+        model_dir = Path(s.asr_model_path)
+        if not model_dir.is_dir() or not (model_dir / "model.bin").is_file():
+            return False
+    return bool(s.asr_model.strip() or s.asr_model_path)
+
+
 def asr_ready(s: Settings) -> bool:
+    if _provider(s) == "local_whisper":
+        return _local_ready(s)
+    if _provider(s) not in {"dify", "http", "remote"}:
+        return False
     return bool(s.dify_asr_base_url.strip().lower().startswith(("https://", "http://")) and s.dify_asr_api_key.strip() and s.dify_asr_timeout_seconds > 0)
+
+
+def asr_unavailable(s: Settings) -> tuple[str, dict[str, Any]]:
+    if _provider(s) == "local_whisper":
+        return "本机语音转写尚未就绪；可先手动输入文字再整理，原日报功能不受影响", {
+            "available": False, "provider": "local_whisper", "required_env": ["ASR_PROVIDER", "ASR_MODEL_PATH"],
+        }
+    return "语音转写服务尚未配置；可先手动输入文字再整理，原日报功能不受影响", {
+        "available": False, "required_env": ["ASR_PROVIDER", "DIFY_ASR_BASE_URL", "DIFY_ASR_API_KEY"],
+    }
+
+
+class _LocalAsrError(Exception):
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def _local_model(s: Settings) -> Any:
+    key = (s.asr_model_path or s.asr_model, s.asr_device, s.asr_compute_type, s.asr_language, s.asr_cpu_threads)
+    with _LOCAL_MODEL_LOCK:
+        if key not in _LOCAL_MODELS:
+            from faster_whisper import WhisperModel
+            kwargs: dict[str, Any] = {
+                "device": s.asr_device, "compute_type": s.asr_compute_type,
+                "cpu_threads": s.asr_cpu_threads,
+            }
+            if s.asr_model_path:
+                kwargs["local_files_only"] = True
+                model = WhisperModel(s.asr_model_path, **kwargs)
+            else:
+                if s.asr_model_cache_dir:
+                    kwargs["download_root"] = s.asr_model_cache_dir
+                model = WhisperModel(s.asr_model, **kwargs)
+            _LOCAL_MODELS[key] = model
+        return _LOCAL_MODELS[key]
+
+
+def _transcribe_local(s: Settings, content: bytes) -> str:
+    """Decode locally through ffmpeg to 16k mono PCM, then run Whisper on CPU.
+
+    Audio exists only in this request's memory and bounded child-process pipes;
+    it is never uploaded, written to the database, or logged.
+    """
+    try:
+        import imageio_ffmpeg
+        ffmpeg = s.asr_ffmpeg_path or imageio_ffmpeg.get_ffmpeg_exe()
+        timeout = min(30.0, max(1.0, float(s.asr_timeout_seconds)))
+        command = [
+            ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-i", "pipe:0",
+            "-t", str(MAX_AUDIO_SECONDS + 1), "-vn", "-ac", "1", "-ar", str(_LOCAL_SAMPLE_RATE),
+            "-f", "s16le", "pipe:1",
+        ]
+        kwargs: dict[str, Any] = {"input": content, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "timeout": timeout, "check": False}
+        if hasattr(subprocess, "CREATE_NO_WINDOW"):
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        proc = subprocess.run(command, **kwargs)
+    except (OSError, subprocess.SubprocessError, ImportError):
+        raise _LocalAsrError(UPSTREAM, "本机音频解码暂时不可用，未生成转写文本；请稍后重试或改用文字输入") from None
+    pcm = proc.stdout
+    max_bytes = _LOCAL_SAMPLE_RATE * 2 * MAX_AUDIO_SECONDS
+    if proc.returncode != 0 or len(pcm) < 2 or len(pcm) % 2:
+        raise _LocalAsrError(UPSTREAM, "音频解码失败或内容不是可识别的录音，未生成转写文本")
+    if len(pcm) > max_bytes:
+        raise _LocalAsrError(VALIDATION, "单次录音请控制在 120 秒以内")
+    try:
+        import numpy as np
+        audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
+        with _LOCAL_MODEL_LOCK:
+            model = _local_model(s)
+            language = s.asr_language or None
+            options: dict[str, Any] = {
+                "language": language, "beam_size": 5, "vad_filter": False, "condition_on_previous_text": False,
+            }
+            if language and language.lower().startswith("zh"):
+                options["initial_prompt"] = "以下是普通话简体中文口语转写，请使用简体中文。"
+            segments, _info = model.transcribe(audio, **options)
+            return "".join(segment.text for segment in segments).strip()
+    except Exception:  # native/runtime model failures must not leak paths or content
+        raise _LocalAsrError(UPSTREAM, "本机语音识别暂时失败，未生成转写文本；请稍后重试或改用文字输入") from None
 
 
 def validate_audio(filename: str, content_type: str, content: bytes) -> tuple[str, str]:
@@ -50,8 +161,17 @@ def validate_audio(filename: str, content_type: str, content: bytes) -> tuple[st
 def transcribe_audio(s: Settings, actor: Actor, filename: str, content_type: str, content: bytes) -> str:
     _ensure_internal(actor)
     if not asr_ready(s):
-        raise ReportServiceError(UNAVAILABLE, "语音转写服务尚未配置；可先手动输入文字再整理，原日报功能不受影响", {"available": False, "required_env": ["DIFY_ASR_BASE_URL", "DIFY_ASR_API_KEY"]})
+        message, info = asr_unavailable(s)
+        raise ReportServiceError(UNAVAILABLE, message, info)
     mime, ext = validate_audio(filename, content_type, content)
+    if _provider(s) == "local_whisper":
+        try:
+            text = _transcribe_local(s, content)
+        except _LocalAsrError as exc:
+            raise ReportServiceError(exc.code, exc.message, {"available": True, "provider": "local_whisper"}) from None
+        if not isinstance(text, str) or not text.strip() or len(text.strip()) > 5000 or _BAD_CONTROL.search(text):
+            raise ReportServiceError(UPSTREAM, "语音转写结果为空或格式不合格，未写入口述原文", {"available": True})
+        return text.strip()
     url = s.dify_asr_base_url.strip().rstrip("/") + "/audio-to-text"
     try:
         with httpx.Client(timeout=max(1.0, float(s.dify_asr_timeout_seconds)), verify=not s.dify_asr_insecure_tls, follow_redirects=False) as client:

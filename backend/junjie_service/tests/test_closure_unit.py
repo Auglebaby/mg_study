@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import copy
 import sys
+import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from pydantic import ValidationError
 
@@ -21,9 +24,13 @@ from schemas.closure import (  # noqa: E402
 from services.management_observation import (  # noqa: E402
     ObservationIntegrityError, build_candidate, candidate_sha256, check_candidate_safety, verify_audit_record,
 )
+from services import management_observation as observation  # noqa: E402
 from services.report_permissions import Actor  # noqa: E402
 from services.report_service import ReportServiceError  # noqa: E402
-from services.voice_draft import asr_ready, normalize_draft, validate_audio  # noqa: E402
+from services.voice_draft import (  # noqa: E402
+    MAX_AUDIO_SECONDS, _LocalAsrError, _transcribe_local, asr_ready, asr_unavailable,
+    normalize_draft, transcribe_audio, validate_audio,
+)
 
 
 def settings(**overrides):
@@ -87,6 +94,71 @@ class ClosureContractTests(unittest.TestCase):
                 validate_audio(name, mime, content)
             self.assertEqual(caught.exception.code, 422)
 
+    def test_local_asr_requires_model_and_explicit_opt_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            local = settings(asr_provider="local_whisper", asr_model="small", asr_model_path=tmp)
+            with patch("services.voice_draft.importlib.util.find_spec", return_value=object()):
+                self.assertFalse(asr_ready(local))
+                (Path(tmp) / "model.bin").write_bytes(b"model")
+                self.assertTrue(asr_ready(local))
+                self.assertFalse(asr_ready(replace(local, asr_device="cuda")))
+                self.assertFalse(asr_ready(replace(local, asr_compute_type="float16")))
+                self.assertFalse(asr_ready(replace(local, asr_cpu_threads=0)))
+                self.assertFalse(asr_ready(replace(local, asr_ffmpeg_path=str(Path(tmp) / "missing.exe"))))
+            with patch("services.voice_draft.importlib.util.find_spec", return_value=None):
+                self.assertFalse(asr_ready(local))
+        message, info = asr_unavailable(local)
+        self.assertIn("本机语音转写尚未就绪", message)
+        self.assertEqual(info["provider"], "local_whisper")
+        self.assertFalse(info["available"])
+        self.assertEqual(asr_unavailable(settings())[1]["available"], False)
+
+    def test_local_asr_routes_audio_through_ffmpeg_pcm_then_whisper(self):
+        actor = Actor(id=4, real_name="员工", user_type="employee", role_code="employee", role_status=1,
+                      department="俊杰", status="normal")
+        local = settings(asr_provider="local_whisper", asr_model_path="unused", asr_cpu_threads=4)
+        seen = {}
+
+        class Model:
+            def transcribe(self, audio, **options):
+                seen["audio"] = audio
+                seen["options"] = options
+                return iter([SimpleNamespace(text="今天完成核对,"), SimpleNamespace(text="明天继续跟进。")]), None
+
+        completed = SimpleNamespace(returncode=0, stdout=b"\x00\x00\xff\x7f" * 16, stderr=b"")
+        with patch("services.voice_draft.asr_ready", return_value=True), \
+             patch("services.voice_draft.importlib.util.find_spec", return_value=object()), \
+             patch("imageio_ffmpeg.get_ffmpeg_exe", return_value=r"C:\fake\ffmpeg.exe"), \
+             patch("subprocess.run", return_value=completed) as run, \
+             patch("services.voice_draft._local_model", return_value=Model()):
+            text = transcribe_audio(local, actor, "speech.wav", "audio/wav", b"RIFF\x20\x00\x00\x00WAVEfmt ")
+        self.assertEqual(text, "今天完成核对,明天继续跟进。")
+        args, kwargs = run.call_args
+        self.assertIn("pipe:0", args[0])
+        self.assertIn(str(MAX_AUDIO_SECONDS + 1), args[0])
+        self.assertEqual(args[0][-3:], ["-f", "s16le", "pipe:1"])
+        self.assertEqual(kwargs["input"], b"RIFF\x20\x00\x00\x00WAVEfmt ")
+        self.assertEqual(len(seen["audio"]), len(completed.stdout) // 2)
+        self.assertAlmostEqual(float(seen["audio"][1]), 32767 / 32768)
+        self.assertEqual(seen["options"]["language"], "zh")
+        self.assertIn("简体中文", seen["options"]["initial_prompt"])
+        self.assertFalse(seen["options"]["vad_filter"])
+
+    def test_local_asr_rejects_overlong_or_broken_audio_and_never_leaks_runtime(self):
+        s = settings(asr_provider="local_whisper", asr_model_path="unused")
+        oversize = SimpleNamespace(returncode=0, stdout=b"\x00\x00" * (16000 * (MAX_AUDIO_SECONDS + 1)), stderr=b"")
+        with patch("imageio_ffmpeg.get_ffmpeg_exe", return_value=r"C:\fake\ffmpeg.exe"), \
+             patch("subprocess.run", return_value=oversize):
+            with self.assertRaises(_LocalAsrError) as caught:
+                _transcribe_local(s, b"RIFF\x20\x00\x00\x00WAVEfmt ")
+        self.assertEqual(caught.exception.code, 422)
+        for bad in (SimpleNamespace(returncode=1, stdout=b"", stderr=b"secret"), SimpleNamespace(returncode=0, stdout=b"", stderr=b"")):
+            with patch("imageio_ffmpeg.get_ffmpeg_exe", return_value=r"C:\fake\ffmpeg.exe"), patch("subprocess.run", return_value=bad):
+                with self.assertRaises(_LocalAsrError) as caught:
+                    _transcribe_local(s, b"RIFF\x20\x00\x00\x00WAVEfmt ")
+            self.assertEqual(caught.exception.code, 502)
+            self.assertNotIn("secret", caught.exception.message)
+
     def test_observation_audit_binding_is_exact_and_requires_distinct_models(self):
         normalized = {"summary": "仅观察", "highlights": ["完成一项"], "risks": [], "suggestions": []}
         authority = {"meta": {
@@ -120,6 +192,31 @@ class ClosureContractTests(unittest.TestCase):
         with self.assertRaises(ObservationIntegrityError):
             verify_audit_record(row=row, actor_id=7, candidate=changed, request_id="req-1",
                                 primary_model="business-model", audit_model="independent-model")
+
+    def test_observation_list_applies_visibility_to_each_row(self):
+        class Cursor:
+            def execute(self, sql, params):
+                self.sql, self.params = sql, params
+
+            def fetchall(self):
+                return [{"id": 1, "created_by": 7}, {"id": 2, "created_by": 8}]
+
+        class Context:
+            def __enter__(self):
+                return Cursor()
+
+            def __exit__(self, *args):
+                return False
+
+        actor = SimpleNamespace(id=7, user_type="employee", role_code="employee")
+        with patch.object(observation, "db_cursor", return_value=Context()), \
+                patch.object(observation, "_ensure_internal"), \
+                patch.object(observation, "_public", side_effect=lambda row: {"id": row["id"]}), \
+                patch.object(observation, "_can_read", side_effect=lambda settings, actor, row: row["created_by"] == actor.id):
+            result = observation.list_management_observations(settings(), actor)
+        self.assertEqual([item["id"] for item in result["items"]], [1])
+        self.assertEqual(result["count"], 1)
+        self.assertFalse(result["formal"])
 
 
 if __name__ == "__main__":

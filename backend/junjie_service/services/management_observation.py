@@ -306,7 +306,10 @@ def list_management_observations(settings: Settings, actor: Actor, *, report_dat
     with db_cursor(settings) as cur:
         cur.execute("SELECT " + _select_columns() + " FROM daily_management_ai_observation" + clause + " ORDER BY create_time DESC,id DESC LIMIT %s", tuple(params + [max(1, min(int(limit), 50))]))
         rows = [dict(r) for r in list(cur.fetchall() or [])]
-    items = [p for p in (_public(r) for r in rows) if _can_read(settings, actor, r)]
+    items = []
+    for row in rows:
+        if _can_read(settings, actor, row):
+            items.append(_public(row))
     return {"items": items, "count": len(items), "formal": False, "notice": "仅列出本人有权查看的已批准观察草稿；不包含待定或驳回的审计请求，不返回原始日报。"}
 
 

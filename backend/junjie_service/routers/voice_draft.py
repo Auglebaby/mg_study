@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from fastapi import APIRouter, Depends, File, UploadFile
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 from common import fail, ok
 from config import Settings
 from deps import get_settings
@@ -10,7 +11,7 @@ from routers.report import get_report_actor
 from schemas.closure import VoiceDraftRequest
 from services.report_permissions import Actor
 from services.report_service import ReportServiceError
-from services.voice_draft import MAX_AUDIO_BYTES, build_voice_draft, transcribe_audio
+from services.voice_draft import MAX_AUDIO_BYTES, asr_unavailable, build_voice_draft, transcribe_audio
 
 logger = logging.getLogger("junjie.voice_draft")
 router = APIRouter(prefix="/daily-reports", tags=["M3-04 口述日报草稿"])
@@ -41,9 +42,11 @@ async def transcribe(audio: UploadFile = File(...), settings: Settings = Depends
         # Do not buffer unbounded uploads; an unconfigured ASR fails before reading.
         from services.voice_draft import asr_ready
         if not asr_ready(settings):
-            raise ReportServiceError(4004, "语音转写服务尚未配置；可先手动输入文字再整理，原日报功能不受影响", {"available": False, "required_env": ["DIFY_ASR_BASE_URL", "DIFY_ASR_API_KEY"]})
+            message, info = asr_unavailable(settings)
+            raise ReportServiceError(4004, message, info)
         content = await audio.read(MAX_AUDIO_BYTES + 1)
-        text = transcribe_audio(settings, actor, audio.filename or "", audio.content_type or "", content)
+        # Local Whisper/ffmpeg is CPU-bound; keep FastAPI's event loop responsive.
+        text = await run_in_threadpool(transcribe_audio, settings, actor, audio.filename or "", audio.content_type or "", content)
         return ok({"text": text, "length": len(text), "notice": "仅转写为口述原文，尚未生成草稿或保存；请核对后点击整理。"})
     except ReportServiceError as exc:
         return _fail(exc, "语音转写暂不可用")
