@@ -2,9 +2,9 @@ import { el, button, field, mask, stamp, ledger, load } from './ui.js'
 import {
   ensureGuideStyle, GUIDE_PROMPTS, guideFailureMessage, isOnboardingIntent,
   ONBOARDING_CHAT_PATH, validateOnboardingResult
-} from '/api/junjie/ui/integration/onboarding-guide.js?v=20261221-closure-v1'
+} from '/api/junjie/ui/integration/onboarding-guide.js?v=20261221-closure-v2'
 import { ensureAssistantStyle } from '/api/junjie/ui/integration/assistant-center.js'
-import { routeAssistantIntent } from '/api/junjie/ui/integration/assistant-router.js?v=20261221-closure-v1'
+import { routeAssistantIntent } from '/api/junjie/ui/integration/assistant-router.js?v=20261221-closure-v2'
 import { answerDemoOrg, isOrgDemoMode } from '/api/junjie/ui/integration/org-demo-data.js'
 import { orgCenter } from '/api/junjie/ui/integration/org-center.js'
 export { manage } from './manage.js'

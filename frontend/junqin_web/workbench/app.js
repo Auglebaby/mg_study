@@ -1,9 +1,9 @@
 import { qimeiHub } from './qimei-hub.js'
-import { api } from './api.js'
+import { api } from './api.js?v=20261221-local-asr-v2'
 import { start } from './auth.js'
 import { resetSession, sessionSignal } from './storage.js'
 import { el } from './ui.js'
-import { today, assistant, manage, leads, org, integration } from './modules.js?v=20261221-closure-v1'
+import { today, assistant, manage, leads, org, integration } from './modules.js?v=20261221-closure-v2'
 
 const icons = {
   lifecycle: 'M4 3h16v18H4zM8 3v18M11 8h6m-6 4h6',
@@ -22,7 +22,7 @@ const icons = {
 async function junjieReports(root, ctx) {
   root.replaceChildren(el('p', 'muted', '正在加载俊杰报告与看板…'))
   try {
-    const { reportCenter } = await import('/api/junjie/ui/integration/report-center.js?v=20261221-closure-v1')
+    const { reportCenter } = await import('/api/junjie/ui/integration/report-center.js?v=20261221-closure-v2')
     if (ctx.signal.aborted) return
     root.replaceChildren()
     reportCenter(root, ctx)
@@ -39,7 +39,7 @@ async function junjieReports(root, ctx) {
 async function junjieDaily(root, ctx) {
   root.replaceChildren(el('p', 'muted', '正在加载员工日报…'))
   try {
-    const { dailyReports } = await import('/api/junjie/ui/integration/daily-report.js?v=20261221-closure-v1')
+    const { dailyReports } = await import('/api/junjie/ui/integration/daily-report.js?v=20261221-closure-v2')
     if (ctx.signal.aborted) return
     root.replaceChildren()
     dailyReports(root, ctx)

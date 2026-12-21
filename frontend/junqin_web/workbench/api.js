@@ -12,10 +12,11 @@ function failure(path, method, status, payload) {
     409: '记录已变更或预览已失效，请刷新后重新核对。',
     422: '请检查必填项、格式和取值范围。'
   })[status] || (write ? '未能确认操作结果，请先核实记录。' : '服务暂不可用，请稍后重试。')
-  if (write && (business || /^\/api\/junjie\/(daily-reports|assistant|audit)\//.test(path)) && [403, 503].includes(status)) {
+  if (write && (business || /^\/api\/junjie\/(daily-reports|assistant|audit)\//.test(path)) && [403, 422, 503].includes(status)) {
     const reason = String(payload?.message || '')
-    message = '操作未获放行。' + (reason && !/[<>{}]|token|secret|stack|sql|api[_ -]?key/i.test(reason)
-      ? mask(reason).slice(0, 160) : '请核对审批内容与审计服务状态。')
+    const safe = reason && !/[<>{}]|token|secret|stack|sql|api[_ -]?key/i.test(reason) ? mask(reason).slice(0, 160) : ''
+    // A quiet recording is an input problem, not a permission/audit failure.
+    message = status === 422 ? (safe || message) : '操作未获放行。' + (safe || '请核对审批内容与审计服务状态。')
   }
   return Object.assign(new Error(message), { status, code: payload?.code })
 }

@@ -17,6 +17,12 @@ FORBIDDEN, UNAVAILABLE, VALIDATION, UPSTREAM, CONFLICT = 4003, 4004, 422, 502, 4
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
 MAX_AUDIO_SECONDS = 120
 _LOCAL_SAMPLE_RATE = 16000
+_LOCAL_PROMPT = "以下是普通话简体中文口语转写，请使用简体中文。"
+# Whisper may emit the prompt or unrelated short words on an empty room.
+# Only keep segments with usable speech confidence; do not return a draft for silence.
+_MIN_SPEECH_PROB = 0.40
+_MIN_AVG_LOGPROB = -1.0
+_MAX_COMPRESSION_RATIO = 2.4
 _LOCAL_MODEL_LOCK = threading.RLock()
 _LOCAL_MODELS: dict[tuple[str, str, str, str, int], Any] = {}
 _BAD_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -139,9 +145,25 @@ def _transcribe_local(s: Settings, content: bytes) -> str:
                 "language": language, "beam_size": 5, "vad_filter": False, "condition_on_previous_text": False,
             }
             if language and language.lower().startswith("zh"):
-                options["initial_prompt"] = "以下是普通话简体中文口语转写，请使用简体中文。"
+                options["initial_prompt"] = _LOCAL_PROMPT
             segments, _info = model.transcribe(audio, **options)
-            return "".join(segment.text for segment in segments).strip()
+            parts: list[str] = []
+            for segment in segments:
+                text = (getattr(segment, "text", "") or "").strip()
+                if not text:
+                    continue
+                speech_prob = 1.0 - float(getattr(segment, "no_speech_prob", 1.0))
+                avg_logprob = float(getattr(segment, "avg_logprob", float("-inf")))
+                compression = float(getattr(segment, "compression_ratio", float("inf")))
+                if speech_prob < _MIN_SPEECH_PROB or avg_logprob <= _MIN_AVG_LOGPROB or compression > _MAX_COMPRESSION_RATIO:
+                    continue
+                parts.append(text)
+            transcript = "".join(parts).strip()
+            if not transcript:
+                raise _LocalAsrError(VALIDATION, "未识别到清晰语音，未生成转写文本；请靠近麦克风重试，或改用文字输入")
+            return transcript
+    except _LocalAsrError:
+        raise
     except Exception:  # native/runtime model failures must not leak paths or content
         raise _LocalAsrError(UPSTREAM, "本机语音识别暂时失败，未生成转写文本；请稍后重试或改用文字输入") from None
 

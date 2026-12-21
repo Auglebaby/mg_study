@@ -123,7 +123,10 @@ class ClosureContractTests(unittest.TestCase):
             def transcribe(self, audio, **options):
                 seen["audio"] = audio
                 seen["options"] = options
-                return iter([SimpleNamespace(text="今天完成核对,"), SimpleNamespace(text="明天继续跟进。")]), None
+                return iter([
+                    SimpleNamespace(text="今天完成核对,", no_speech_prob=0.02, avg_logprob=-0.2, compression_ratio=1.1),
+                    SimpleNamespace(text="明天继续跟进。", no_speech_prob=0.03, avg_logprob=-0.3, compression_ratio=1.2),
+                ]), None
 
         completed = SimpleNamespace(returncode=0, stdout=b"\x00\x00\xff\x7f" * 16, stderr=b"")
         with patch("services.voice_draft.asr_ready", return_value=True), \
@@ -143,6 +146,27 @@ class ClosureContractTests(unittest.TestCase):
         self.assertEqual(seen["options"]["language"], "zh")
         self.assertIn("简体中文", seen["options"]["initial_prompt"])
         self.assertFalse(seen["options"]["vad_filter"])
+
+    def test_local_asr_does_not_turn_silence_or_prompt_echo_into_a_transcript(self):
+        s = settings(asr_provider="local_whisper", asr_model_path="unused")
+        completed = SimpleNamespace(returncode=0, stdout=b"\x00\x00\x10\x00" * 16, stderr=b"")
+        quiet_or_repetitive = [
+            [],
+            [SimpleNamespace(text="请使用简体中文口语转写，", no_speech_prob=0.70, avg_logprob=-0.52, compression_ratio=0.77)],
+            [SimpleNamespace(text="谢谢", no_speech_prob=0.65, avg_logprob=-0.45, compression_ratio=1.0)],
+            [SimpleNamespace(text="重复重复重复重复重复重复", no_speech_prob=0.1, avg_logprob=-0.2, compression_ratio=3.2)],
+        ]
+        for fake_segments in quiet_or_repetitive:
+            class Model:
+                def transcribe(self, audio, **options):
+                    return iter(fake_segments), None
+            with patch("imageio_ffmpeg.get_ffmpeg_exe", return_value=r"C:\fake\ffmpeg.exe"), \
+                 patch("subprocess.run", return_value=completed), \
+                 patch("services.voice_draft._local_model", return_value=Model()):
+                with self.assertRaises(_LocalAsrError) as caught:
+                    _transcribe_local(s, b"RIFF\x20\x00\x00\x00WAVEfmt ")
+            self.assertEqual(caught.exception.code, 422)
+            self.assertIn("未识别到清晰语音", caught.exception.message)
 
     def test_local_asr_rejects_overlong_or_broken_audio_and_never_leaks_runtime(self):
         s = settings(asr_provider="local_whisper", asr_model_path="unused")

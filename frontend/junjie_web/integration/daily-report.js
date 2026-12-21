@@ -726,7 +726,7 @@ export function dailyReports(root, ctx) {
       }
       editor.append(form)
     }
-    editor.append(h('p', 'jd-footnote', '可直接手工填写，或自愿选择 AI/语音辅助预填。AI 与转写结果尚未保存，必须由本人核对后点击保存草稿或预览提交；不会自动提交、生成汇总报告或发送通知。语音需独立 ASR 服务已配置，否则可先用文字整理。'))
+    editor.append(h('p', 'jd-footnote', '可直接手工填写，或自愿选择 AI/语音辅助预填。AI 与转写结果尚未保存，必须由本人核对后点击保存草稿或预览提交；不会自动提交、生成汇总报告或发送通知。语音使用后台已启用的转写服务（可由部署方配置为本机模型）；若转写不可用，可改用文字整理。'))
 
     const side = h('aside', 'jd-card jd-side', h('div', 'jd-card-head', h('h2', '', '我的日报记录'),
       h('span', 'jd-muted', '仅自己可见')))
