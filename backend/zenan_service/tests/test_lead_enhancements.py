@@ -31,6 +31,7 @@ class FakeAuditClient:
             suggested_fix=None,
             confidence=0.95,
             audit_model="deepseek-v4-flash",
+            audit_log_id=101,
             latency_ms=5,
         )
         self.calls = 0
@@ -43,6 +44,7 @@ class FakeAuditClient:
 def make_settings(tmp_path: Path, **overrides) -> Settings:
     base = dict(
         mock_base_services=False,
+        auth_required=False,
         audit_model_name="deepseek-v4-flash",
         dify_base_url="http://dify.local/v1",
         dify_api_key="app-test",

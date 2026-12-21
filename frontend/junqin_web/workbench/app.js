@@ -1,9 +1,10 @@
 import { qimeiHub } from './qimei-hub.js'
-import { api } from './api.js'
+import { api, blobApi } from './api.js'
 import { start } from './auth.js'
 import { resetSession, sessionSignal } from './storage.js'
 import { el } from './ui.js'
 import { today, assistant, manage, leads, org, integration } from './modules.js'
+import { zenan } from './zenan.js'
 
 const icons = {
   lifecycle: 'M4 3h16v18H4zM8 3v18M11 8h6m-6 4h6',
@@ -12,7 +13,8 @@ const icons = {
   manage: 'M2 9l10-5 10 5-10 5zM6 11v6q6 4 12 0v-6M22 9v7',
   leads: 'M3 5h18v15H3zM14 10h4m-4 4h3M6 16q3-5 6 0M11 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0',
   org: 'M9 3h6v5H9zM12 8v4M5 16v-4h14v4M2 16h6v5H2zM16 16h6v5h-6z',
-  integration: 'M4 8h16l-5-5M20 16H4l5 5'
+  integration: 'M4 8h16l-5-5M20 16H4l5 5',
+  zenan: 'M4 5h16v14H4zM4 9h16M8 13h3m2 0h3M8 16h8'
 }
 
 function navLink(key, label, active, action) {
@@ -43,6 +45,8 @@ function enter(profile) {
     has('manage') && ['employee','team_leader','manager','admin'].includes(profile.role_code) &&
       ['lifecycle','留学档案',qimeiHub],
     has('M1') && ['leads', '客户研判', leads],
+    ['employee', 'team_leader', 'manager', 'admin'].includes(profile.role_code) &&
+      ['zenan', '紫南客户运营', zenan],
     has('M5') && ['org', '组织与报告', org],
     can('integration.manage') && ['integration', '集成与对账', integration, 'integration.manage']
   ].filter(Boolean)
@@ -99,7 +103,7 @@ function enter(profile) {
         throw error
       }
     }
-    render(root, { api: request, can, tab, signal, chat, role: profile.role_code, userId: profile.user_id,
+    render(root, { api: request, blobApi, can, tab, signal, chat, role: profile.role_code, userId: profile.user_id,
       allowsTab: id => has('manage') && tabs.some(([name]) => name === id) })
   }
 

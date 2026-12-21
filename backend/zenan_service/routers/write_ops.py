@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
 from backend.zenan_service.auth import bind_identity
@@ -38,6 +38,34 @@ def _bound_request(req, request: Request):
 def write_ops_catalog(request: Request):
     """列出可接入的写操作 Action（供编排层 / 文档 / 前端展示）。"""
     return {"code": 0, "message": "ok", "data": {"actions": _svc(request).catalog()}}
+
+
+@router.get("")
+def write_ops_list(
+    request: Request,
+    operator_id: int = Query(..., gt=0),
+    operator_role: str = Query("employee"),
+    status: str | None = Query(None),
+    action_id: str | None = Query(None),
+    operation_kind: str | None = Query(None),
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+):
+    """写操作记录列表（按角色限定可见范围）。"""
+    actor = getattr(request.state, "actor", None)
+    operator_id, operator_role = bind_identity(
+        actor, operator_id, operator_role, default_role="employee"
+    )
+    outcome = _svc(request).list_operations(
+        operator_id=operator_id,
+        operator_role=operator_role,
+        status=status,
+        action_id=action_id,
+        operation_kind=operation_kind,
+        limit=limit,
+        offset=offset,
+    )
+    return JSONResponse(status_code=outcome.http_status, content=outcome.to_body())
 
 
 @router.post("/preview")

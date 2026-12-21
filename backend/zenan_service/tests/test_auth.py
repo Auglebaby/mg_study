@@ -150,7 +150,7 @@ def test_all_zenan_business_routes_attach_the_actor_dependency(tmp_path):
             for route in wrapper.original_router.routes
             if isinstance(route, APIRoute) and route.path.startswith("/api/zenan/")
         )
-    assert len(paths) == 80
+    assert len(paths) == 83  # 80 + write-ops 列表 / 目录 / 记录详情（M3-12 前端补齐）
 
 
 def test_authenticated_role_replaces_spoofed_role_in_compliance_route(monkeypatch, tmp_path):
