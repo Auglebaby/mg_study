@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from schemas.report import DailyReportSaveRequest
+from schemas.report import DailyReportSaveRequest, DailyReportWithdrawRequest
 from services import daily_report_service as svc
 from services.report_permissions import Actor
 from services.report_service import ReportServiceError
@@ -33,7 +33,9 @@ def payload(content="完成材料核对\n整理院校申请进度", risks="暂�
 class FakeCursor:
     def __init__(self):
         self.rows = {}
+        self.revisions = []
         self.next_id = 200
+        self.next_event_id = 9000
         self.now = datetime(2026, 12, 21, 10, 0, 0)
         self._one = None
         self._all = []
@@ -60,6 +62,23 @@ class FakeCursor:
                 reverse=True,
             )
             self._all = rows[offset: offset + limit]
+        elif q.startswith("INSERT INTO employee_daily_report_revision"):
+            (report_id, employee_id, day, event_type, raw, structured, content,
+             progress, risks, plan) = params
+            report = self.rows[report_id]
+            assert report["employee_id"] == employee_id and report["report_date"] == day
+            assert event_type in {"submitted", "withdrawn"}
+            self.now += timedelta(seconds=1)
+            self.revisions.append({
+                "id": self.next_event_id, "report_id": report_id, "employee_id": employee_id,
+                "report_date": day, "event_type": event_type, "raw_content": raw,
+                "structured_sections": structured, "content": content,
+                "key_progress": progress, "risks": risks, "next_plan": plan,
+                "event_time": self.now,
+            })
+            self.lastrowid = self.next_event_id
+            self.next_event_id += 1
+            self.rowcount = 1
         elif q.startswith("INSERT INTO employee_daily_report"):
             employee_id, day, raw, structured, content, progress, risks, plan, status = params
             row_id = self.next_id
@@ -72,6 +91,13 @@ class FakeCursor:
                 "create_time": self.now, "update_time": self.now,
             }
             self.lastrowid = row_id
+            self.rowcount = 1
+        elif q.startswith("UPDATE employee_daily_report SET status = 'draft'"):
+            row_id = params[-2]
+            row = self.rows.get(row_id)
+            assert row is not None
+            self.now += timedelta(seconds=1)
+            row.update(status="draft", update_time=self.now)
             self.rowcount = 1
         elif q.startswith("UPDATE employee_daily_report SET"):
             row_id = params[-2]
@@ -235,6 +261,108 @@ class DailyReportUnitTests(unittest.TestCase):
                 DailyReportSaveRequest(raw_text="原文", structured_sections={"completed_today": ["只有一项"]})
             )
         self.assertEqual(malformed.exception.code, 4001)
+
+    def test_today_submit_withdraw_edit_and_resubmit_append_immutable_revisions(self):
+        today = svc._business_today(self.settings).isoformat()
+        original = "今天核对学员材料，发现家长的反馈待跟进。"
+        first = svc.submit_my_report(
+            self.settings, self.actor, today, DailyReportSaveRequest(raw_text=original)
+        )
+        first_report = first["report"]
+        self.assertEqual(first_report["status"], "submitted")
+        self.assertEqual(len(self.cur.revisions), 1)
+        self.assertEqual(first["revision_event_id"], self.cur.revisions[0]["id"])
+        self.assertEqual(self.cur.revisions[0]["event_type"], "submitted")
+
+        withdrawn = svc.withdraw_my_report(
+            self.settings, self.actor, today, DailyReportWithdrawRequest(expected_update_time=first_report["update_time"])
+        )
+        draft = withdrawn["report"]
+        self.assertTrue(withdrawn["withdrawn"])
+        self.assertEqual(draft["status"], "draft")
+        self.assertIsNone(draft["submitted_at"])
+        self.assertEqual(draft["raw_text"], original)
+        self.assertEqual(draft["completed_today"], original)
+        self.assertNotEqual(draft["update_time"], first_report["update_time"])
+        self.assertEqual([r["event_type"] for r in self.cur.revisions], ["submitted", "withdrawn"])
+        self.assertEqual(withdrawn["revision_event_id"], self.cur.revisions[1]["id"])
+        self.assertEqual(self.cur.revisions[0]["raw_content"], original)
+        self.assertEqual(self.cur.revisions[1]["raw_content"], original)
+        self.assertEqual(self.cur.revisions[1]["employee_id"], self.actor.id)
+        self.assertEqual(self.cur.revisions[1]["report_date"].isoformat(), today)
+
+        revised = original + "\n已补记家长回复，明天继续跟进。"
+        saved = svc.save_my_draft(
+            self.settings, self.actor, today,
+            DailyReportSaveRequest(raw_text=revised, expected_update_time=draft["update_time"]),
+        )
+        self.assertEqual(saved["report"]["status"], "draft")
+        self.assertEqual(len(self.cur.revisions), 2, "保存草稿不追加提交或撤回快照")
+        resubmitted = svc.submit_my_report(
+            self.settings, self.actor, today,
+            DailyReportSaveRequest(raw_text=revised, expected_update_time=saved["report"]["update_time"]),
+        )
+        self.assertEqual(resubmitted["report"]["status"], "submitted")
+        self.assertEqual(resubmitted["report"]["raw_text"], revised)
+        self.assertEqual([r["event_type"] for r in self.cur.revisions], ["submitted", "withdrawn", "submitted"])
+        self.assertEqual([r["raw_content"] for r in self.cur.revisions], [original, original, revised])
+        self.assertEqual(len({r["id"] for r in self.cur.revisions}), 3)
+
+    def test_withdraw_restricted_to_owner_today_submitted_and_current_revision(self):
+        future = (svc._business_today(self.settings) + timedelta(days=1)).isoformat()
+        today = svc._business_today(self.settings).isoformat()
+        past = (svc._business_today(self.settings) - timedelta(days=1)).isoformat()
+
+        historical = svc.submit_my_report(
+            self.settings, self.actor, past, DailyReportSaveRequest(raw_text="过去日期已提交")
+        )["report"]
+        with self.assertRaises(ReportServiceError) as archived:
+            svc.withdraw_my_report(
+                self.settings, self.actor, past, DailyReportWithdrawRequest(expected_update_time=historical["update_time"])
+            )
+        self.assertEqual(archived.exception.code, 4090)
+        self.assertEqual(svc.get_my_report(self.settings, self.actor, past)["status"], "submitted")
+        self.assertEqual(len(self.cur.revisions), 1)
+
+        draft = svc.save_my_draft(
+            self.settings, self.actor, today, DailyReportSaveRequest(raw_text="尚未提交的草稿")
+        )["report"]
+        with self.assertRaises(ReportServiceError) as not_submitted:
+            svc.withdraw_my_report(
+                self.settings, self.actor, today, DailyReportWithdrawRequest(expected_update_time=draft["update_time"])
+            )
+        self.assertEqual(not_submitted.exception.code, 4090)
+        self.assertEqual(svc.get_my_report(self.settings, self.actor, today)["status"], "draft")
+
+        submitted = svc.submit_my_report(
+            self.settings, self.actor, today,
+            DailyReportSaveRequest(raw_text="今天的已提交原文", expected_update_time=draft["update_time"]),
+        )["report"]
+        other = make_actor(uid=9, name="其他员工")
+        with self.assertRaises(ReportServiceError) as owner_only:
+            svc.withdraw_my_report(
+                self.settings, other, today, DailyReportWithdrawRequest(expected_update_time=submitted["update_time"])
+            )
+        self.assertEqual(owner_only.exception.code, 4090)
+        with self.assertRaises(ReportServiceError) as stale:
+            svc.withdraw_my_report(
+                self.settings, self.actor, today, DailyReportWithdrawRequest(expected_update_time="stale-revision")
+            )
+        self.assertEqual(stale.exception.code, 4090)
+        self.assertEqual(svc.get_my_report(self.settings, self.actor, today)["status"], "submitted")
+        with self.assertRaises(ReportServiceError) as missing_revision:
+            svc.withdraw_my_report(
+                self.settings, self.actor, today, DailyReportWithdrawRequest(expected_update_time="   ")
+            )
+        self.assertEqual(missing_revision.exception.code, 4001)
+        disabled = Actor(8, "停用账号", "employee", "employee", 1, "项目组", "disabled")
+        with self.assertRaises(ReportServiceError) as disabled_actor:
+            svc.withdraw_my_report(
+                self.settings, disabled, today, DailyReportWithdrawRequest(expected_update_time=submitted["update_time"])
+            )
+        self.assertEqual(disabled_actor.exception.code, 4003)
+        self.assertEqual(svc.get_my_report(self.settings, self.actor, today)["status"], "submitted")
+        self.assertEqual(len(self.cur.revisions), 2, "仅past和today的两次成功提交留痕，拒绝操作不追加")
 
 
 if __name__ == "__main__":

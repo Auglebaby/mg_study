@@ -12,7 +12,7 @@ from common import fail, ok
 from config import Settings
 from deps import get_settings
 from routers.report import get_report_actor
-from schemas.report import DailyReportSaveRequest
+from schemas.report import DailyReportSaveRequest, DailyReportWithdrawRequest
 from services.daily_report_service import (
     CODE_CONFLICT,
     CODE_FORBIDDEN,
@@ -21,6 +21,7 @@ from services.daily_report_service import (
     list_my_reports,
     save_my_draft,
     submit_my_report,
+    withdraw_my_report,
 )
 from services.report_permissions import Actor
 from services.report_service import ReportServiceError
@@ -99,6 +100,21 @@ def submit_my_daily_report(
 ):
     try:
         return ok(submit_my_report(settings, actor, report_date, payload))
+    except ReportServiceError as exc:
+        return _failure(exc)
+    except Exception as exc:  # noqa: BLE001
+        return _unexpected(exc)
+
+
+@router.post("/me/{report_date}/withdraw", summary="撤回本人今天已提交的日报并恢复可编辑草稿，原提交追加留痕")
+def withdraw_my_daily_report(
+    payload: DailyReportWithdrawRequest,
+    report_date: date = Path(..., description="日报归属日期 YYYY-MM-DD"),
+    settings: Settings = Depends(get_settings),
+    actor: Actor = Depends(get_report_actor),
+):
+    try:
+        return ok(withdraw_my_report(settings, actor, report_date, payload))
     except ReportServiceError as exc:
         return _failure(exc)
     except Exception as exc:  # noqa: BLE001

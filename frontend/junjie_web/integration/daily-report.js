@@ -2,7 +2,7 @@
 import { ensureDailyInsightsStyle, mountManagement, mountMyLedger } from './daily-insights.js?v=20261221-closure-v2'
 
 export const DAILY_API = '/api/junjie/daily-reports/me'
-export const DAILY_STYLE_VERSION = 'jj-daily.v5-local-streaming'
+export const DAILY_STYLE_VERSION = 'jj-daily.v6-withdraw-revise'
 export const DAILY_LIMITS = Object.freeze({
   raw: 4000, lines: 50, contentLine: 1000, riskLine: 500, planLine: 1000
 })
@@ -91,6 +91,11 @@ export function validateDailyDate(value, today = shanghaiToday()) {
   if (!isIsoDate(value)) return '请选择有效的日报日期。'
   if (value > today) return '不能填写未来日期的日报，请选择今天或过去的日期。'
   return null
+}
+
+/** 仅本人今天已提交的日报可撤回；后端还会按业务时区、归属和修订版本二次校验。 */
+export function canWithdrawReport(report, today = shanghaiToday()) {
+  return report?.status === 'submitted' && report?.report_date === today
 }
 
 export function splitDailyLines(value) {
@@ -205,12 +210,17 @@ export function ensureDailyStyle(documentRef = globalThis.document) {
 }
 
 function failureMessage(error, action = 'save') {
-  if (error?.status === 409) return '该日期的日报已被其他页面更新或提交。请重新载入后再修改。'
+  if (error?.status === 409) {
+    return action === 'withdraw'
+      ? '该日报状态已变化，或已超出“仅今天提交可撤回”的范围。请重新载入核对后再操作。'
+      : '该日期的日报已被其他页面更新或提交。请重新载入后再修改。'
+  }
   if (error?.status === 422) return '内容未通过服务端校验，请检查原文长度与格式后重试。'
   if (error?.status === 403) return '当前账号不能操作员工本人日报。'
   if (error?.status === 401) return error.message || '登录已失效，请重新登录后重试。'
   if (error?.status >= 500 || error?.status === 502) {
-    return `服务暂时没有确认${action === 'submit' ? '提交' : '保存'}结果。请重新载入该日期核实状态后再操作，避免重复提交。`
+    const verb = action === 'submit' ? '提交' : action === 'withdraw' ? '撤回' : '保存'
+    return `服务暂时没有确认${verb}结果。请重新载入该日期核实状态后再操作，避免重复提交。`
   }
   return error?.message || '操作未完成，请稍后重试。'
 }
@@ -239,6 +249,7 @@ export function dailyReports(root, ctx) {
   let dirtyNode = null
   let saveButton = null
   let previewButton = null
+  let withdrawButton = null
   let tabBar = null
   let aiRegion = null
   let aiButtons = {}
@@ -339,6 +350,7 @@ export function dailyReports(root, ctx) {
     if (aiButtons.analyze) aiButtons.analyze.disabled = state.saving || aiBusy || !area
     if (aiButtons.adopt) aiButtons.adopt.disabled = state.saving || aiBusy
     if (aiButtons.revert) aiButtons.revert.disabled = state.saving || aiBusy
+    if (withdrawButton) withdrawButton.disabled = state.saving || aiBusy
     if (area && !submitted()) area.readOnly = Boolean(voice && !voice.finished)
   }
 
@@ -909,6 +921,71 @@ export function dailyReports(root, ctx) {
     return section
   }
 
+  function openWithdrawDialog() {
+    if (state.saving || aiBusy || !canWithdrawReport(state.record, today)) return
+    const dialog = h('dialog', 'jd-dialog jd-withdraw-dialog')
+    dialog.setAttribute('aria-labelledby', 'jd-daily-withdraw-title')
+    const cancel = button('暂不撤回', () => dialog.close('cancel'), 'daily-cancel-withdraw')
+    const confirm = button('确认撤回并继续修改', () => dialog.close('confirm'), 'daily-confirm-withdraw', 'primary')
+    const dialogTitle = h('h2', '', '要撤回今天的已提交日报吗？')
+    dialogTitle.id = 'jd-daily-withdraw-title'
+    dialog.append(
+      h('div', 'jd-dialog-head', h('p', 'jd-kicker', '仅限今天 · 撤回后修改'), dialogTitle),
+      h('p', 'jd-dialog-sub', `日报日期：${dateLabel(state.date)}。撤回后，这份日报会恢复为可编辑草稿，修改期间不计入已提交统计。`),
+      h('p', 'jd-dialog-warning', '原提交内容会保留在修订记录中，不会被删除或覆盖。撤回不会自动保存或重新提交；你修改并核对后，需要再次点击“预览并提交”并确认。'),
+      h('p', 'jd-muted', '仅本人今天已提交的日报可以撤回；历史日期已归档，不能撤回。'),
+      h('div', 'jd-dialog-actions', cancel, confirm))
+    dialog.addEventListener('close', () => {
+      const confirmed = dialog.returnValue === 'confirm'
+      dialog.remove()
+      if (confirmed) void withdrawReport()
+    }, { once: true })
+    root.append(dialog)
+    dialog.showModal()
+    cancel.focus()
+  }
+
+  async function withdrawReport() {
+    if (state.saving || aiBusy) return
+    const current = state.record
+    if (!canWithdrawReport(current, today)) {
+      showNotice('error', '仅本人今天已提交的日报可以撤回；请重新载入并核对当前状态。', { reload: true })
+      return
+    }
+    state.saving = true
+    clearNotice()
+    setBusy(true)
+    if (withdrawButton) withdrawButton.textContent = '正在撤回…'
+    try {
+      const result = await ctx.api(`${DAILY_API}/${encodeURIComponent(state.date)}/withdraw`, {
+        method: 'POST', body: { expected_update_time: current.update_time }, signal: ctx.signal
+      })
+      if (ctx.signal.aborted) return
+      if (!result?.report || result.report.status !== 'draft' || !result.withdrawn) {
+        throw new Error('服务端未确认日报已撤回，请重新载入该日期核实。')
+      }
+      state.saving = false
+      state.record = result.report
+      state.dirty = false
+      state.loadError = null
+      state.ai = null
+      state.aiAnalysis = null
+      state.aiStatus = null
+      state.structured = null
+      state.notice = {
+        kind: 'success',
+        text: `已撤回 ${state.date} 的已提交日报（编号 #${result.report.id}），恢复为可编辑草稿。原提交内容已保留在修订记录中；修改后请再次预览并确认提交。`
+      }
+      render()
+      refreshHistory()
+    } catch (error) {
+      if (ctx.signal.aborted) return
+      state.saving = false
+      setBusy(false)
+      showNotice('error', failureMessage(error, 'withdraw'), { reload: error?.status === 409 })
+    }
+  }
+
   function openPreview() {
     if (state.saving || aiBusy || submitted()) return
     const built = currentPayload()
@@ -936,7 +1013,7 @@ export function dailyReports(root, ctx) {
       dialog.append(h('p', 'jd-muted', '本次将仅按上面的单框原文保存，不添加 AI 推断的结构；如需结构化，可返回修改并明确采用 AI 建议。'))
     }
     dialog.append(
-      h('p', 'jd-dialog-warning', '提交后计入日报汇总，个人不可再修改或撤回。'),
+      h('p', 'jd-dialog-warning', '提交后计入日报汇总。当天提交的日报可由本人撤回修改一次或多次：撤回后恢复为草稿并可编辑，原提交内容保留在修订记录中，修改后须再次预览并确认提交；历史日期已归档，不能撤回。'),
       h('div', 'jd-dialog-actions', cancel, confirm))
     dialog.addEventListener('close', () => {
       const confirmed = dialog.returnValue === 'confirm'
@@ -968,7 +1045,7 @@ export function dailyReports(root, ctx) {
       state.aiAnalysis = null
       state.aiStatus = null
       state.structured = null
-      state.notice = { kind: 'success', text: `日报已提交（编号 #${result.report.id}，${state.date}）。本次记录已只读；提交的真实内容将进入对应日期的汇总材料。` }
+      state.notice = { kind: 'success', text: `日报已提交（编号 #${result.report.id}，${state.date}）。${state.date === today ? '今天提交的日报可点“撤回并修改”撤回到草稿；' : '历史日期的提交已归档；'}提交的真实内容将进入对应日期的汇总材料。` }
       render()
       refreshHistory()
     } catch (error) {
@@ -1019,7 +1096,7 @@ export function dailyReports(root, ctx) {
     counterNodes = {}
     controls = []
     dateControl = null
-    saveButton = previewButton = null
+    saveButton = previewButton = withdrawButton = null
     noticeNode = null
     dirtyNode = null
     historyBody = null
@@ -1084,9 +1161,18 @@ export function dailyReports(root, ctx) {
       } else {
         const analyze = button('AI 分析这份日报', analyzeReport, 'daily-ai-analyze', 'jd-ai-tool is-analysis')
         aiButtons = { analyze }
-        form.append(h('p', 'jd-submitted-note', '该日报已提交，内容与提交时间已归档；本人不可再修改或撤回。要补写其他日期，请选择上方日期或左侧记录。'),
-          h('div', 'jd-compose-tools', h('span', 'jd-tools-label', '只读辅助'), analyze),
-          h('p', 'jd-ai-privacy', '已提交日报只读。仍可让 AI 分析当前内容供你查看，不会修改归档、自动保存或发送给他人。'))
+        const withdrawable = canWithdrawReport(state.record, today)
+        if (withdrawable) {
+          withdrawButton = button('撤回并修改', openWithdrawDialog, 'daily-withdraw-report', 'jd-ai-tool is-withdraw')
+        }
+        form.append(
+          h('p', 'jd-submitted-note', withdrawable
+            ? '这份日报今天已提交，目前为只读。需要更正时，可点“撤回并修改”恢复为可编辑草稿；原提交内容会保留，修改后需要再次预览并确认提交。'
+            : '该日报已提交，内容与提交时间已归档。仅今天提交的日报可以撤回修改；历史日期不能撤回。要补写其他日期，请选择上方日期或左侧记录。'),
+          h('div', 'jd-compose-tools', h('span', 'jd-tools-label', withdrawable ? '只读 / 修改' : '只读辅助'), analyze, ...(withdrawButton ? [withdrawButton] : [])),
+          h('p', 'jd-ai-privacy', withdrawable
+            ? 'AI 分析只供当前核对，不会修改原文或替你做决定。主动点“撤回并修改”后才会恢复可编辑；撤回、保存或重提都不会自动发生，原提交留有修订快照。'
+            : '已提交日报只读。仍可让 AI 分析当前内容供你查看，不会修改归档、自动保存或发送给他人。'))
       }
       aiRegion = h('section', 'jd-ai-workspace')
       aiRegion.dataset.aiRegion = 'true'

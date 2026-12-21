@@ -1,11 +1,28 @@
 import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
 import {
-  buildAnalysisView, buildDailyPayload, buildSingleDailyPayload, buildStructuredDailyPayload, dailyEditorValues,
+  buildAnalysisView, buildDailyPayload, buildSingleDailyPayload, buildStructuredDailyPayload, canWithdrawReport, dailyEditorValues,
   createPcmDownsampler, DAILY_LIMITS, joinVoiceText, shanghaiToday, singleEditorValue, splitDailyLines,
   validAnalysis, validateDailyDate, VOICE_STREAM_MAX_SECONDS
 } from '../integration/daily-report.js'
 
 describe('员工本人日报的日期、文本与提交前校验', () => {
+  it('仅今天已提交的日报显示撤回入口；历史、草稿与空记录不可撤回', () => {
+    const today = '2026-12-21'
+    expect(canWithdrawReport({ status: 'submitted', report_date: today }, today)).toBe(true)
+    expect(canWithdrawReport({ status: 'submitted', report_date: '2026-12-20' }, today)).toBe(false)
+    expect(canWithdrawReport({ status: 'draft', report_date: today }, today)).toBe(false)
+    expect(canWithdrawReport({ status: 'withdrawn', report_date: today }, today)).toBe(false)
+    expect(canWithdrawReport(null, today)).toBe(false)
+    const source = readFileSync(new URL('../integration/daily-report.js', import.meta.url), 'utf8')
+    expect(source).toContain('daily-withdraw-report')
+    expect(source).toContain('daily-confirm-withdraw')
+    expect(source).toContain('/withdraw`')
+    expect(source).toContain('expected_update_time: current.update_time')
+    expect(source).not.toContain('个人不可再修改或撤回')
+    expect(source).toContain('原提交内容已保留在修订记录中')
+  })
+
   it('按上海业务时区计算今天，跨 UTC 午夜后日期前进', () => {
     expect(shanghaiToday(new Date('2026-12-20T15:59:59Z'))).toBe('2026-12-20')
     expect(shanghaiToday(new Date('2026-12-20T16:00:00Z'))).toBe('2026-12-21')

@@ -640,3 +640,24 @@ dialog.jd-dialog button:focus-visible { outline: 3px solid #b77a30; outline-offs
   background: #ffd9c9;
   vertical-align: .08em;
 }
+
+/* Same-day correction: a deliberate, explicit action outside the read-only archive. */
+.jd-daily button.jd-ai-tool.is-withdraw {
+  background: #fff3e6;
+  border-color: #c18a61;
+  color: #713b20;
+}
+.jd-daily button.jd-ai-tool.is-withdraw:hover:enabled { background: #fbe4cd; border-color: #9f6139; }
+.jd-daily button.jd-ai-tool.is-withdraw:focus-visible { outline: 3px solid #b77a30; outline-offset: 2px; }
+.jd-withdraw-dialog .jd-dialog-warning {
+  margin-top: .82rem;
+  border-left-color: #a86639;
+  background: #fff5e9;
+  color: #684125;
+}
+.jd-withdraw-dialog .jd-muted { margin: .48rem 1.35rem .2rem; font-size: .8rem; line-height: 1.65; }
+dialog.jd-withdraw-dialog button[data-action="daily-confirm-withdraw"] { background: #7d4427; border-color: #7d4427; }
+dialog.jd-withdraw-dialog button[data-action="daily-confirm-withdraw"]:hover { background: #61321b; }
+@media (max-width: 760px) {
+  .jd-withdraw-dialog .jd-muted { margin: .48rem .9rem .2rem; }
+}

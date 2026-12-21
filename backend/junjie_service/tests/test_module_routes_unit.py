@@ -14,6 +14,7 @@ class RealModuleRoutesTests(unittest.TestCase):
         self.assertIn("get", paths["/api/junjie/daily-reports/me/{report_date}"])
         self.assertIn("put", paths["/api/junjie/daily-reports/me/{report_date}"])
         self.assertIn("post", paths["/api/junjie/daily-reports/me/{report_date}/submit"])
+        self.assertIn("post", paths["/api/junjie/daily-reports/me/{report_date}/withdraw"])
         self.assertNotIn("/api/junjie/daily-reports/{report_date}", paths)
 
     def test_onboarding_assistant_route_is_registered(self):

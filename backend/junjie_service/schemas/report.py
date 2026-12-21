@@ -111,6 +111,16 @@ class DailyReportSaveRequest(BaseModel):
     )
 
 
+class DailyReportWithdrawRequest(BaseModel):
+    """仅本人撤回今天已提交日报；必须带上次读到的修订令牌。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expected_update_time: StrictStr = Field(
+        ..., min_length=1, max_length=128, description="已提交日报的当前修订令牌"
+    )
+
+
 class OnboardingChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

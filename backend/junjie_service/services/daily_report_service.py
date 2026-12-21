@@ -198,6 +198,33 @@ def _revision(row: dict[str, Any]) -> str:
     return hashlib.sha256("\x1f".join(material).encode("utf-8")).hexdigest()[:32]
 
 
+def _append_revision(cur: Any, row: dict[str, Any], event_type: str) -> int:
+    """在同一事务内追加提交/撤回快照；失败则整个状态变更回滚。"""
+    if event_type not in {"submitted", "withdrawn"}:
+        raise ReportServiceError(CODE_INTERNAL, "日报修订事件类型不合法")
+    cur.execute(
+        "INSERT INTO employee_daily_report_revision "
+        "(report_id, employee_id, report_date, event_type, raw_content, structured_sections, "
+        "content, key_progress, risks, next_plan, event_time) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())",
+        (
+            int(row["id"]),
+            int(row["employee_id"]),
+            _coerce_day(row.get("report_date")),
+            event_type,
+            str(row.get("raw_content") or ""),
+            row.get("structured_sections"),
+            str(row.get("content") or ""),
+            row.get("key_progress") or "[]",
+            row.get("risks") or "[]",
+            str(row.get("next_plan") or ""),
+        ),
+    )
+    if not cur.lastrowid:
+        raise ReportServiceError(CODE_INTERNAL, "日报修订留痕写入失败，请刷新后核实")
+    return int(cur.lastrowid)
+
+
 def _row_to_item(row: dict[str, Any]) -> dict[str, Any]:
     progress = _json_list(row.get("key_progress"))
     risks = _json_list(row.get("risks"))
@@ -378,7 +405,10 @@ def _write_my_report(
         saved = cur.fetchone()
         if not saved:
             raise ReportServiceError(CODE_INTERNAL, "日报写入后读取失败，请刷新核实")
-        return {"report": _row_to_item(saved), "saved": True, "submitted": submit}
+        result: dict[str, Any] = {"report": _row_to_item(saved), "saved": True, "submitted": submit}
+        if submit:
+            result["revision_event_id"] = _append_revision(cur, saved, "submitted")
+        return result
 
 
 def save_my_draft(
@@ -391,3 +421,48 @@ def submit_my_report(
     settings: Settings, actor: Actor, report_date: date | str, payload: Any
 ) -> dict[str, Any]:
     return _write_my_report(settings, actor, report_date, payload, submit=True)
+
+
+def withdraw_my_report(
+    settings: Settings, actor: Actor, report_date: date | str, payload: Any
+) -> dict[str, Any]:
+    """本人仅可撤回归属日为今天、当前确为已提交的日报，恢复为原内容的草稿。"""
+    _ensure_internal(actor)
+    day = _coerce_day(report_date)
+    if day != _business_today(settings):
+        raise ReportServiceError(CODE_CONFLICT, "仅今天提交的日报可以撤回修改；历史日期已归档，不能撤回")
+    expected = str(getattr(payload, "expected_update_time", "") or "").strip()
+    if not expected:
+        raise ReportServiceError(CODE_PARAM, "请刷新日报并确认当前修订版本后再撤回")
+    with db_cursor(settings) as cur:
+        cur.execute(
+            f"SELECT {COLUMNS} FROM employee_daily_report "
+            "WHERE employee_id = %s AND report_date = %s FOR UPDATE",
+            (actor.id, day),
+        )
+        row = cur.fetchone()
+        if not row or row.get("status") != "submitted":
+            raise ReportServiceError(CODE_CONFLICT, "该日期当前没有可撤回的已提交日报；请刷新后核对")
+        if not hmac.compare_digest(expected, _revision(row)):
+            raise ReportServiceError(CODE_CONFLICT, "日报状态已被其他操作更新，请刷新后重新核对")
+        cur.execute(
+            "UPDATE employee_daily_report SET status = 'draft', update_time = NOW() "
+            "WHERE id = %s AND employee_id = %s AND status = 'submitted'",
+            (int(row["id"]), actor.id),
+        )
+        if cur.rowcount != 1:
+            raise ReportServiceError(CODE_CONFLICT, "日报状态已变更，请刷新后重试")
+        event_id = _append_revision(cur, row, "withdrawn")
+        cur.execute(
+            f"SELECT {COLUMNS} FROM employee_daily_report WHERE id = %s AND employee_id = %s",
+            (int(row["id"]), actor.id),
+        )
+        saved = cur.fetchone()
+        if not saved or saved.get("status") != "draft":
+            raise ReportServiceError(CODE_INTERNAL, "日报撤回后读取失败，请刷新核实")
+        return {
+            "report": _row_to_item(saved),
+            "withdrawn": True,
+            "withdrawn_at": _iso(saved.get("update_time")),
+            "revision_event_id": event_id,
+        }
