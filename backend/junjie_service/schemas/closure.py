@@ -34,6 +34,11 @@ class VoiceDraftRequest(BaseModel):
         return value
 
 
+class StreamStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    report_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+
 class DailyAnalysisRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     report_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")

@@ -620,3 +620,23 @@ dialog.jd-dialog button:focus-visible { outline: 3px solid #b77a30; outline-offs
   .jd-ai-draft-grid { grid-template-columns: minmax(0, 1fr); }
   .jd-ai-result-actions > .jd-muted { flex-basis: 100%; }
 }
+
+/* Local streaming voice: the Stop control stays active while other AI tools pause. */
+.jd-daily button.jd-ai-tool[aria-pressed="true"] {
+  background: #8a3d2b;
+  border-color: #8a3d2b;
+  color: #fffaf3;
+  box-shadow: 0 0 0 3px rgb(138 61 43 / 13%);
+}
+.jd-daily button.jd-ai-tool[aria-pressed="true"]:hover:enabled { background: #733121; border-color: #733121; }
+.jd-daily textarea[readonly] { background: #f6f8f3; cursor: progress; }
+.jd-daily button.jd-ai-tool[aria-pressed="true"]::before {
+  content: "";
+  display: inline-block;
+  width: .48rem;
+  height: .48rem;
+  margin-right: .42rem;
+  border-radius: 50%;
+  background: #ffd9c9;
+  vertical-align: .08em;
+}

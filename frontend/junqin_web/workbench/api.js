@@ -12,7 +12,7 @@ function failure(path, method, status, payload) {
     409: '记录已变更或预览已失效，请刷新后重新核对。',
     422: '请检查必填项、格式和取值范围。'
   })[status] || (write ? '未能确认操作结果，请先核实记录。' : '服务暂不可用，请稍后重试。')
-  if (write && (business || /^\/api\/junjie\/(daily-reports|assistant|audit)\//.test(path)) && [403, 422, 503].includes(status)) {
+  if (write && (business || /^\/api\/junjie\/(daily-reports|assistant|audit)\//.test(path)) && [403, 404, 422, 503].includes(status)) {
     const reason = String(payload?.message || '')
     const safe = reason && !/[<>{}]|token|secret|stack|sql|api[_ -]?key/i.test(reason) ? mask(reason).slice(0, 160) : ''
     // A quiet recording is an input problem, not a permission/audit failure.
@@ -33,12 +33,15 @@ export async function api(path, {
   const headers = { Accept: 'application/json' }
   if (token) headers['X-Session-Token'] = token
   const isForm = typeof FormData !== 'undefined' && body instanceof FormData
-  if (body !== undefined && !isForm) headers['Content-Type'] = 'application/json'
+  const isBinary = body instanceof ArrayBuffer || ArrayBuffer.isView(body)
+  if (body !== undefined && !isForm && !isBinary) headers['Content-Type'] = 'application/json'
+  if (isBinary) headers['Content-Type'] = 'application/octet-stream'
+  const longRunning = /\/(chat|ai-draft|ai-analyze)$/.test(path) || /\/ai\/(transcribe|stream)(\/|$)/.test(path) || path.includes('/ai-observations') || path.includes('ai-summary')
   let response, payload
   try {
     response = await fetch(url, {
-      method, headers, body: body === undefined || isForm ? body : JSON.stringify(body), cache: 'no-store', redirect: 'error',
-      signal: AbortSignal.any([signal, AbortSignal.timeout(path.endsWith('/chat') || path.endsWith('/ai-draft') || path.endsWith('/ai-analyze') ? 120000 : path.includes('/ai/transcribe') || path.includes('/ai-observations') || path.includes('ai-summary') ? 120000 : 30000)])
+      method, headers, body: body === undefined || isForm || isBinary ? body : JSON.stringify(body), cache: 'no-store', redirect: 'error',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(longRunning ? 120000 : 30000)])
     })
     payload = await response.json().catch(() => null)
   } catch {

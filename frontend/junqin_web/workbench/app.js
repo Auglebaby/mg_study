@@ -1,5 +1,5 @@
 import { qimeiHub } from './qimei-hub.js'
-import { api } from './api.js?v=20261221-single-box-v3'
+import { api } from './api.js?v=20261221-stream-v1'
 import { start } from './auth.js'
 import { resetSession, sessionSignal } from './storage.js'
 import { el } from './ui.js'
@@ -39,7 +39,7 @@ async function junjieReports(root, ctx) {
 async function junjieDaily(root, ctx) {
   root.replaceChildren(el('p', 'muted', '正在加载员工日报…'))
   try {
-    const { dailyReports } = await import('/api/junjie/ui/integration/daily-report.js?v=20261221-single-box-v2')
+    const { dailyReports } = await import('/api/junjie/ui/integration/daily-report.js?v=20261221-stream-v1')
     if (ctx.signal.aborted) return
     root.replaceChildren()
     dailyReports(root, ctx)

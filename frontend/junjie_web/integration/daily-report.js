@@ -2,10 +2,59 @@
 import { ensureDailyInsightsStyle, mountManagement, mountMyLedger } from './daily-insights.js?v=20261221-closure-v2'
 
 export const DAILY_API = '/api/junjie/daily-reports/me'
-export const DAILY_STYLE_VERSION = 'jj-daily.v4-single-box'
+export const DAILY_STYLE_VERSION = 'jj-daily.v5-local-streaming'
 export const DAILY_LIMITS = Object.freeze({
   raw: 4000, lines: 50, contentLine: 1000, riskLine: 500, planLine: 1000
 })
+export const VOICE_STREAM_MAX_SECONDS = 40
+const VOICE_CHUNK_SAMPLES = 4000
+
+/** Append only the new spoken region; the pre-recording text is never rewritten. */
+export function joinVoiceText(base, transcript) {
+  const previous = String(base || '')
+  const spoken = String(transcript || '').trim()
+  if (!spoken) return previous
+  if (!previous.trim()) return spoken
+  return previous + (/[\s\u3000]$/.test(previous) ? '' : '\n') + spoken
+}
+
+/**
+ * Stateful linear downsampler for microphone float samples -> mono Pcm16le.
+ * It keeps the interpolation tail across ScriptProcessor callbacks, so no
+ * boundary click or dropped sample is introduced between packets.
+ */
+export function createPcmDownsampler(inputRate, outputRate = 16000) {
+  if (!Number.isFinite(inputRate) || inputRate <= 0 || inputRate < outputRate) throw new Error('采样率不受支持')
+  const ratio = inputRate / outputRate
+  let pending = new Float32Array(0)
+  let position = 0
+  return {
+    push(samples) {
+      if (!samples?.length) return new Int16Array(0)
+      const merged = new Float32Array(pending.length + samples.length)
+      merged.set(pending)
+      merged.set(samples, pending.length)
+      const level = []
+      let i = position
+      while (i + 1 < merged.length) {
+        const left = Math.floor(i)
+        const fraction = i - left
+        level.push(merged[left] * (1 - fraction) + merged[left + 1] * fraction)
+        i += ratio
+      }
+      const drop = Math.min(Math.floor(i), Math.max(0, merged.length - 1))
+      pending = merged.slice(drop)
+      position = i - drop
+      const pcm = new Int16Array(level.length)
+      for (let n = 0; n < level.length; n++) {
+        const value = Math.max(-1, Math.min(1, level[n]))
+        pcm[n] = value < 0 ? Math.round(value * 32768) : Math.round(value * 32767)
+      }
+      return pcm
+    }
+  }
+}
+
 const DRAFT_KEYS = ['completed_today', 'key_progress', 'issues_and_risks', 'coordination_needed', 'tomorrow_plan']
 const ANALYSIS_KEYS = ['overall', 'completed', 'risks_or_gaps', 'manager_brief', 'suggestions']
 const BAD_CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/
@@ -193,9 +242,7 @@ export function dailyReports(root, ctx) {
   let tabBar = null
   let aiRegion = null
   let aiButtons = {}
-  let mediaRecorder = null
-  let mediaStream = null
-  let audioChunks = []
+  let voice = null
   let aiBusy = false
 
   async function loadScope() {
@@ -280,17 +327,19 @@ export function dailyReports(root, ctx) {
 
   function syncAiControls() {
     const area = fields.raw_text
-    const unavailable = !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined'
+    const recording = Boolean(voice && !voice.stopping && !voice.finished)
+    const finishing = Boolean(voice && voice.stopping && !voice.finished)
+    const unavailable = !navigator.mediaDevices?.getUserMedia || !(globalThis.AudioContext || globalThis.webkitAudioContext)
     if (aiButtons.voice) {
-      const recording = mediaRecorder?.state === 'recording'
       aiButtons.voice.disabled = state.saving || submitted() || unavailable || (aiBusy && !recording)
-      aiButtons.voice.textContent = recording ? '停止录音并转文字' : '开始录音转文字'
+      aiButtons.voice.textContent = recording ? '停止录音并转文字' : finishing ? '正在收尾转写…' : '开始录音转文字'
       aiButtons.voice.setAttribute('aria-pressed', String(recording))
     }
     if (aiButtons.organize) aiButtons.organize.disabled = state.saving || submitted() || aiBusy || !area
     if (aiButtons.analyze) aiButtons.analyze.disabled = state.saving || aiBusy || !area
     if (aiButtons.adopt) aiButtons.adopt.disabled = state.saving || aiBusy
     if (aiButtons.revert) aiButtons.revert.disabled = state.saving || aiBusy
+    if (area && !submitted()) area.readOnly = Boolean(voice && !voice.finished)
   }
 
   function setBusy(busy, label = '') {
@@ -419,14 +468,9 @@ export function dailyReports(root, ctx) {
   }
 
   function stopMicrophone() {
-    try {
-      if (mediaRecorder) mediaRecorder.onstop = null
-      if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop()
-    } catch { /* ignore */ }
-    try { if (mediaStream) for (const track of mediaStream.getTracks()) track.stop() } catch { /* ignore */ }
-    mediaStream = null
-    mediaRecorder = null
-    audioChunks = []
+    const current = voice
+    if (current) disposeVoice(current, true)
+    voice = null
   }
 
   function setAiStatus(text, kind = 'info') {
@@ -588,70 +632,228 @@ export function dailyReports(root, ctx) {
     }
   }
 
-  async function voiceButtonHandler(voiceButton) {
-    if (mediaRecorder && mediaRecorder.state === 'recording') {
-      setAiStatus('正在结束录音并交由本地语音服务转写，请稍候…', 'info')
-      mediaRecorder.stop()
-      return
-    }
-    if (aiBusy || state.saving || submitted()) return
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      setAiStatus('当前浏览器不支持页内录音，请直接在日报框里输入文字。', 'error')
-      return
-    }
+  function closeVoiceCapture(v) {
+    if (!v || v.captureClosed) return
+    v.captureClosed = true
     try {
-      mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      audioChunks = []
-      mediaRecorder = new MediaRecorder(mediaStream)
-      mediaRecorder.ondataavailable = event => { if (event.data?.size) audioChunks.push(event.data) }
-      mediaRecorder.onstop = async () => {
-        const mime = (mediaRecorder?.mimeType || 'audio/webm').split(';')[0]
-        const ext = mime === 'audio/mp4' ? 'mp4' : mime === 'audio/ogg' ? 'ogg' : mime === 'audio/wav' || mime === 'audio/x-wav' ? 'wav' : mime === 'audio/mpeg' || mime === 'audio/mp3' ? 'mp3' : mime === 'audio/x-m4a' || mime === 'audio/m4a' ? 'm4a' : 'webm'
-        const blob = new Blob(audioChunks, { type: mime })
-        const recordedDay = state.date
-        stopMicrophone()
+      if (v.processor) { v.processor.onaudioprocess = null; v.processor.disconnect() }
+    } catch { /* already disconnected */ }
+    try { v.source?.disconnect() } catch { /* already disconnected */ }
+    try { v.sink?.disconnect() } catch { /* already disconnected */ }
+    try { if (v.stream) for (const track of v.stream.getTracks()) track.stop() } catch { /* already stopped */ }
+    try { if (v.audioCtx) Promise.resolve(v.audioCtx.close()).catch(() => {}) } catch { /* already closed */ }
+  }
+
+  function disposeVoice(v, cancelSession = true) {
+    if (!v || v.finished) { if (voice === v) voice = null; return }
+    v.finished = true
+    if (v.maxTimer) clearTimeout(v.maxTimer)
+    v.maxTimer = null
+    closeVoiceCapture(v)
+    v.pending = []
+    v.pendingSamples = 0
+    if (voice === v) voice = null
+    if (cancelSession && v.sessionId && !v.cancelled) {
+      v.cancelled = true
+      Promise.resolve(ctx.api(`/api/junjie/daily-reports/me/ai/stream/${encodeURIComponent(v.sessionId)}/cancel`, {
+        method: 'POST', body: {}, signal: ctx.signal
+      })).catch(() => {})
+    }
+  }
+
+  function updateVoiceRegion(v, transcript) {
+    if (voice !== v || v.finished) return
+    const area = fields.raw_text
+    if (!area) throw new Error('日报框尚未就绪，本次转写未写入；请稍后重新录音或直接输入文字。')
+    const joined = joinVoiceText(v.baseValue, transcript)
+    if ([...joined].length > DAILY_LIMITS.raw) {
+      throw new Error(`语音转写后总字数将超过 ${DAILY_LIMITS.raw} 字，本次已停止；请删减原文或分段填写后重新录音。原有文字未丢失。`)
+    }
+    if (area.value === joined) return
+    area.value = joined
+    updateCounter('raw_text')
+    if (!state.dirty) { state.dirty = true; paintDirty() }
+  }
+
+  function voiceFailed(v, error) {
+    if (voice !== v) return
+    disposeVoice(v, true)
+    aiBusy = false
+    syncAiControls()
+    if (!ctx.signal.aborted) setAiStatus(error?.message || '本机实时转写暂时中断，已保留目前文字；可核对后继续手工输入、保存或重新录音。', 'error')
+  }
+
+  function finalizeVoice(v) {
+    if (!v || voice !== v || v.finished || v.finalizing || !v.stopping || !v.captureClosed || v.pendingSamples !== 0) return
+    v.finalizing = true
+    void (async () => {
+      try {
+        const result = await ctx.api(`/api/junjie/daily-reports/me/ai/stream/${encodeURIComponent(v.sessionId)}/finish`, {
+          method: 'POST', body: {}, signal: ctx.signal
+        })
+        if (voice !== v || v.finished) return
+        const text = typeof result?.text === 'string' ? result.text.trim() : ''
+        if (!text) throw new Error('未收到完整转写文字；已显示的内容仍保留，可核对后手工修改、保存或重新录音。')
+        updateVoiceRegion(v, text)
+        if (v.maxTimer) clearTimeout(v.maxTimer)
+        v.finished = true
+        voice = null
+        aiBusy = false
+        if (!state.notice?.persistent) clearNotice()
+        setAiStatus('实时转写已收尾，最后一段已补全到上面的日报框；音频已清除，文字尚未保存或提交。请核对或手工修改，再选择保存草稿或预览提交。', 'success')
+        paintDirty()
+        updateCounter('raw_text')
         syncAiControls()
-        if (!blob.size) { aiBusy = false; setAiStatus('没有录到有效声音，请重试或直接在日报框输入文字。', 'error'); return }
-        if (blob.size > 10 * 1024 * 1024) { aiBusy = false; setAiStatus('录音超过 10MB，请缩短后重试，或直接输入文字。', 'error'); return }
-        const fd = new FormData()
-        fd.append('audio', blob, `daily-voice.${ext}`)
-        setAiStatus('录音已结束，正在由本机已启用的语音服务转写为文字；结果会先填进日报框，不会自动保存或提交。', 'info')
-        try {
-          const transcribed = await ctx.api('/api/junjie/daily-reports/me/ai/transcribe', { method: 'POST', body: fd, signal: ctx.signal })
-          if (ctx.signal.aborted || state.date !== recordedDay) return
-          const transcript = typeof transcribed?.text === 'string' ? transcribed.text.trim() : ''
-          if (!transcript) throw new Error('未收到可用的转写文字，未改动日报框；可重试或改用文字输入。')
-          const area = fields.raw_text
-          if (!area) throw new Error('日报框尚未就绪，本次转写未写入；请稍后重试。')
-          const existing = area.value.trim()
-          if (existing && existing !== transcript && !window.confirm('转写文字会替换日报框里已有的内容。是否用新的转写替换？')) {
-            setAiStatus('已保留日报框原有内容，本次转写未替换。可重新录音或直接编辑文字。', 'info')
-            return
-          }
-          area.value = transcript
-          clearAiSuggestions()
-          updateCounter('raw_text')
-          state.dirty = true
-          paintDirty()
-          if (!state.notice?.persistent) clearNotice()
-          setAiStatus('转写完成，文字已填入上面的日报框，尚未保存或提交。请先检查文字；随后可点“AI 整理结构”“AI 分析这份日报”，或直接保存/提交。', 'success')
-        } catch (error) {
-          if (!ctx.signal.aborted && state.date === recordedDay) setAiStatus(error?.message || '语音转写暂时不可用，未改动日报框；可重试或直接输入文字。', 'error')
-        } finally {
-          aiBusy = false
-          syncAiControls()
-        }
+      } catch (error) {
+        if (voice === v) voiceFailed(v, error)
       }
-      mediaRecorder.start()
+    })()
+  }
+
+  function pumpVoice(token) {
+    const v = voice
+    if (!v || v.token !== token || v.finished || v.finalizing || v.pumping || v.pendingSamples <= 0) return
+    if (!v.stopping && v.pendingSamples < VOICE_CHUNK_SAMPLES) return
+    v.pumping = true
+    void (async () => {
+      try {
+        while (voice === v && !v.finished && !v.finalizing && v.pendingSamples > 0 && (v.stopping || v.pendingSamples >= VOICE_CHUNK_SAMPLES)) {
+          const pieces = v.pending
+          const total = v.pendingSamples
+          const chunk = new Int16Array(total)
+          let offset = 0
+          for (const piece of pieces) { chunk.set(piece, offset); offset += piece.length }
+          v.pending = []
+          v.pendingSamples = 0
+          const result = await ctx.api(`/api/junjie/daily-reports/me/ai/stream/${encodeURIComponent(v.sessionId)}/chunk`, {
+            method: 'POST', body: chunk, signal: ctx.signal
+          })
+          if (voice !== v || v.finished || v.finalizing) return
+          const text = typeof result?.transcript === 'string' ? result.transcript.trim() : ''
+          if (text) {
+            updateVoiceRegion(v, text)
+            if (!v.receivedText) {
+              v.receivedText = true
+              setAiStatus('正在本机实时听写…文字已先放进上面的同一个框，停止后还会补全最后一句。不会保存音频、自动保存或提交。', 'info')
+            }
+          }
+        }
+      } catch (error) {
+        if (voice === v) voiceFailed(v, error)
+        return
+      } finally {
+        v.pumping = false
+      }
+      if (voice !== v || v.finished || v.finalizing) return
+      if (v.stopping && v.captureClosed && v.pendingSamples === 0) finalizeVoice(v)
+      else if (v.pendingSamples >= VOICE_CHUNK_SAMPLES || (v.stopping && v.pendingSamples > 0)) pumpVoice(v.token)
+    })()
+  }
+
+  async function stopVoice(automatic = false) {
+    const v = voice
+    if (!v || v.stopping || v.finished) return
+    v.stopping = true
+    syncAiControls()
+    setAiStatus(automatic
+      ? `已到本次实时转写上限（约 ${VOICE_STREAM_MAX_SECONDS} 秒），正在自动收尾并补全最后一段，请稍候…`
+      : '正在结束录音并补全整段的最后一段，请稍候；已经出现的文字会先保留…', 'info')
+    // Keep capturing briefly so a final syllable already in the input callback
+    // is not cut off at the click boundary. No audio outlives this session.
+    await new Promise(resolve => setTimeout(resolve, 150))
+    if (voice !== v || v.finished) return
+    closeVoiceCapture(v)
+    if (v.pendingSamples === 0 && !v.pumping) finalizeVoice(v)
+    else pumpVoice(v.token)
+  }
+
+  async function voiceButtonHandler() {
+    if (voice && !voice.stopping && !voice.finished) { await stopVoice(false); return }
+    if (voice || aiBusy || state.saving || submitted()) return
+    const AudioCtor = globalThis.AudioContext || globalThis.webkitAudioContext
+    if (!navigator.mediaDevices?.getUserMedia || typeof AudioCtor === 'undefined') {
+      setAiStatus('当前浏览器不支持页内流式录音，请直接在日报框里输入文字。', 'error')
+      return
+    }
+    const area = fields.raw_text
+    if (!area) return
+    if ([...area.value].length >= DAILY_LIMITS.raw) {
+      setAiStatus(`日报框已接近 ${DAILY_LIMITS.raw} 字上限，请先删减或保存，再录音追加；不会截断或丢失已有文字。`, 'error')
+      focusField('raw_text')
+      return
+    }
+    const requestedDate = state.date
+    const baseValue = area.value
+    const token = `voice-${Date.now()}-${Math.random().toString(16).slice(2)}`
+    aiBusy = true
+    syncAiControls()
+    setAiStatus('正在准备本机实时听写，请允许使用麦克风…', 'info')
+    let stream = null
+    let audioCtx = null
+    let session = null
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: { ideal: 1 }, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      })
+      if (ctx.signal.aborted || state.date !== requestedDate) {
+        for (const track of stream.getTracks()) track.stop()
+        aiBusy = false; syncAiControls(); return
+      }
+      session = await ctx.api('/api/junjie/daily-reports/me/ai/stream/start', {
+        method: 'POST', body: { report_date: requestedDate }, signal: ctx.signal
+      })
+      if (!session?.session_id || typeof session.session_id !== 'string') throw new Error('实时转写服务未返回可用会话，请稍后重试或直接用文字输入。')
+      if (ctx.signal.aborted || state.date !== requestedDate) {
+        for (const track of stream.getTracks()) track.stop()
+        Promise.resolve(ctx.api(`/api/junjie/daily-reports/me/ai/stream/${encodeURIComponent(session.session_id)}/cancel`, { method: 'POST', body: {}, signal: ctx.signal })).catch(() => {})
+        aiBusy = false; syncAiControls(); return
+      }
+      audioCtx = new AudioCtor()
+      if (audioCtx.state === 'suspended') await audioCtx.resume()
+      const source = audioCtx.createMediaStreamSource(stream)
+      const processor = audioCtx.createScriptProcessor(4096, 1, 1)
+      const sink = audioCtx.createGain()
+      sink.gain.value = 0
+      source.connect(processor)
+      processor.connect(sink)
+      sink.connect(audioCtx.destination)
+      const v = {
+        token, sessionId: session.session_id, date: requestedDate, baseValue, stream, audioCtx, source, processor, sink,
+        downsampler: createPcmDownsampler(audioCtx.sampleRate, 16000), pending: [], pendingSamples: 0,
+        pumping: false, stopping: false, captureClosed: false, finished: false, finalizing: false,
+        receivedText: false, maxTimer: null, cancelled: false
+      }
+      voice = v
+      processor.onaudioprocess = event => {
+        if (voice !== v || v.finished || v.captureClosed) return
+        const pcm = v.downsampler.push(event.inputBuffer.getChannelData(0))
+        if (!pcm.length) return
+        v.pending.push(pcm)
+        v.pendingSamples += pcm.length
+        if (v.pendingSamples >= VOICE_CHUNK_SAMPLES) pumpVoice(v.token)
+      }
+      clearAiSuggestions()
+      if (!state.notice?.persistent) clearNotice()
       aiBusy = true
       syncAiControls()
-      setAiStatus('正在录音（最长约 120 秒）。再次点击“停止录音并转文字”后才会开始转写；音频仅用于本次转写，不上传为日报附件。', 'info')
-      setTimeout(() => { if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop() }, 120000)
-    } catch {
-      stopMicrophone()
+      setAiStatus(`正在本机实时听写（最长约 ${VOICE_STREAM_MAX_SECONDS} 秒）。请直接说话；文字会逐段出现在同一个日报框，停止后还会补全最后一句。不会保存音频、自动保存或提交。`, 'info')
+      v.maxTimer = setTimeout(() => { if (voice === v && !v.stopping) void stopVoice(true) }, VOICE_STREAM_MAX_SECONDS * 1000)
+    } catch (error) {
+      if (voice && voice.token === token) {
+        disposeVoice(voice, true)
+      } else {
+        try { if (stream) for (const track of stream.getTracks()) track.stop() } catch { /* already stopped */ }
+        try { if (audioCtx) Promise.resolve(audioCtx.close()).catch(() => {}) } catch { /* already closed */ }
+        if (session?.session_id) {
+          Promise.resolve(ctx.api(`/api/junjie/daily-reports/me/ai/stream/${encodeURIComponent(session.session_id)}/cancel`, {
+            method: 'POST', body: {}, signal: ctx.signal
+          })).catch(() => {})
+        }
+      }
+      voice = null
       aiBusy = false
       syncAiControls()
-      setAiStatus('未获得麦克风权限或录音启动失败；仍可直接在日报框里输入文字。', 'error')
+      if (!ctx.signal.aborted) setAiStatus(error?.message || '未获得麦克风权限或实时转写启动失败；仍可直接在日报框里输入文字。', 'error')
     }
   }
 
@@ -875,10 +1077,10 @@ export function dailyReports(root, ctx) {
         const voice = button('开始录音转文字', () => voiceButtonHandler(aiButtons.voice), 'daily-ai-voice-draft', 'jd-ai-tool')
         const organize = button('AI 整理结构', organizeDraft, 'daily-ai-text-draft', 'jd-ai-tool')
         const analyze = button('AI 分析这份日报', analyzeReport, 'daily-ai-analyze', 'jd-ai-tool is-analysis')
-        if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') voice.disabled = true
+        if (!navigator.mediaDevices?.getUserMedia || !(globalThis.AudioContext || globalThis.webkitAudioContext)) voice.disabled = true
         aiButtons = { voice, organize, analyze }
         form.append(h('div', 'jd-compose-tools', h('span', 'jd-tools-label', '可选辅助'), voice, organize, analyze),
-          h('p', 'jd-ai-privacy', '语音仅用于转写并填进上面的同一个框。AI 整理只给待确认建议，不改写原文、不自动保存或提交；采用为结构化草稿必须由你点击确认。AI 分析仅供核对，不会替你做决定。'))
+          h('p', 'jd-ai-privacy', '录音由本机模型实时逐段转写并追加到同一个框，不保存音频；停止后会重新补全尾句，随后可直接手改。AI 整理只给待确认建议，不改写原文、不自动保存或提交；采用为结构化草稿必须由你点击确认。AI 分析仅供核对，不会替你做决定。'))
       } else {
         const analyze = button('AI 分析这份日报', analyzeReport, 'daily-ai-analyze', 'jd-ai-tool is-analysis')
         aiButtons = { analyze }

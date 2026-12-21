@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildAnalysisView, buildDailyPayload, buildSingleDailyPayload, buildStructuredDailyPayload, dailyEditorValues,
-  DAILY_LIMITS, shanghaiToday, singleEditorValue, splitDailyLines, validAnalysis, validateDailyDate
+  createPcmDownsampler, DAILY_LIMITS, joinVoiceText, shanghaiToday, singleEditorValue, splitDailyLines,
+  validAnalysis, validateDailyDate, VOICE_STREAM_MAX_SECONDS
 } from '../integration/daily-report.js'
 
 describe('员工本人日报的日期、文本与提交前校验', () => {
@@ -103,5 +104,34 @@ describe('员工本人日报的日期、文本与提交前校验', () => {
     expect(view).toMatchObject({ workflow_run_id: 'run-ui-1', persisted: false, formal: false })
     expect(buildAnalysisView({ ...valid, workflow_run_id: 'run-ui-1' })).toBeNull()
     expect(buildAnalysisView({ analysis: { ...valid, score: 90 } })).toBeNull()
+  })
+})
+
+describe('本机流式语音的文本拼接与 PCM 降采样', () => {
+  it('空框直接填入口述，已有原文只追加并保留原文', () => {
+    expect(joinVoiceText('', ' 今天完成核对。 ')).toBe('今天完成核对。')
+    expect(joinVoiceText('   ', '今天完成核对。')).toBe('今天完成核对。')
+    expect(joinVoiceText('原文第一段', '口述尾段')).toBe('原文第一段\n口述尾段')
+    expect(joinVoiceText('原文\n', '口述尾段')).toBe('原文\n口述尾段')
+    expect(joinVoiceText('原文末尾 ', '口述尾段')).toBe('原文末尾 口述尾段')
+    expect(joinVoiceText('原有手写', '')).toBe('原有手写')
+    expect(VOICE_STREAM_MAX_SECONDS).toBe(40)
+  })
+
+  it('48k 与 44.1k 麦克风样本跨回调保持连续并输出单声道 Pcm16', () => {
+    for (const rate of [48000, 44100]) {
+      const down = createPcmDownsampler(rate, 16000)
+      const parts = []
+      for (let n = 0; n < 20; n++) {
+        const input = new Float32Array(4096).fill(0.5)
+        parts.push(down.push(input))
+      }
+      const all = Float32Array.from(parts.flatMap(part => [...part]))
+      expect(Math.abs(all.length - Math.round(4096 * 20 * 16000 / rate))).toBeLessThanOrEqual(2)
+      for (const value of all) expect(Math.abs(Math.abs(value) - 16384)).toBeLessThanOrEqual(1)
+      expect(parts.flatMap(part => [...part]).some(value => value !== 0)).toBe(true)
+      expect(createPcmDownsampler(rate).push(new Float32Array(0)).length).toBe(0)
+    }
+    expect(() => createPcmDownsampler(12000)).toThrow()
   })
 })
