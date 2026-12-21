@@ -280,3 +280,34 @@ dialog > .stack > .spread { padding-bottom: .875rem; border-bottom: 1px solid va
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important }
 }
+
+/* 紫南客户运营单页：潜在客户池星图与折叠工具 */
+.z-jump { display: flex; flex-wrap: wrap; gap: .5rem }
+.z-jump button { min-height: 2.5rem; padding: .25rem .875rem }
+.z-chip { display: inline-flex; align-items: center; gap: .375rem; padding: .0625rem .625rem; border: 1px solid currentColor; border-radius: 999px; font-size: .875rem; font-weight: 700; line-height: 1.5 }
+.z-legend { display: flex; flex-wrap: wrap; gap: .5rem }
+.z-legend-item { border-left: 6px solid var(--lv, var(--ink)); min-height: 2.5rem; padding: .25rem .75rem; font-weight: 600 }
+.z-pool-wrap { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(19rem, 1fr); gap: 1.25rem; align-items: start }
+.z-pool-map { position: relative; height: 22rem; border: 1px solid #0c2e27; border-radius: 8px; overflow: hidden; background: radial-gradient(circle at 50% 45%, #1d4a3f 0%, #123f36 55%, #0c2e27 100%) }
+.z-pool-map .empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #d4e3d8; border: 0; padding: 1rem; text-align: center }
+button.z-star { position: absolute; transform: translate(-50%, -50%); min-height: 0; min-width: 0; padding: 0; border: 2px solid rgba(255, 255, 255, .55); border-radius: 50%; color: #fff; font-size: .6875rem; font-weight: 700; line-height: 1; box-shadow: 0 0 14px rgba(255, 255, 255, .14); transition: transform .15s ease, opacity .15s ease }
+button.z-star:hover { transform: translate(-50%, -50%) scale(1.22); border-color: #fff; background: inherit }
+button.z-star[data-claim="claimed"] { opacity: .5 }
+button.z-star[data-claim="blocked"] { opacity: .35; border-style: dashed }
+button.z-star.is-active { outline: 3px solid #fff; outline-offset: 3px; opacity: 1; z-index: 5 }
+.z-pool-wrap > [data-z-pool-detail] { border: 1px solid var(--line); border-radius: 8px; background: var(--sheet); padding: 1rem }
+.z-dim { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr) 3rem; gap: .5rem; align-items: center; font-size: .875rem }
+.z-dim > span:last-child { text-align: right }
+.z-dim-bar { height: .5rem; border: 1px solid var(--line); border-radius: 999px; background: var(--wash); overflow: hidden }
+.z-dim-bar i { display: block; height: 100%; background: var(--ink) }
+details.z-fold { border-top: 1px solid var(--line) }
+details.z-fold:last-child { border-bottom: 1px solid var(--line) }
+details.z-fold > summary { cursor: pointer; padding-block: .75rem; font-family: var(--serif); font-size: 1.125rem; font-weight: 700 }
+details.z-fold > summary::-webkit-details-marker { display: none }
+details.z-fold > summary::before { content: '+'; display: inline-block; width: 1.25rem }
+details.z-fold[open] > summary::before { content: '\2013' }
+details.z-fold > .stack { padding: 0 .25rem 1.5rem }
+@media (max-width: 64rem) {
+  .z-pool-wrap { grid-template-columns: minmax(0, 1fr) }
+  .z-pool-map { height: 18rem }
+}

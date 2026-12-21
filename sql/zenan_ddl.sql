@@ -296,6 +296,23 @@ CREATE TABLE IF NOT EXISTS `batch_job_item` (
     KEY `idx_status` (`job_id`, `status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='M1-10 批量任务明细（Owner: zenan）';
 
+-- ============================================================
+-- 潜在客户池认领（M3-03 延伸，Owner: zenan）
+-- ============================================================
+CREATE TABLE IF NOT EXISTS `potential_claim` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `potential_id` BIGINT UNSIGNED NOT NULL COMMENT 'potential_customer_profile.id',
+    `employee_id` BIGINT UNSIGNED NOT NULL COMMENT '认领顾问 sys_user.id',
+    `lead_id` BIGINT UNSIGNED DEFAULT NULL COMMENT '认领后生成的 crm_lead.id',
+    `status` VARCHAR(16) NOT NULL DEFAULT 'claimed' COMMENT 'claimed | released',
+    `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_potential_id` (`potential_id`),
+    KEY `idx_employee_id` (`employee_id`),
+    KEY `idx_lead_id` (`lead_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='潜在客户池认领记录（Owner: zenan）';
+
 SET @col_exists := (
     SELECT COUNT(*) FROM information_schema.COLUMNS
     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'profile_eval_snapshot' AND COLUMN_NAME = 'input_json'

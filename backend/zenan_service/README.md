@@ -17,6 +17,7 @@
 13. **M3-01 意向客户录入**：文本/语音录入预览（复用 M1-02 抽取与 Dify ASR），映射为 `crm.lead.create` 写操作参数；经 M3-12 网关「预览 → 用户确认 → EX-01 审计 → 执行」写入 `crm_lead`，校验必填/跟进人权限、姓名+手机号重复默认阻断、生成录入回执 `CJ-xxxxxx` 与 `create` 状态历史。
 14. **M3-02 意向客户查询**：按角色可见范围（admin/manager 全部、team_leader 同部门、employee 本人）查询线索列表/详情/字段字典，支持常规条件筛选与自然语言查询（手机号/姓名/状态/国家/我的客户/按最近跟进），详情聚合画像摘要、最新报告、跟进记录与状态历史。
 15. **M3-03 状态更新与历史**：`crm.lead.update_status` 写操作，严格状态机 `new→contacting→qualified→signed`（任意非终态→lost，流失必填原因、终态不可改），高风险流转必填业务理由；角色/归属校验；每次变化经网关留痕，可查完整状态历史（含 create 事件）。
+16. **潜在客户池与认领**：`GET /api/zenan/pool` 返回全池画像（42 条真实数据）与级别计数、认领状态；`GET /api/zenan/pool/{potential_id}` 返回学员信息、证据字段、维度分值、关联线索与认领记录；顾问通过 M3-12 写操作 `potential.claim` 认领，执行时生成归属本人的 `crm_lead` 并写入 `potential_claim`（重复认领 / 已被认领 → 409；同名/同联系方式线索只告警不阻断）。
 
 > 面向使用者的操作说明：
 > - 2026-12-19 合流联调修复：[docs/模块功能使用说明/zenan_合流联调修复_使用说明.md](../../docs/模块功能使用说明/zenan_合流联调修复_使用说明.md)（鉴权、CORS、俊杰审计、SQL/seed 修复以此为准；下文若有早期 Dify 审计/无鉴权/直写 `ai_audit_log` 表述，均以本说明和该文档为准）
@@ -36,6 +37,7 @@
 > - M3-01：[docs/模块功能使用说明/M3-01_意向客户录入_使用说明.md](../../docs/模块功能使用说明/M3-01_意向客户录入_使用说明.md)
 > - M3-02：[docs/模块功能使用说明/M3-02_意向客户查询_使用说明.md](../../docs/模块功能使用说明/M3-02_意向客户查询_使用说明.md)
 > - M3-03：[docs/模块功能使用说明/M3-03_状态更新与历史_使用说明.md](../../docs/模块功能使用说明/M3-03_状态更新与历史_使用说明.md)
+> - 潜在客户池与单页工作台：[docs/模块功能使用说明/zenan_潜在客户池与单页工作台_使用说明.md](../../docs/模块功能使用说明/zenan_潜在客户池与单页工作台_使用说明.md)
 
 ## 调用链
 
@@ -355,6 +357,20 @@
 - 新建线索后网关会回填 `write_operation_log.target_id`，因此 `status_history` 中包含 `action=create`（`from_status=null→new`）。
 - 详情/历史/列表响应中的手机号等仍经全局脱敏中间件；生成写操作预案时需使用原始明文，不要用响应中的掩码值。
 
+## 接口：潜在客户池（顾问认领）
+
+前缀 `/api/zenan/pool`（`operator_role` 限 `admin/manager/team_leader/employee`）：
+
+| 接口 | 方法 | 作用 |
+| --- | --- | --- |
+| `` | GET | 池列表：`level`（`high_intent/intervene/watch/unreached`）、`keyword`（姓名/联系方式）、`claim_status`（`available/claimed/mine/blocked`）、`mine`、`operator_id`、`operator_role`、`limit`（≤200）、`offset`；返回 `counts{total,by_level,available,claimed,mine}`、`levels`（4 级标签+颜色）、`items`（含 `potential_id/customer_name/contact_info/threshold_level/level_label/composite_score/dimension_scores/has_competitor_flag/formatted_create_time/claim_status/claim_block_reason/claimed_by/claimed_by_name/claimed_at/claim_id/lead_id/lead_status`） |
+| `/{potential_id}` | GET | 详情：列表字段 + `fields`（画像证据字段，含 `value`、`is_manual_lock` 等）、`lead`（入口线索）、`dimensions`（维度分值）、`claim`（认领记录） |
+
+- 认领写入走 M3-12 网关：`action_id="potential.claim"`，`params={"potential_id": <id>}`（员工 `owner_employee_id` 只能是自己）。确认成功后 `result` 含 `claim_id`、`lead_id`、`receipt_no`（`RL-xxxxxx`）、`potential_id`、`status`、`owner_employee_id`、`customer_name`、`created_at`。
+- 员工可见全池亮点，但 `claim_status=available` 才能认领；被他人认领 / 已有未合并线索 → 4090 Conflict；认领会在 `crm_lead` 新建 `status=new` 的线索，画像备注写 `remark`。
+- 建表：`sql/zenan_ddl.sql` 里的 `potential_claim` 已在联调库 `education_service_demo` 建好；其他环境需先执行该 DDL。
+- 前端入口：`frontend/junqin_web/workbench/zenan.js` 单页工作台的「潜在客户池」星图（颜色=级别、大小=综合分），点击亮点看详情并认领。
+
 其他接口：`GET /health` 是唯一公开接口，返回 `{"code":0,"message":"ok","data":{"status":"ok","service":"zenan_service","version":"0.1.0","audit_mode":"mock|junjie","audit_required":true,"auth_required":true,"...各模块":"enabled"}}`；其余所有业务接口都要求 `X-Session-Token`。认证开启时请求体/查询参数自报的 `operator_id`、`operator_role` 会被可信 identity 覆盖；合规审计日志查询的 `operator_id` 只作为被审计人筛选条件，调用人角色取登录 identity。
 
 ## 配置
@@ -461,7 +477,7 @@ Invoke-RestMethod "http://127.0.0.1:8002/api/zenan/profile/rules?status=1"
 ## 已知边界
 
 - `audit_log_id` 由俊杰 M0-04 落库 `ai_audit_log` 后返回；本服务不直写该表。正式模式 approved 缺真实正整数 `audit_log_id`/非空 `audit_model` 或与请求模型同名，会强制 `pending` 阻断写库；写操作事务只回填自己的 `write_operation_log.audit_log_id`。Mock 不产生真实日志。本轮未连接真实俊杰服务做跨服务联调；已按合入最新 `origin/dev` 的实现核对契约，上线前仍须联合验收。
-- 写操作网关已内置 Action：`crm_lead` 状态流转（`crm.lead.update_status`）、新建线索（`crm.lead.create`）、报告回写（`crm.lead.upsert_from_report`）、查重合并（`crm.lead.merge`）、`profile.field.update`、`profile.merge`、`profile.review.decide`、`profile.rule.update`；其他改库动作按 `services/write_actions.py` 的 `WriteAction` 协议新增并注册到 `ActionRegistry`（只写 Owner 自己的表）。plan 的 `scope` 字段会进指纹和审计 payload，新增动作必须如实声明受影响表。
+- 写操作网关已内置 Action：`crm_lead` 状态流转（`crm.lead.update_status`）、新建线索（`crm.lead.create`）、报告回写（`crm.lead.upsert_from_report`）、查重合并（`crm.lead.merge`）、`profile.field.update`、`profile.merge`、`profile.review.decide`、`profile.rule.update`、潜在认领（`potential.claim`）；其他改库动作按 `services/write_actions.py` 的 `WriteAction` 协议新增并注册到 `ActionRegistry`（只写 Owner 自己的表）。plan 的 `scope` 字段会进指纹和审计 payload，新增动作必须如实声明受影响表。
 - M1 阶段输入的文件/音频不落盘（不留 `file_url`），需要留档/回放后续再补；Excel/CSV 导入暂未做行级必填列校验与失败清单；PDF 仅支持文字版（不做 OCR）；LLM 抽取走 Dify EX-02 工作流（`dify/zenan/EX-02_profile_extract.yml`），已在本地真实 Dify 实例联调（模型 `deepseek-v4-flash`）；语音转写走 Dify 内置 `/audio-to-text`，依赖 Dify 工作空间已配置默认 STT 模型。
 - M1-03 二期已交付：证据账本 `profile_evidence`、评估快照 `profile_eval_snapshot`、M1-02 自动写证据与缓存回写、`profile.field.update` / `profile.merge` 两个写操作、只读查询接口；M1-04 推荐已交付；历史快照/证据自动清理未做。
 - M1-05 已交付：抽样复核、人工复核任务与结论、误判样本集、规则修改草案（EX-04）与 `profile.rule.update` 写操作；真实 Dify/MySQL 冒烟已通过（冒烟数据已清理，规则 v1.0.0 保持启用）。未做定时抽样、前端复核卡片、规则库回滚 UI。

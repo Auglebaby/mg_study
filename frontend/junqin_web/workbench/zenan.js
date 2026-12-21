@@ -30,7 +30,9 @@ const STATUS_LABEL = {
 }
 
 const draft = {
-  error: '', tab: 'leads',
+  error: '', open: {},
+  pool: { total: 0, counts: null, levels: [], items: [] },
+  poolFilter: { level: '', keyword: '', claim: '' }, poolDetail: null,
   l: { total: 0, items: [], limit: 12, offset: 0 },
   query: '', status: '',
   leadId: null, lead: null, rec: null, recOpen: true,
@@ -271,46 +273,185 @@ async function refreshJobDetail() {
   draft.jobDetail = await ctx.api(`/api/zenan/batch/jobs/${draft.jobId}?include_items=true`)
 }
 
-function tabBar() {
-  const tabs = [
-    ['leads', '线索与推荐'], ['input', '信息源与抽取'], ['batch', '批量任务'],
-    ['review', '人工复核'], ['reports', '报告与导出'], ['rules', '画像规则'],
-    ['ops', '写操作'], ['stats', '统计与合规'],
-  ]
-  const bar = make('nav', 'tabs')
-  bar.setAttribute('aria-label', '紫南客户运营')
-  for (const [id, title] of tabs) {
-    const node = btn(title, async () => {
-      draft.tab = id
-      draft.error = ''
-      draft.notice = { text: '', bad: false }
-      await onTabEntered(id)
-      render()
-    })
-    node.dataset.tab = id
-    node.setAttribute('aria-pressed', String(id === draft.tab))
-    bar.append(node)
-  }
-  return bar
+async function refreshPool() {
+  const qs = queryString(identity({ limit: 200, offset: 0 }))
+  draft.pool = (await ctx.api('/api/zenan/pool?' + qs)) || { total: 0, counts: null, levels: [], items: [] }
+}
+async function refreshPoolDetail(id) {
+  draft.poolDetail = await ctx.api(`/api/zenan/pool/${id}?` + queryString(identity()))
+}
+async function refreshAll() {
+  await Promise.allSettled([
+    refreshPool(), refreshLeads(), refreshExtras(), refreshReviews(),
+    refreshReports(), refreshOps(), refreshStats(), refreshComplianceData(),
+  ])
 }
 
-async function onTabEntered(id) {
-  try {
-    if (id === 'leads' && !draft.l.items?.length) await refreshLeads()
-    if (id === 'input') await refreshExtras()
-    if (id === 'batch') await refreshExtras()
-    if (id === 'review') await refreshReviews()
-    if (id === 'reports') { await refreshReports() }
-    if (id === 'rules') await refreshExtras()
-    if (id === 'ops') await refreshOps()
-    if (id === 'stats') {
-      await refreshStats()
-      await refreshReports()
-      await refreshComplianceData()
+// ---------- 潜在客户池（亮点星图） ----------
+
+function textValue(v) {
+  if (v === null || v === undefined || v === '') return '—'
+  if (typeof v === 'object') return JSON.stringify(v)
+  return String(v)
+}
+
+function poolBadge(item) {
+  const chip = make('span', 'z-chip', item.level_label || item.threshold_level || '—')
+  chip.style.color = item.level_color || ''
+  return chip
+}
+
+function filteredPoolItems() {
+  const f = draft.poolFilter
+  const kw = f.keyword.trim().toLowerCase()
+  return (draft.pool.items || []).filter(item => {
+    if (f.level && item.threshold_level !== f.level) return false
+    if (kw) {
+      const hay = `${item.customer_name || ''} ${item.contact_info || ''}`.toLowerCase()
+      if (!hay.includes(kw)) return false
     }
-  } catch (error) {
-    say(safeMessage(error), true)
+    if (f.claim === 'available' && item.claim_status !== 'available') return false
+    if (f.claim === 'claimed' && item.claim_status !== 'claimed') return false
+    if (f.claim === 'mine' && !(item.claimed_by_employee_id != null && Number(item.claimed_by_employee_id) === Number(ctx.userId))) return false
+    return true
+  })
+}
+
+function poolStars(items) {
+  const map = make('div', 'z-pool-map')
+  if (!items.length) {
+    map.append(make('p', 'empty', '没有符合条件的潜在客户。'))
+    return map
   }
+  const n = items.length
+  items.forEach((item, i) => {
+    const angle = i * 2.399963229728653
+    const radius = Math.sqrt((i + 0.5) / n)
+    const score = Number(item.composite_score ?? 50)
+    const size = Math.round(18 + Math.max(0, Math.min(100, score)) * 0.24)
+    const dot = btn((item.customer_name || '?').trim().slice(0, 1), async () => {
+      await refreshPoolDetail(item.potential_id)
+      render()
+    }, 'z-star')
+    dot.style.left = (50 + 43 * radius * Math.cos(angle)).toFixed(2) + '%'
+    dot.style.top = (50 + 41 * radius * Math.sin(angle)).toFixed(2) + '%'
+    dot.style.width = size + 'px'
+    dot.style.height = size + 'px'
+    dot.style.background = item.level_color || '#6B7A72'
+    dot.dataset.claim = item.claim_status || 'available'
+    if (draft.poolDetail?.potential_id === item.potential_id) dot.classList.add('is-active')
+    dot.title = `${item.customer_name || '—'} · ${item.level_label || item.threshold_level} · ${item.claim_status === 'available' ? '可认领' : (item.claim_block_reason || '已认领')}`
+    dot.setAttribute('aria-label', dot.title)
+    map.append(dot)
+  })
+  return map
+}
+
+function poolDetailCard() {
+  const wrap = make('section', 'stack')
+  wrap.dataset.zPoolDetail = '1'
+  const d = draft.poolDetail
+  if (!d) {
+    wrap.append(make('p', 'empty', '点击左侧星图中的一个亮点，查看学员信息并认领。'))
+    return wrap
+  }
+  wrap.append(row(make('h3', '', d.customer_name || '—'), poolBadge(d)))
+  wrap.append(kv([
+    ['综合评分', d.composite_score ?? '—'], ['联系方式', d.contact_info || '—'],
+    ['来源渠道', d.source_channel || '—'], ['竞品接触', d.has_competitor_flag ? '是' : '否'],
+    ['入库时间', d.create_time || '—'],
+  ]))
+  if (d.claim_status === 'available') {
+    wrap.append(make('p', 'muted', d.claim_block_reason || '该学员在池中可认领，认领后将自动生成归属你的线索。'))
+    const owner = input('pool_owner_employee_id', '归属顾问员工编号（默认本人）', ctx.role === 'employee' ? String(ctx.userId) : '')
+    wrap.append(fieldRow('认领人', owner))
+    wrap.append(btn('认领该学员（需确认）', async () => {
+      const params = { potential_id: d.potential_id }
+      const raw = owner.value.trim()
+      if (raw) {
+        if (!/^\d+$/.test(raw)) { say('员工编号需为数字。', true); render(); return }
+        params.owner_employee_id = Number(raw)
+      }
+      await openConfirm('potential.claim', params, '从潜在客户池认领学员')
+    }, 'primary'))
+  } else {
+    wrap.append(make('p', d.claim_status === 'claimed' ? 'muted' : 'danger',
+      d.claim_block_reason || (d.claim_status === 'claimed' ? '已被认领' : '暂不可认领')))
+  }
+  if (d.claimed_by_name) wrap.append(make('p', 'muted', `认领人：${d.claimed_by_name}${d.claimed_at ? ' · ' + d.claimed_at : ''}`))
+  if (d.lead_id) {
+    wrap.append(btn('查看线索 #' + d.lead_id, async () => {
+      await refreshLead(d.lead_id)
+      draft.recOpen = true
+      render()
+      root.querySelector('[data-z-anchor="leads"]')?.scrollIntoView({ block: 'start' })
+    }, 'soft'))
+  }
+  if (d.dimensions?.length) {
+    wrap.append(make('h4', '', '能力维度'))
+    for (const dim of d.dimensions) {
+      const raw = Number(dim.score ?? 0)
+      const pct = Math.max(0, Math.min(100, raw <= 1 ? raw * 100 : raw))
+      const line = make('div', 'z-dim')
+      const bar = make('div', 'z-dim-bar')
+      const fill = make('i')
+      fill.style.width = pct + '%'
+      bar.append(fill)
+      line.append(make('span', '', dim.label || dim.key), bar, make('span', 'muted', textValue(dim.score)))
+      wrap.append(line)
+    }
+  }
+  if (d.fields?.length) {
+    wrap.append(make('h4', '', '学员字段（证据账本）'))
+    wrap.append(table(['字段', '值', '来源', '人工锁定'], d.fields.map(f => [
+      PROFILE_LABELS[f.field_key] || f.field_key, textValue(f.value ?? f.raw_value),
+      f.source_type || '—', f.is_manual_lock ? '是' : '否',
+    ])))
+  }
+  if (d.lead) {
+    wrap.append(make('h4', '', '已关联线索'))
+    wrap.append(kv([
+      ['线索', '#' + d.lead.lead_id], ['状态', label(STATUS_LABEL, d.lead.status)],
+      ['负责人', d.lead.owner_name || ('#' + d.lead.owner_employee_id)], ['联系方式', d.lead.contact_info],
+    ]))
+  }
+  return wrap
+}
+
+function poolSection() {
+  const wrap = make('section', 'stack')
+  wrap.dataset.zAnchor = 'pool'
+  const counts = draft.pool.counts || {}
+  const head = row(make('h2', '', '潜在客户池'),
+    make('span', 'muted', `共 ${counts.total ?? 0} 位 · 可认领 ${counts.available ?? 0} · 已认领 ${counts.claimed ?? 0} · 我的 ${counts.mine ?? 0}`))
+  head.classList.add('spread')
+  wrap.append(head)
+  wrap.append(make('p', 'muted', '每个亮点是一位潜在学员，颜色代表级别：高意向、可介入、待观察、未触达。点开亮点查看学员信息并认领。'))
+  const legend = make('div', 'z-legend')
+  for (const lv of draft.pool.levels || []) {
+    const active = draft.poolFilter.level === lv.level
+    const node = btn(`${lv.label} ${lv.count}`, async () => {
+      draft.poolFilter.level = active ? '' : lv.level
+      render()
+    }, 'z-legend-item')
+    node.style.setProperty('--lv', lv.color)
+    node.setAttribute('aria-pressed', String(active))
+    node.title = lv.description || ''
+    legend.append(node)
+  }
+  wrap.append(legend)
+  const kw = input('pool_keyword', '按姓名/联系方式筛选亮点', draft.poolFilter.keyword)
+  kw.addEventListener('change', () => { draft.poolFilter.keyword = kw.value; render() })
+  const claimSelect = select('pool_claim', [['', '全部认领状态'], ['available', '可认领'], ['claimed', '已认领'], ['mine', '我的认领']], draft.poolFilter.claim)
+  claimSelect.addEventListener('change', () => { draft.poolFilter.claim = claimSelect.value; render() })
+  wrap.append(row(fieldRow('搜索', kw), fieldRow('认领状态', claimSelect),
+    btn('刷新潜在池', async () => { await refreshPool(); render() }, 'primary')))
+  const items = filteredPoolItems()
+  wrap.append(make('p', 'muted', `当前展示 ${items.length} 个亮点`))
+  const grid = make('div', 'z-pool-wrap')
+  grid.append(poolStars(items), poolDetailCard())
+  wrap.append(grid)
+  return wrap
 }
 
 // ---------- 线索与推荐 ----------
@@ -405,6 +546,7 @@ function confirmCard() {
   const current = draft.confirm
   if (!current) return null
   const wrap = make('section', 'stack')
+  wrap.dataset.zConfirm = '1'
   wrap.append(make('h3', '', '写操作确认卡'))
   wrap.append(kv([
     ['动作', current.actionId], ['请求', current.preview?.request_id],
@@ -472,6 +614,7 @@ async function openConfirm(actionId, params, reason) {
   }
   say(denied ? '预览已被审计驳回：' + String(data?.audit_reason || '需要补充业务依据').slice(0, 160) : '已生成写操作预览，请在确认卡中核对后确认或取消。', Boolean(denied))
   render()
+  root.querySelector('[data-z-confirm="1"]')?.scrollIntoView({ block: 'center' })
 }
 
 async function confirmDecision(approve) {
@@ -513,7 +656,12 @@ async function confirmDecision(approve) {
     }
   } finally {
     draft.confirmBusy = false
-    await refreshLeads().catch(() => {})
+    await Promise.allSettled([
+      refreshLeads(),
+      refreshPool(),
+      draft.poolDetail?.potential_id ? refreshPoolDetail(draft.poolDetail.potential_id) : Promise.resolve(),
+      refreshOps(),
+    ])
     render()
   }
 }
@@ -608,13 +756,18 @@ function leadsTab() {
         say('报告已生成：' + (res?.report_id ?? '—'))
         await refreshReports()
         if (res?.report_id) draft.reports.detail = await ctx.api(`/api/zenan/reports/${res.report_id}`).catch(() => null)
-        draft.tab = 'reports'
+        draft.open = { ...(draft.open || {}), reports: true }
         render()
+        root.querySelector('[data-z-fold="reports"]')?.scrollIntoView({ block: 'start' })
       }, 'primary'),
-      btn('查看本客户历史报告', async () => { draft.tab = 'reports'; await refreshReports(); render() }),
+      btn('查看本客户历史报告', async () => {
+        draft.open = { ...(draft.open || {}), reports: true }
+        draft.reports.detail = null
+        await refreshReports()
+        render()
+        root.querySelector('[data-z-fold="reports"]')?.scrollIntoView({ block: 'start' })
+      }),
     ))
-    const card = confirmCard()
-    if (card) wrap.append(card)
   }
   return wrap
 }
@@ -894,7 +1047,6 @@ async function download(path, fallbackName, options) {
 
 function batchTab() {
   const wrap = make('section', 'stack')
-  wrap.append(make('h2', '', '批量导入（Excel / CSV）与批量线索转换'))
   const file = make('input')
   file.type = 'file'
   file.accept = '.xlsx,.csv'
@@ -1070,7 +1222,6 @@ function reviewDetailBlock() {
 
 function reviewTab() {
   const wrap = make('section', 'stack')
-  wrap.append(make('h2', '', '人工复核（M1-05）'))
   const cfg = draft.review.config
   if (cfg) {
     wrap.append(make('h4', '', '抽样配置'))
@@ -1137,7 +1288,6 @@ function reportDetailBlock() {
 
 function reportsTab() {
   const wrap = make('section', 'stack')
-  wrap.append(make('h2', '', '客户报告与导出（M2-08）'))
   if (draft.reports.detail) return wrap.append(reportDetailBlock()), wrap
   wrap.append(make('p', 'muted', `共 ${draft.reports.total ?? 0} 份报告`))
   if (!draft.reports.items?.length) wrap.append(make('p', 'empty', '暂无报告。可到「线索与推荐」中为某个客户生成报告。'))
@@ -1172,7 +1322,6 @@ function reportsTab() {
 
 function rulesTab() {
   const wrap = make('section', 'stack')
-  wrap.append(make('h2', '', '画像规则与维度（M1-03）'))
   const dims = draft.dims
   if (dims) {
     wrap.append(make('h3', '', `画像维度（${dims.dimensions?.length ?? 0} 维）`))
@@ -1207,10 +1356,7 @@ function rulesTab() {
 
 function opsTab() {
   const wrap = make('section', 'stack')
-  wrap.append(make('h2', '', '写操作安全机制（M3-12）'))
   wrap.append(make('p', 'muted', '所有写入均遵循 preview → confirm → audit → execute；LLM 不直接写库。可在「线索与推荐」页发起状态更新、新建线索、合并等预览。'))
-  const card = confirmCard()
-  if (card) wrap.append(card)
   const status = select('op_status', [['', '全部状态'], ['pending_confirm', '待确认'], ['approved', '已通过'], ['rejected', '已驳回'], ['executed', '已执行'], ['cancelled', '已取消'], ['failed', '失败']], draft.opFilter.status)
   status.addEventListener('change', () => { draft.opFilter.status = status.value })
   const action = input('op_action', '动作ID（如 crm.lead.update_status）', draft.opFilter.action_id)
@@ -1344,7 +1490,55 @@ function statsTab() {
   return wrap
 }
 
-// ---------- 调度 ----------
+// ---------- 调度（单页：潜在池 + 线索 + 录入 + 折叠工具） ----------
+
+function singleNav() {
+  const nav = make('nav', 'z-jump')
+  nav.setAttribute('aria-label', '紫南客户运营页内导航')
+  for (const [id, text] of [['pool', '潜在客户池'], ['leads', '线索与推荐'], ['input', '信息录入'], ['tools', '更多工具']]) {
+    nav.append(btn(text, async () => {
+      root.querySelector(`[data-z-anchor="${id}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    }))
+  }
+  return nav
+}
+
+function anchored(id, title, node) {
+  const wrap = make('section', 'stack')
+  wrap.dataset.zAnchor = id
+  wrap.append(make('h2', '', title))
+  wrap.append(node)
+  return wrap
+}
+
+function moreTools() {
+  const wrap = make('section', 'stack')
+  wrap.dataset.zAnchor = 'tools'
+  wrap.append(make('h2', '', '更多工具'))
+  const tools = [
+    ['batch', '批量任务（M1-10）', batchTab],
+    ['review', '人工复核（M1-05）', reviewTab],
+    ['reports', '报告与导出（M2-08）', reportsTab],
+    ['rules', '画像规则与维度（M1-03）', rulesTab],
+    ['ops', '写操作记录（M3-12）', opsTab],
+    ['stats', '统计与合规（M1-08 / M2-08）', statsTab],
+  ]
+  for (const [key, title, fn] of tools) {
+    const fold = make('details', 'z-fold')
+    fold.dataset.zFold = key
+    fold.open = Boolean(draft.open?.[key])
+    fold.addEventListener('toggle', () => {
+      draft.open = draft.open || {}
+      draft.open[key] = fold.open
+    })
+    fold.append(make('summary', '', title))
+    const inner = make('div', 'stack')
+    inner.append(fn())
+    fold.append(inner)
+    wrap.append(fold)
+  }
+  return wrap
+}
 
 function render() {
   if (!ctx || !root) return
@@ -1356,18 +1550,14 @@ function render() {
   notice.dataset.zNotice = '1'
   notice.textContent = draft.notice?.text || ''
   if (draft.notice?.bad) notice.className = 'notice danger'
-  body.append(tabBar(), notice)
+  body.append(singleNav(), notice)
   if (draft.error) { notice.textContent = draft.error; notice.className = 'notice danger' }
-  const wrap = make('section', 'stack')
-  if (draft.tab === 'leads') wrap.append(leadsTab())
-  else if (draft.tab === 'input') wrap.append(inputTab())
-  else if (draft.tab === 'batch') wrap.append(batchTab())
-  else if (draft.tab === 'review') wrap.append(reviewTab())
-  else if (draft.tab === 'reports') wrap.append(reportsTab())
-  else if (draft.tab === 'rules') wrap.append(rulesTab())
-  else if (draft.tab === 'ops') wrap.append(opsTab())
-  else wrap.append(statsTab())
-  body.append(wrap)
+  const card = confirmCard()
+  if (card) body.append(card)
+  body.append(poolSection())
+  body.append(anchored('leads', '线索与推荐', leadsTab()))
+  body.append(anchored('input', '信息录入与抽取', inputTab()))
+  body.append(moreTools())
   if (active) {
     const next = body.querySelector(`[data-keep="${CSS.escape(active)}"]`)
     next?.focus?.()
@@ -1376,7 +1566,7 @@ function render() {
 
 function boot() {
   const header = make('section', 'stack')
-  header.append(make('p', 'muted', '紫南客户运营 · 线索研判、信息源抽取、批量任务、人工复核、报告导出、画像规则、写操作安全与合规统计。'))
+  header.append(make('p', 'muted', '紫南客户运营 · 一页完成潜在客户池认领、线索研判、信息录入、批量任务、人工复核、报告导出、画像规则、写操作安全与合规统计。'))
   const bodyNode = make('div', 'stack')
   bodyNode.dataset.zBody = '1'
   const holder = make('section', 'stack')
@@ -1384,7 +1574,7 @@ function boot() {
   root.replaceChildren(holder)
   render()
   ;(async () => {
-    await onTabEntered(draft.tab)
+    await refreshAll()
     render()
   })()
 }
@@ -1395,8 +1585,11 @@ export function zenan(rootNode, context) {
   const key = String(context?.userId || '') + ':' + String(context?.role || '')
   if (key !== sessionKey) {
     sessionKey = key
-    draft.tab = 'leads'
     draft.leadId = null; draft.lead = null; draft.rec = null; draft.confirm = null
+    draft.pool = { total: 0, counts: null, levels: [], items: [] }
+    draft.poolFilter = { level: '', keyword: '', claim: '' }
+    draft.poolDetail = null
+    draft.open = {}
     draft.notice = { text: '', bad: false }
     draft.error = ''
     draft.ops = { items: [], total: 0, limit: 20, offset: 0 }

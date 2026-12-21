@@ -146,7 +146,7 @@ LLM 助手（只能调用 preview，只读）
 `/preview` 返回的 `data` 关键字段：`request_id`、`status`、`operation_kind`（normal/compensate）、`summary`、`changes`（`[{field,label,before,after}]`）、`warnings`、`risk_level`、`action_type`、`requires_reason`、`reversible`、`confirm_token`（只在 preview 出现一次）、`confirm_ttl_seconds`、`confirm_expire_at`。
 `/confirm` 返回的 `data` 关键字段：`status`、`audit_status`、`audit_model`、`audit_reason`、`audit_violations`、`audit_log_id`、`result`（业务结果）、`duplicate`、`error_message`。
 
-### 2.3 已注册 Action（8 个）
+### 2.3 已注册 Action（9 个）
 
 `GET /api/zenan/write-ops/catalog` 可拿到每个 Action 的完整 `input_schema`（机器可读，以此为准）。以下为当前清单：
 
@@ -160,6 +160,7 @@ LLM 助手（只能调用 preview，只读）
 | `profile.merge` | `potential_customer_profile` | `potential_id`、`formal_profile_id` | 潜在画像合并到正式画像；scope 声明 3 表；`high`，需 reason，`reversible=false` |
 | `profile.rule.update` | `profile_rule` | `rule_id`、`rule_content` | 仅 admin/manager；`high`，需 reason；自动 patch 规则版本并校验 |
 | `profile.review.decide` | `profile_review` | `review_id`、`review_decision`、`review_note` | 仅 admin/manager/team_leader；`medium`；`overridden` 需 `override_result_json` |
+| `potential.claim` | `crm_lead` + `potential_claim` | `potential_id` | 顾问从潜在客户池认领学员：生成归属本人的 `crm_lead` 并记认领行；重复认领/已被认领 → 409；存在同名/同联系方式线索时只在 `warnings` 提示不阻断；员工 `owner_employee_id` 只能是自己 |
 
 （以上仅列核心字段，`crm.lead.create` 还有 `gender/age/education_level/intended_country/intended_major/background_info/source_channel/remark/owner_employee_id/allow_duplicate`；`profile.rule.update` 还有 `rule_name/match_prompt/priority/change_summary`；`profile.review.decide` 还有 `is_misjudgment/override_result_json`。）
 
@@ -411,7 +412,18 @@ CRM 回写走 `crm.lead.upsert_from_report`（见 2.3）。错误：参数/未�
 错误：重复线索未允许 → 409/4090（用 `allow_duplicate=true` 或先查重合并）；跟进人非员工/必填缺失等 → 400/4001；越权 → 403/4030；列表/详情不可见范围由服务端强制。
 注意：列表/详情/历史响应中的手机号等已经过脱敏中间件，预览返回的 `write_op.params` 里若接触手机号也可能是掩码，**构造写操作时要用原始明文**。
 
-### 3.12 其他
+### 3.12 潜在客户池与认领（顾问）
+
+前缀 `/api/zenan/pool`（operator_role 限 `admin/manager/team_leader/employee`）：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | ``（集合路径） | 潜在客户池列表：`level`（`high_intent/intervene/watch/unreached`）、`keyword`（姓名/联系方式）、`claim_status`（`available/claimed/mine/blocked`）、`mine`、`operator_id`、`operator_role`、`limit`（≤200）、`offset`。返回 `counts{total,by_level,available,claimed,mine}`、`levels`（4 级标签+颜色）、`items[]`（`potential_id`、`customer_name`、`contact_info`（已脱敏）、`source_channel`、`threshold_level`、`level_label`、`composite_score`、`dimension_scores`、`has_competitor_flag`、`formatted_create_time`、`claim_status`、`claim_block_reason`、`claimed_by`、`claimed_by_name`、`claimed_at`、`claim_id`、`lead_id`、`lead_status`）。employee 可见全部池，但只能认领自己可见为 available 的亮点 |
+| GET | `/{potential_id}` | 单条详情：列表字段 + `fields`（画像证据字段，含 `value`、`is_manual_lock` 等）、`lead`（入口线索）、`dimensions`（维度分值）、`claim`（认领记录） |
+
+认领写入不直接 POST：先 `POST /api/zenan/write-ops/preview`，`action_id="potential.claim"`，`params={"potential_id": 22}`（可选 `owner_employee_id`）；用户确认后 `POST /api/zenan/write-ops/confirm`。成功 `data.result` 含 `claim_id`、`lead_id`、`receipt_no`（`RL-xxxxxx`）、`potential_id`、`status`、`owner_employee_id`、`customer_name`、`created_at`。重复认领或他人已认领 → 409/4090；员工指定他人为 owner → 403/4030；`operator_role=student` → 400/4001。
+
+### 3.13 其他
 
 - `GET /health`：服务健康检查与模块开关。
 - `GET /openapi.json`、`GET /docs`、`GET /redoc`：接口机器规范与文档。
