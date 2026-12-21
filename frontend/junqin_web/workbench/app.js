@@ -3,7 +3,7 @@ import { api } from './api.js'
 import { start } from './auth.js'
 import { resetSession, sessionSignal } from './storage.js'
 import { el } from './ui.js'
-import { today, assistant, manage, leads, org, integration } from './modules.js'
+import { today, assistant, manage, leads, org, integration } from './modules.js?v=20261221-policy-route'
 
 const icons = {
   lifecycle: 'M4 3h16v18H4zM8 3v18M11 8h6m-6 4h6',

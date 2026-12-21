@@ -2,9 +2,9 @@ import { el, button, field, mask, stamp, ledger, load } from './ui.js'
 import {
   ensureGuideStyle, GUIDE_PROMPTS, guideFailureMessage, isOnboardingIntent,
   ONBOARDING_CHAT_PATH, validateOnboardingResult
-} from '/api/junjie/ui/integration/onboarding-guide.js'
+} from '/api/junjie/ui/integration/onboarding-guide.js?v=20261221-policy-route'
 import { ensureAssistantStyle } from '/api/junjie/ui/integration/assistant-center.js'
-import { routeAssistantIntent } from '/api/junjie/ui/integration/assistant-router.js'
+import { routeAssistantIntent } from '/api/junjie/ui/integration/assistant-router.js?v=20261221-policy-route'
 import { answerDemoOrg, isOrgDemoMode } from '/api/junjie/ui/integration/org-demo-data.js'
 import { orgCenter } from '/api/junjie/ui/integration/org-center.js'
 export { manage } from './manage.js'
@@ -390,7 +390,7 @@ export function assistant(root, ctx) {
     render()
     input.focus()
   })
-  const quick = [...GUIDE_PROMPTS.slice(0, 2), '公司有哪些假期？', '教务与学生服务部的负责人是谁？']
+  const quick = [...GUIDE_PROMPTS.slice(0, 2), '教务与学生服务部的负责人是谁？']
   for (const [permission, question] of [
     ['feedback.view', '待处理工单'], ['feedback.view', '查看工单'],
     ['leave.view', ['team_leader', 'admin'].includes(ctx.role) && ctx.can('leave.approve') ? '待审请假' : '查看请假记录'],
