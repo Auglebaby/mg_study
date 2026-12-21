@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from ..config import Settings
 from ..errors import AppError
 from ..models import KnowledgeBase
-from ..utils import now_shanghai
+from ..utils import now_shanghai, sanitize_stale_policy_thresholds
 from .doc_loader import DOC_SPECS, DocSpec, collect_chunks
 from .embedding import (
     cosine,
@@ -346,8 +346,16 @@ class KnowledgeService:
         query: str,
         top_k: int = 3,
         min_score: Optional[float] = None,
+        category: Optional[str] = None,
     ) -> Dict[str, Any]:
-        hits = self.search(db, query, top_k=top_k, min_score=min_score, boost_country=True)
+        hits = self.search(
+            db,
+            query,
+            top_k=top_k,
+            category=category,
+            min_score=min_score,
+            boost_country=True,
+        )
         if not hits:
             return {
                 "found": False,
@@ -372,7 +380,7 @@ class KnowledgeService:
         # Python RAG is a deterministic extraction fallback. Model generation and
         # primary/backup switching stay in the Dify workflow.
         top = hits[0]
-        answer_text = top["content"].strip()
+        answer_text = sanitize_stale_policy_thresholds(top["content"].strip())
         if len(answer_text) > 320:
             answer_text = answer_text[:320] + "…"
         latest = max((h["updated_at"] for h in hits if h["updated_at"]), default=None)

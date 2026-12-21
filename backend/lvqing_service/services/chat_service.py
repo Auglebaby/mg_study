@@ -17,7 +17,12 @@ from ..models import (
     LvqingChatPendingIntent,
     LvqingChatSessionChannel,
 )
-from ..utils import mask_contact, mask_text, now_shanghai
+from ..utils import (
+    mask_contact,
+    mask_text,
+    now_shanghai,
+    sanitize_stale_policy_thresholds,
+)
 from .event_service import EventService, phone_or_email
 from .customer_service_dify import CustomerDifyError, CustomerServiceDify
 from .external import ExternalClients
@@ -34,21 +39,6 @@ def _strip_think_blocks(text: str) -> str:
     """Remove model reasoning blocks before replies are stored or returned."""
     cleaned = re.sub(r"<think\b[^>]*>.*?</think\s*>", "", text or "", flags=re.I | re.S)
     return re.sub(r"</?think\b[^>]*>", "", cleaned, flags=re.I).strip()
-
-
-def _sanitize_stale_policy_thresholds(text: str) -> str:
-    """Replace obsolete generic admission thresholds copied from policy material."""
-    stale_threshold = re.compile(
-        r"(?:一本线|超一本线|全省前\s*1\s*%|100\s*[-—–至到]\s*150\s*分)",
-        flags=re.I,
-    )
-    sentences = re.split(r"(?<=[。！？!?；;])", text or "")
-    return "".join(
-        "具体高考成绩要求请以目标院校、专业及申请年度的官方招生页面为准。"
-        if stale_threshold.search(sentence)
-        else sentence
-        for sentence in sentences
-    ).strip()
 
 
 FOLLOW_UP_INTENTS = {
@@ -451,7 +441,8 @@ class ChatService:
             logger.warning("会话持久化失败（不影响回复）：%s", exc)
 
     # ---------------- 文案辅助 ----------------
-    def _citations_text(self, citations: List[Dict[str, Any]]) -> str:
+    @staticmethod
+    def _citations_text(citations: List[Dict[str, Any]]) -> str:
         if not citations:
             return ""
         lines = ["\n参考来源："]
@@ -465,9 +456,12 @@ class ChatService:
             effective_date = c.get("effective_date")
             updated_at = c.get("updated_at")
             if effective_date:
-                details.append(f"生效日期 {effective_date}")
-            elif updated_at:
-                details.append(f"更新于 {updated_at}")
+                if str(effective_date).strip() in {"未核验", "未知", "未确认"}:
+                    details.append("生效日期未核验")
+                else:
+                    details.append(f"生效日期 {effective_date}")
+            if updated_at:
+                details.append(f"知识条目更新于 {updated_at}")
             suffix = f"（{'，'.join(details)}）" if details else ""
             lines.append(f"[{i}] {c.get('title') or '知识库资料'}{suffix}")
         return "\n".join(lines)
@@ -1041,7 +1035,13 @@ class ChatService:
                 self._record_customer_degraded("local_rag")
                 logger.warning("Dify customer workflow unavailable; using local RAG: %s", exc)
 
-        res = self.knowledge.answer(db, query)
+        category = {
+            "company_inquiry": "company_info",
+            "business_query": "business",
+            "policy_query": "policy",
+            "faq": "faq",
+        }.get(intent)
+        res = self.knowledge.answer(db, query, category=category)
         citations = res.get("citations") or [] if res.get("found") else []
         if res.get("found"):
             reply = (res.get("answer") or "").strip() + self._citations_text(citations)
@@ -1581,7 +1581,7 @@ class ChatService:
         classification: Dict[str, Any],
         started: float,
     ) -> Dict[str, Any]:
-        reply = mask_text(_sanitize_stale_policy_thresholds(_strip_think_blocks(result.get("reply") or "")))
+        reply = mask_text(sanitize_stale_policy_thresholds(_strip_think_blocks(result.get("reply") or "")))
         self._push_history(state, "assistant", reply)
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         dify_configured = self._dify_configured()

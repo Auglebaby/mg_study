@@ -184,6 +184,54 @@ def test_knowledge_read_only_search_ranks_matching_source_first(client, app):
     assert all(hit["source_file"] != "test/inactive.txt" for hit in hits)
 
 
+def test_policy_answer_filters_stale_threshold_and_preserves_citation_metadata(client, app):
+    source_file = "docs/留学政策/新加坡留学政策指南.docx"
+    db = app.state.database.session()
+    try:
+        db.add(
+            _knowledge_row(
+                app,
+                category="policy",
+                title="新加坡本科入学要求",
+                content=(
+                    "若高考成绩超过一本线100—150分则可申请。"
+                    "英语成绩还应符合院校要求。"
+                ),
+                source_file=source_file,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+    app.state.knowledge.save_manifest(
+        {
+            "documents": {
+                source_file: {
+                    "version": "m2-05-test-v2",
+                    "effective_date": "未核验",
+                }
+            }
+        }
+    )
+
+    response = client.post(
+        "/api/lvqing/knowledge/answer",
+        json={"query": "新加坡本科入学要求", "category": "policy", "min_score": 0},
+    )
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["found"] is True
+    assert "一本线" not in data["answer"]
+    assert "100—150分" not in data["answer"]
+    assert "目标院校、专业及申请年度的官方招生页面" in data["answer"]
+    assert "英语成绩还应符合院校要求" in data["answer"]
+    citation = data["citations"][0]
+    assert citation["source_file"] == source_file
+    assert citation["version"] == "m2-05-test-v2"
+    assert citation["effective_date"] == "未核验"
+    assert citation["updated_at"]
+
+
 def test_knowledge_reindex_and_validation(client):
     client.post("/api/lvqing/knowledge/ingest", json={"keys": INGEST_KEYS})
     r = client.post("/api/lvqing/knowledge/reindex")

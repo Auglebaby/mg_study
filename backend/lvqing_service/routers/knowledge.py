@@ -89,7 +89,11 @@ def answer(
     req: KnowledgeAnswerRequest, request: Request, db: Session = Depends(get_db)
 ):
     result = request.app.state.knowledge.answer(
-        db, req.query, top_k=req.top_k, min_score=req.min_score
+        db,
+        req.query,
+        top_k=req.top_k,
+        min_score=req.min_score,
+        category=req.category,
     )
     if result.get("answer"):
         result["answer"] = mask_text(result["answer"])

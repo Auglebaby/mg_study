@@ -72,14 +72,34 @@ def test_scenario_unknown_question_falls_back_to_menu(client):
 
 
 def test_scenario_company_info_and_policy(client):
-    _ingest(client)
+    keys = [
+        "docs/公司信息/企业信息.docx",
+        "docs/公司业务/新加坡国际本硕升学计划.docx",
+        "docs/留学政策/新加坡留学政策指南.docx",
+    ]
+    ingest = client.post(
+        "/api/lvqing/knowledge/ingest",
+        json={"keys": keys, "version": "m2-05-test", "effective_date": "未核验"},
+    ).json()["data"]
+    assert ingest["ingested_documents"] == len(keys)
+
     company = _say(client, "sc-company", "公司的地址在哪里？")
     assert "company_inquiry" in company["intent_codes"]
     assert company["citations"]
+    assert company["citations"][0]["source_file"] == "docs/公司信息/企业信息.docx"
 
-    policy = _say(client, "sc-policy", "新加坡本科申请条件是什么")
+    business = _say(client, "sc-business", "介绍一下新加坡国际本硕升学计划")
+    assert "business_query" in business["intent_codes"]
+    assert business["citations"]
+    assert business["citations"][0]["source_file"] == "docs/公司业务/新加坡国际本硕升学计划.docx"
+
+    policy = _say(client, "sc-policy", "新加坡留学政策中，本科申请需要哪些材料？")
     assert "policy_query" in policy["intent_codes"]
     assert policy["reply"]
+    assert policy["citations"]
+    assert policy["citations"][0]["source_file"] == "docs/留学政策/新加坡留学政策指南.docx"
+    assert policy["citations"][0]["effective_date"] == "未核验"
+    assert policy["citations"][0]["updated_at"]
 
 
 def test_scenario_event_list_shows_choices(client, app):

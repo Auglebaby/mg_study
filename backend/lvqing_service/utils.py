@@ -26,6 +26,21 @@ def mask_text(text: str) -> str:
     return mask_email(mask_phone(text or ""))
 
 
+def sanitize_stale_policy_thresholds(text: str) -> str:
+    """Replace known obsolete generic admission thresholds in any public answer."""
+    stale_threshold = re.compile(
+        r"(?:一本线|超一本线|全省前\s*1\s*%|100\s*[-—–至到]\s*150\s*分)",
+        flags=re.I,
+    )
+    sentences = re.split(r"(?<=[。！？!?；;])", text or "")
+    return "".join(
+        "具体高考成绩要求请以目标院校、专业及申请年度的官方招生页面为准。"
+        if stale_threshold.search(sentence)
+        else sentence
+        for sentence in sentences
+    ).strip()
+
+
 def mask_contact(value: Optional[str]) -> Optional[str]:
     if value is None:
         return None

@@ -1,18 +1,37 @@
 """客服对话多轮测试。"""
 from __future__ import annotations
 
-from backend.lvqing_service.services.chat_service import CASUAL_REPLIES, _sanitize_stale_policy_thresholds
+from backend.lvqing_service.services.chat_service import CASUAL_REPLIES
 from backend.lvqing_service.services.customer_service_dify import CustomerDifyError
+from backend.lvqing_service.utils import sanitize_stale_policy_thresholds
 from conftest import seed_business_data
 
 
 def test_policy_reply_replaces_stale_admission_thresholds():
     reply = "有些资料提到超过一本线100—150分。英语成绩另以院校要求为准。"
-    cleaned = _sanitize_stale_policy_thresholds(reply)
+    cleaned = sanitize_stale_policy_thresholds(reply)
     assert "一本线" not in cleaned
     assert "100—150分" not in cleaned
     assert "院校、专业及申请年度" in cleaned
     assert "英语成绩另以院校要求为准" in cleaned
+
+
+def test_citation_shows_unverified_effective_date_and_entry_update_time():
+    from backend.lvqing_service.services.chat_service import ChatService
+
+    citation_text = ChatService._citations_text(
+        [
+            {
+                "title": "新加坡留学政策指南",
+                "source_file": "docs/留学政策/新加坡留学政策指南.docx",
+                "version": "v2",
+                "effective_date": "未核验",
+                "updated_at": "2026-12-21T10:30:00",
+            }
+        ]
+    )
+    assert "生效日期未核验" in citation_text
+    assert "知识条目更新于 2026-12-21T10:30:00" in citation_text
 
 
 def test_generic_activity_request_does_not_select_single_event():
