@@ -1,9 +1,14 @@
-import { mask } from './ui.js'
 import { sessionSignal, sessionToken } from './storage.js'
 
 function failure(path, method, status, payload) {
   const write = method !== 'GET'
   const business = /^\/api\/junqin\/(leave|feedback|scores)\//.test(path)
+  const difyChat = path === '/api/junqin/dify/chat'
+  const junqin = path.startsWith('/api/junqin/')
+  const exposed = (status === 409 && junqin) || (write && business && [403, 503].includes(status)) || (difyChat && [403, 409, 422, 503].includes(status))
+  const rawReason = String(payload?.message || '')
+  const reason = exposed && /^[\p{Script=Han}「」：:#0-9，。、！？（） ]{1,96}$/u.test(rawReason) &&
+    !/密钥|令牌|口令|密码|绑定码|验证码|凭证|堆栈|跟踪|预警|风险等级/.test(rawReason) ? rawReason : ''
   let message = ({
     400: '请核对填写的信息后重试。',
     401: '登录状态已失效，请重新登录。',
@@ -12,11 +17,8 @@ function failure(path, method, status, payload) {
     409: '记录已变更或预览已失效，请刷新后重新核对。',
     422: '请检查必填项、格式和取值范围。'
   })[status] || (write ? '未能确认操作结果，请先核实记录。' : '服务暂不可用，请稍后重试。')
-  if (write && business && [403, 503].includes(status)) {
-    const reason = String(payload?.message || '')
-    message = '操作未获放行。' + (reason && !/[<>{}]|token|secret|stack|sql|api[_ -]?key/i.test(reason)
-      ? mask(reason).slice(0, 160) : '请核对审批内容与审计服务状态。')
-  }
+  if (reason) message = reason
+  else if (write && business && [403, 503].includes(status)) message = '操作未获放行。请核对审批内容与审计服务状态。'
   return Object.assign(new Error(message), { status, code: payload?.code })
 }
 

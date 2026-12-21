@@ -338,6 +338,131 @@ def test_select_own_eligible_leave_before_confirmation(client, headers):
     )
 
 
+def test_leave_return_preview_rejects_unavailable_status(client, headers, monkeypatch):
+    student = headers("other")
+    teacher = headers("teacher2")
+    path = "/api/junqin/leave/requests"
+    leave = client.post(
+        path,
+        headers=student,
+        json={
+            "leave_type": "sick",
+            "start_time": "2027-06-01T09:00",
+            "end_time": "2027-06-01T12:00",
+            "reason": "销假枚举回归",
+        },
+    ).json()["data"]
+    approval_path = f"{path}/{leave['id']}"
+    approval = {"status": "approved", "version": 1}
+    approval["preview_token"] = client.post(
+        approval_path + "/preview", headers=teacher, json=approval
+    ).json()["data"]["preview_token"]
+    assert (
+        client.post(
+            approval_path + "/approve", headers=teacher, json=approval
+        ).status_code
+        == 200
+    )
+
+    monkeypatch.setattr(
+        assistant.business, "leave_status_has_returned", lambda db: False
+    )
+    monkeypatch.setattr(
+        assistant.business.repo, "has_leave_return_table", lambda db: False
+    )
+    response = client.post(CHAT, headers=student, json={"query": "我要销假"})
+    assert response.status_code == 409, response.text
+    assert (
+        response.json()["message"] == "当前数据库尚未开通销假，请联系管理员核对状态枚举"
+    )
+    with transaction() as db:
+        assert assistant.business.leave_return_supported(db) is False
+        assert assistant.preview.chat_state(db, student["X-Session-Token"]) is None
+
+
+def test_leave_return_auxiliary_table_lifecycle(client, headers, request):
+    student, teacher = headers("other"), headers("teacher2")
+    path = "/api/junqin/leave/requests"
+    with transaction() as db:
+        db.execute("SHOW COLUMNS FROM student_admin_service LIKE 'status'")
+        original_type = db.fetchone()["Type"]
+        db.execute("SELECT id FROM student_admin_service WHERE status='returned'")
+        existing_returned = [row["id"] for row in db.fetchall()]
+        db.execute(
+            "UPDATE student_admin_service SET status='approved' WHERE status='returned'"
+        )
+        db.execute(
+            "ALTER TABLE student_admin_service MODIFY COLUMN status "
+            "ENUM('pending','approved','rejected','cancelled') NOT NULL DEFAULT 'pending'"
+        )
+
+    def restore_status_enum():
+        with transaction() as db:
+            db.execute(
+                f"ALTER TABLE student_admin_service MODIFY COLUMN status {original_type} NOT NULL DEFAULT 'pending'"
+            )
+            for leave_id in existing_returned:
+                db.execute(
+                    "UPDATE student_admin_service SET status='returned' WHERE id=%s",
+                    (leave_id,),
+                )
+
+    request.addfinalizer(restore_status_enum)
+    created = client.post(
+        path,
+        headers=student,
+        json={
+            "leave_type": "sick",
+            "start_time": "2027-07-01T09:00",
+            "end_time": "2027-07-01T12:00",
+            "reason": "return-table lifecycle",
+        },
+    ).json()["data"]
+    chat(client, teacher, f"同意请假 #{created['id']}")
+    chat(client, teacher, "确认")
+    assert (
+        chat(client, student, f"我要销假 #{created['id']}")["preview"]["编号"]
+        == created["id"]
+    )
+    chat(client, student, "确认")
+    detail = client.get(f"{path}/{created['id']}", headers=student).json()["data"]
+    assert detail["status"] == "returned" and detail["return_time"]
+    listed = client.get(path, headers=student, params={"status": "returned"}).json()[
+        "data"
+    ]
+    assert any(
+        row["id"] == created["id"] and row["status"] == "returned" for row in listed
+    )
+    assert all(
+        row["id"] != created["id"]
+        for row in client.get(
+            path, headers=student, params={"status": "approved"}
+        ).json()["data"]
+    )
+    duplicate = client.post(
+        f"{path}/{created['id']}/return", headers=student, json={"version": 3}
+    )
+    assert duplicate.status_code == 409
+    assert duplicate.json()["message"] == "该请假单已完成销假"
+    with transaction() as db:
+        db.execute(
+            "SELECT COUNT(*) AS n FROM student_leave_return WHERE leave_id=%s",
+            (created["id"],),
+        )
+        assert db.fetchone()["n"] == 1
+        db.execute(
+            "SELECT COUNT(*) AS n FROM notification_log WHERE related_type=%s AND related_id=%s",
+            ("student_admin_service", created["id"]),
+        )
+        assert db.fetchone()["n"] >= 1
+        db.execute(
+            """SELECT COUNT(*) AS n FROM ai_audit_log
+            WHERE target_table=%s AND target_id=%s AND audit_status='approved'""",
+            ("student_admin_service", created["id"]),
+        )
+        assert db.fetchone()["n"] >= 2
+
+
 def test_dify_selection_preserves_ticket_fields(client, headers, monkeypatch):
     student = headers("other")
     path = "/api/junqin/feedback/tickets"

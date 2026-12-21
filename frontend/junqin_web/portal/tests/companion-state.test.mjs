@@ -1,8 +1,16 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { carriesEventSignupDraft, resolvePendingAction } from '../companion.js'
+import { safeText } from '../storage.js'
 
 const draft = { action_type: 'event_register', stage: 'collecting' }
+
+test('安全业务原因可显示，凭证和风险字段仍隐藏', () => {
+  assert.equal(safeText('当前数据库尚未开通销假，请联系管理员核对状态枚举'),
+    '当前数据库尚未开通销假，请联系管理员核对状态枚举')
+  assert.equal(safeText('session_token=abc'), '涉及隐私的信息已隐藏')
+  assert.equal(safeText('心理预警信息不可查看'), '涉及隐私的信息已隐藏')
+})
 
 test('正式学生确认请假和投诉时原样保留待办操作', () => {
   const leave = { action_type: 'leave_create' }

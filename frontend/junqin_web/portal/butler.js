@@ -76,7 +76,7 @@ const studentIntents = [
 ]
 
 export function chatPath(content, state = {}) {
-  const transaction = /请假|病假|事假|销假|请.{1,5}天假|工单|反馈|投诉|提交建议|成绩|查.{0,5}(?:分数|绩点)|我的绩点/
+  const transaction = /请假|病假|事假|销假|紧急假|撤[销回].{0,6}假|请.{1,5}天假|工单|评价.{0,6}工单|补充.{0,6}工单|反馈|投诉|提交建议|成绩|查.{0,5}(?:分数|绩点)|我的绩点/
   if (state.pending || (content === '继续' && state.followups?.length) || transaction.test(content)) return transactions
   return studentIntents.some(intent => intent.test(content)) ? specialized : naturalChat
 }
@@ -585,11 +585,12 @@ export function renderButler({ root, token, signal, back, expire, conversation: 
         state.pending = null
         feed.querySelector('.chat-confirm')?.remove()
         input.value = ''
-        status.textContent = '预览已失效或记录有变，请重新核对。'
+        status.textContent = display(error.reason) || '预览已失效或记录有变，请重新核对。'
         return
       }
       welcome.hidden = !!state.rows.length
-      status.replaceChildren(label('failed'), control('retry', send))
+      const reason = [403, 409, 503].includes(error.status) ? display(error.reason) : ''
+      status.replaceChildren(label('failed'), reason ? document.createTextNode(reason) : control('retry', send))
     } finally {
       wait.remove()
       sending = false

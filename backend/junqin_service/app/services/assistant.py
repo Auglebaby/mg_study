@@ -410,6 +410,8 @@ def execute(db, user, token, action, params, query):
     current = business.detail(db, user, table, item_id)
     if student_update and not eligible(current, action):
         raise HTTPException(409, "当前状态不支持此操作")
+    if action == "leave_return" and not business.leave_return_supported(db):
+        raise HTTPException(409, "当前数据库尚未开通销假，请联系管理员核对状态枚举")
     if "version" in args and args["version"] != current["version"]:
         raise HTTPException(409, "该记录已变更，请重新预览")
     args["version"] = current["version"]

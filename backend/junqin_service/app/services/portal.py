@@ -221,7 +221,8 @@ def _continuation_query(query, history):
         None,
     )
     if not previous or not re.search(
-        r"重发|下一问|下一个问题|后半个问题|继续.*问题|未回答", previous.answer
+        r"重发|下一问|下一个问题|后半个问题|继续.*问题|未回答|单独发|单独提|单独问|再发|分别提",
+        previous.answer,
     ):
         return query, False
     source = " ".join(str(previous.query).split())

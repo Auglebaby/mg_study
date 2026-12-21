@@ -55,7 +55,10 @@ class BaseConnectorAdapter:
             return Attempt("success", elapsed, None, 0)
         if biz_type == "remote_notify":
             logging.getLogger("uvicorn.error").warning(
-                "M0-08 通知异常 #%s 第 %s 次尝试，%s", biz_id, self.retry_count + 1, error
+                "M0-08 通知异常 #%s 第 %s 次尝试，%s",
+                biz_id,
+                self.retry_count + 1,
+                error,
             )
         if self.retry_count < self.config["max_retries"]:
             delay = 100_000 * 2 ** min(self.retry_count, 8)

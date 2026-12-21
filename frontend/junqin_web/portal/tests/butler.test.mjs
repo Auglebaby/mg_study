@@ -148,6 +148,24 @@ test('错误只带状态和简短业务提示，过滤敏感字段', async t => 
   }
 })
 
+test('俊钦接口仅透传短中文业务原因并过滤敏感内容', async t => {
+  globalThis.location = { origin: 'https://example.test' }
+  let payload
+  let status = 409
+  t.mock.method(globalThis, 'fetch', async () => Response.json(payload, { status }))
+  for (const path of ['/api/junqin/leave/return', '/api/junqin/portal/chat']) {
+    for (status of [403, 409, 422, 503]) {
+      payload = { code: 4001, message: '当前数据库尚未开通销假，请联系管理员核对状态枚举' }
+      await assert.rejects(api(path, { method: 'POST', body: {} }), error => error.reason === payload.message)
+    }
+    for (const message of ['当前操作失败，请联系管理员确认。 token=abc', '请求失败 traceback',
+      '心理预警信息不可查看', 'error stack', 'Long '.repeat(30)]) {
+      payload = { code: 5000, message }
+      await assert.rejects(api(path, { method: 'POST', body: {} }), error => error.reason === '')
+    }
+  }
+})
+
 import { timeGroup, questions, needsReplacement } from '../butler.js'
 import { actionRoute, renderCards, renderMarkdown, element, display } from '../butler-content.js'
 import { labels } from '../butler-labels.js'
@@ -261,7 +279,8 @@ test('正式学生默认总览，管家仅显式进入且受可见模块限制',
 })
 
 test('管家事务优先、专项分流、开放问题走自然对话', () => {
-  for (const content of ['我要请假', '查请假记录', '撤销请假 #2', '销假 #3', '我要投诉', '反馈进度', '我的成绩']) {
+  for (const content of ['我要请假', '查请假记录', '撤销请假 #2', '销假 #3', '紧急假怎么处理',
+    '撤回本周的假', '评价这个工单', '补充一下工单材料', '我要投诉', '反馈进度', '我的成绩']) {
     assert.equal(chatPath(content), '/api/junqin/portal/chat')
   }
   for (const stage of ['collecting', 'awaiting_confirm']) {

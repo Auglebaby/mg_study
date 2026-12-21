@@ -20,12 +20,14 @@ from app.core.auth import IDENTITY_FIELDS, profile
 from app.core.config import settings
 from app.core.db import transaction
 from app.core.security import digest
-from app.repositories import accounts
+from app.repositories import accounts, preview
 from app.repositories import integration as repo
 from app.repositories.business import LEAVE, TICKET, inbox, records
 from app.repositories.clean import clean
 from app.schemas.dify import Chat
+from app.schemas.portal import ButlerChat
 from app.services import assistant, auth, signup, wecom_media
+from app.services import portal as portal_service
 from app.services import wecom_portal as portal
 
 logger = logging.getLogger(__name__)
@@ -285,6 +287,61 @@ def _extra_chat_result(flow, query, uid, token, conversation_id=None):
     return {"answer": f"{flow['name']}暂时无法响应，请稍后重试。"}
 
 
+def _m2_query(db, text):
+    if boundary := portal_service._boundary_answer(text):
+        return None, boundary
+    try:
+        facts = portal_service._live_facts(db, None, text)
+    except (KeyError, MySQLError, AttributeError, TypeError):
+        facts = ""
+    return text + ("\n" + facts if facts else ""), None
+
+
+def _qimei_needed(text, module):
+    if module == "m4_student_care":
+        return True
+    return bool(
+        re.search(
+            r"学业|截止|ddl|考试|考务|准考证|论文|答辩|申请进度|网申|文书|offer|"
+            r"录取|签证|材料审核|海外生活|就医|医院|医保|租房|地铁|公交|使馆|领事|"
+            r"紧急电话|报警|急救|同学社区|社区",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _qimei_chat(user, token, text):
+    try:
+        response = httpx.post(
+            f"{settings.qimei_base_url.rstrip('/')}/api/qimei/chat/messages",
+            headers={"X-Session-Token": token},
+            json={"content": clean(text)},
+            timeout=8,
+            trust_env=False,
+        )
+        payload = response.json() if response.is_success else None
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, dict):
+            return None
+        if str(data.get("source") or "").casefold() in {"template", "fallback"}:
+            return None
+        for key in ("reply", "answer", "content"):
+            answer = data.get(key)
+            if (
+                isinstance(answer, str)
+                and answer.strip()
+                and not re.search(
+                    r"没有可核实的(?:当期资料|答案)|请提供一个明确城市|暂时无法响应",
+                    answer,
+                )
+            ):
+                return clean(answer)
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+        return None
+    return None
+
+
 def _chat(sender, text):
     if (settings.demo_enabled or settings.demo_quick_login) and (
         text.startswith("切换 ") or text == "解绑"
@@ -297,51 +354,113 @@ def _chat(sender, text):
         user = profile(account) if account else None
         role = user["role_code"] if user else "prospect"
         uid = user["user_id"] if user else None
-        module = None
-        if role == "prospect":
+        token = key = conversation_id = None
+        if user:
+            key = repo.conversation_key(sender, uid)
+            cached_key, token = _sessions.get(uid, (None, None))
+            if cached_key != key or not accounts.session_user(db, token):
+                token = auth.issue(db, account, "wecom")["session_token"]
+                _sessions[uid] = (key, token)
+            conversation_id = repo.wecom_conversation(db, key) or ""
+
+    if role == "prospect":
+        with transaction() as db:
             result = signup.turn(
-                db, repo.conversation_key(sender, uid), text, wecom=True, uid=uid or 0
+                db,
+                repo.conversation_key(sender, uid),
+                text,
+                wecom=True,
+                uid=uid or 0,
             )
             if result:
                 return result["answer"]
-        if text.isdecimal():
-            items = _presets(role)
-            index = int(text) if len(text) <= 2 else 0
-            if not 1 <= index <= len(items):
-                return _questions(role)
-            item = items[index - 1]
-            text, module = item["query"], item["module"]
-        flow = portal.resolve_flow(role, uid, sender, module)
-        main = flow["flow_id"] == "junqin_main"
-        if not user:
-            answer = (
-                _extra_chat(flow, text, "guest_" + digest(sender), "")
-                if not main
-                else ""
+
+    module = None
+    if text.isdecimal():
+        items = _presets(role)
+        index = int(text) if len(text) <= 2 else 0
+        if not 1 <= index <= len(items):
+            return _questions(role)
+        item = items[index - 1]
+        text, module = item["query"], item["module"]
+    flow = portal.resolve_flow(role, uid, sender, module)
+    main = flow["flow_id"] == "junqin_main"
+    if not user:
+        if flow["flow_id"] == "m2_customer_service":
+            with transaction() as db:
+                query, boundary = _m2_query(db, text)
+                if boundary:
+                    return boundary
+                text = query
+        answer = (
+            _extra_chat(flow, text, "guest_" + digest(sender), "") if not main else ""
+        )
+        return f"{answer}\n尚未绑定账号。{_binding_help()}\n{_questions(role)}"
+    if role == "student" and re.fullmatch(r"(?:留学管家|打开管家)", text):
+        _send_h5(
+            sender, user, "butler", "AI 留学管家", "打开学生管家，继续咨询与办理。"
+        )
+        return ""
+
+    if role == "student":
+        with transaction() as db:
+            protected_student_intent = (
+                module == "junqin_main"
+                or bool(preview.chat_state(db, token))
+                or bool(
+                    re.search(
+                        r"请假|病假|事假|销假|紧急假|撤[销回].{0,6}假|工单|反馈|投诉|建议|成绩|确认|取消|继续",
+                        text,
+                    )
+                )
             )
-            return f"{answer}\n尚未绑定账号。{_binding_help()}\n{_questions(role)}"
-        if not _available(flow["flow_id"], flow):
-            return _extra_chat(flow, text, uid, "")
-        key = repo.conversation_key(sender, uid)
-        cached_key, token = _sessions.get(uid, (None, None))
-        if cached_key != key or not accounts.session_user(db, token):
-            token = auth.issue(db, account, "wecom")["session_token"]
-            _sessions[uid] = (key, token)
-        if main:
-            body = Chat(query=text, conversation_id=repo.wecom_conversation(db, key))
-        else:
-            conversation_id = (
-                repo.wecom_conversation(db, key)
-                if flow.get("kind") != "dify_workflow"
-                else None
-            )
+            conversation_id = repo.wecom_conversation(db, key) or ""
+    else:
+        protected_student_intent = False
+
+    if protected_student_intent:
+        flow = portal.resolve_flow(role, uid, sender, "junqin_main")
+        main = True
+    if not main and role == "prospect" and flow["flow_id"] == "m2_customer_service":
+        with transaction() as db:
+            query, boundary = _m2_query(db, text)
+            if boundary:
+                return boundary
+            text = query
+    use_qimei = (
+        role == "student"
+        and not protected_student_intent
+        and _qimei_needed(text, module)
+        and not settings.mock_base_services
+    )
+    if not _available(flow["flow_id"], flow) and not use_qimei:
+        return _extra_chat(flow, text, uid, "")
+    if main:
+        body = Chat(query=text, conversation_id=conversation_id)
+    else:
+        other_conversation_id = (
+            conversation_id if flow.get("kind") != "dify_workflow" else None
+        )
+
+    if use_qimei:
+        result = _qimei_chat(user, token, text)
+        if not result:
+            result = portal_service.butler_chat(
+                user, ButlerChat(query=text, conversation_id="")
+            )["answer"]
+        with transaction() as db:
+            if repo.wecom_userid(db, uid) != sender or not accounts.session_user(
+                db, token
+            ):
+                return _changed
+        return clean(result)
 
     # Dify 通过独立连接回调鉴权，必须先提交新会话。
     with transaction() as db:
         if main:
             result = assistant.chat(db, user, token, body)
         else:
-            result = _extra_chat_result(flow, text, uid, token, conversation_id)
+            result = _extra_chat_result(flow, text, uid, token, other_conversation_id)
         if repo.wecom_userid(db, uid) != sender or not accounts.session_user(db, token):
             return _changed
         if conversation := result.get("conversation_id"):
@@ -467,8 +586,22 @@ def _event(sender, event, key):
         case "jq_menu_apply":
             if role == "student":
                 _student_forms(sender, user)
-            elif "feedback.view" in user["capabilities"]:
-                _send_h5(sender, user, "feedback", "办理工单", "查看职责范围内的工单。")
+            else:
+                for cap, view, title, description in (
+                    ("leave.approve", "leave", "请假审批", "查看并办理待审批请假。"),
+                    (
+                        "feedback.follow",
+                        "feedback",
+                        "工单跟进",
+                        "查看职责范围内的工单。",
+                    ),
+                    ("score.edit", "scores", "成绩维护", "查看和维护成绩记录。"),
+                ):
+                    if cap in user["capabilities"] or (
+                        cap == "feedback.follow"
+                        and "feedback.view" in user["capabilities"]
+                    ):
+                        _send_h5(sender, user, view, title, description)
         case "jq_menu_upload":
             _send_h5(
                 sender,

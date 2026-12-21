@@ -281,6 +281,74 @@ def test_guest_m2_chat_has_no_memory(client, sent, m2_chat, monkeypatch):
     remember.assert_not_called()
 
 
+def test_m2_uses_portal_boundary_and_live_facts(client, sent, m2_chat, monkeypatch):
+    sender = uuid4().hex
+    post(client, message(sender, "火星留学怎么办？"))
+    assert "超出留学业务范围" in sent[-1]["text"]["content"]
+    assert m2_chat.call_count == 0
+
+    monkeypatch.setattr(
+        bridge.portal_service, "_live_facts", lambda db, entry, query: "实时目录与 FAQ"
+    )
+    post(client, message(sender, "新加坡项目费用？"))
+    params = m2_chat.call_args.args[2]
+    assert "新加坡项目费用？" in params["query"]
+    assert "实时目录与 FAQ" in params["query"]
+
+
+def test_student_m4_calls_qimei_and_butler_card(client, sent, monkeypatch):
+    sender = uuid4().hex
+    post(client, message(sender, "切换 张明宇"))
+    monkeypatch.setattr(settings, "mock_base_services", False)
+    reply = {"code": 0, "message": "ok", "data": {"reply": "材料截止日是 6 月 30 日。"}}
+    calls = []
+
+    def qimei(url, **kwargs):
+        calls.append((url, kwargs))
+        return httpx.Response(200, json=reply)
+
+    monkeypatch.setattr(bridge.httpx, "post", qimei)
+    post(client, message(sender, "申请材料截止日期"))
+    assert sent[-1]["text"]["content"] == reply["data"]["reply"]
+    assert calls and calls[0][0].endswith("/api/qimei/chat/messages")
+    assert calls[0][1]["headers"]["X-Session-Token"]
+    assert calls[0][1]["json"]["content"] == "申请材料截止日期"
+    reply["data"]["reply"] = "暂时没有可核实的答案。"
+    fallback = Mock(return_value={"answer": "M0-06 兜底回复"})
+    monkeypatch.setattr(bridge.portal_service, "butler_chat", fallback)
+    post(client, message(sender, "海外生活怎么安排？"))
+    assert sent[-1]["text"]["content"] == "M0-06 兜底回复"
+    fallback.assert_called_once()
+    assert fallback.call_args.args[1].conversation_id == ""
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "我腿受伤了，明天请一天病假去医院看骨科",
+        "我的请假进度",
+    ],
+)
+def test_student_leave_intents_stay_on_junqin_main(client, monkeypatch, query):
+    sender = uuid4().hex
+    post(client, message(sender, "切换 张明宇"))
+    monkeypatch.setattr(settings, "mock_base_services", False)
+    main_chat = Mock(return_value={"answer": "俊钦主流程", "conversation_id": None})
+    qimei_call = Mock(return_value="齐镁回复")
+    monkeypatch.setattr(bridge.assistant, "chat", main_chat)
+    monkeypatch.setattr(bridge, "_qimei_chat", qimei_call)
+    post(client, message(sender, query))
+    assert main_chat.call_args.args[3].query == query
+    qimei_call.assert_not_called()
+
+
+def test_student_butler_keyword_sends_h5_card(client, sent):
+    sender = uuid4().hex
+    post(client, message(sender, "切换 张明宇"))
+    post(client, message(sender, "打开管家"))
+    assert sent[-1]["textcard"]["url"].endswith("#student/butler")
+
+
 @pytest.mark.parametrize("command", ["切换 访客", "解绑"])
 def test_quick_switch_and_unbind(client, sent, monkeypatch, command, m2_chat):
     sender = "Member" + uuid4().hex

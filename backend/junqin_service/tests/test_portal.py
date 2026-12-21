@@ -1013,6 +1013,21 @@ def test_customer_continuation_extracts_unanswered_subquestion():
     assert continued and query == "英国签证需要哪些材料"
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "第四年费用问题请单独发我。",
+        "第四年费用请单独提。",
+        "请单独问第四年费用。",
+        "请再发一次第四年费用问题。",
+        "两个问题请分别提出。",
+    ],
+)
+def test_customer_continuation_after_m2_requests_separate_question(answer):
+    history = [Turn(query="前三年学费多少？第四年费用怎么算？", answer=answer)]
+    assert portal._continuation_query("继续", history) == ("第四年费用怎么算", True)
+
+
 def test_student_chat_transactions(client, headers):
     student = headers("student")
 

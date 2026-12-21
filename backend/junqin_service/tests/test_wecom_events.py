@@ -115,7 +115,18 @@ def test_all_menu_events_by_role(client, monkeypatch, outbox, role):
     assert "工单" in texts["progress"]
     assert ("未完成" in texts["progress"]) == (role != "student")
     student = role == "student"
-    expected = {"student/leave", "student/feedback"} if student else {"manage/feedback"}
+    expected = {"student/leave", "student/feedback"} if student else set()
+    if not student:
+        capabilities = bridge.profile(user)["capabilities"]
+        for capability, fragment in (
+            ("leave.approve", "manage/leave"),
+            ("feedback.follow", "manage/feedback"),
+            ("score.edit", "manage/scores"),
+        ):
+            if capability in capabilities or (
+                capability == "feedback.follow" and "feedback.view" in capabilities
+            ):
+                expected.add(fragment)
     assert {card["fragment"] for card in cards["apply"]} == expected
     assert cards["upload"][0]["fragment"] == (
         "student/feedback" if student else "manage/feedback"
