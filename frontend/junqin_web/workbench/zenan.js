@@ -736,6 +736,19 @@ function inputTab() {
     if (ex.conflicts?.length) wrap.append(make('p', 'muted', '冲突字段：' + (ex.conflicts || []).map(c => (c.field || c) + '').join('、')))
     if (ex.warnings?.length) wrap.append(make('p', 'muted', '提示：' + ex.warnings.join('；')))
   }
+  if (draft.uploadResult?.kind === 'excel' && draft.uploadResult.items?.length) {
+    wrap.append(make('h4', '', `Excel 入库结果（${draft.uploadResult.items.length} 行）`))
+    wrap.append(table(['行号', '信息源', '解析状态', '姓名', '手机号', '抽取字段数'], draft.uploadResult.items.map(it => {
+      const f = it.fields || {}
+      const pick = (k) => {
+        const v = f[k]
+        if (!v) return '—'
+        const s = typeof v === 'object' ? (v.value ?? v.raw_value) : v
+        return s === null || s === undefined || s === '' ? '—' : String(s)
+      }
+      return [it.row_number ?? '—', it.source_id ? '#' + it.source_id : '—', label(STATUS_LABEL, it.parse_status), pick('name'), pick('phone'), Object.keys(f).length || '—']
+    })))
+  }
 
   wrap.append(make('h4', '', '模板下载'))
   wrap.append(row(
@@ -766,9 +779,10 @@ function inputTab() {
       if (isExcel()) {
         form.append('file', file)
         form.append('run_async', 'false')
+        form.append('operator_id', String(ctx.userId))
         const result = await ctx.api('/api/zenan/sources/file', { body: form })
         draft.uploadResult = { kind: 'excel', ...result }
-        say(`Excel 已入库（信息源 #${result?.id ?? '—'}）。`)
+        say(`Excel 已入库：共 ${result?.items?.length ?? result?.total ?? 0} 行。`)
       } else {
         form.append('file', file)
         form.append('auto_extract', 'true')
