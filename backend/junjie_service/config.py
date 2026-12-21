@@ -63,6 +63,7 @@ class Settings:
     dify_m5_08_api_url: str = ""
     dify_m5_08_api_key: str = ""
     dify_m5_08_timeout_seconds: float = 45.0
+    dify_m5_08_insecure_tls: bool = False
     # M3-07 新人入职指引：只读知识问答，凭据仅在服务端；未配置时明确拒绝。
     dify_m3_07_base_url: str = ""
     dify_m3_07_api_key: str = ""
@@ -74,6 +75,17 @@ class Settings:
     dify_m3_05_timeout_seconds: float = 60.0
     dify_m3_05_insecure_tls: bool = False
     dify_m3_05_model: str = "deepseek-v4-flash"
+    # M3-04: 语音由独立 ASR 服务转写，再由 Dify 工作流整理成待人工确认的草稿。
+    # 注意：ASR 与 M3-04 Dify 应用不是同一个上游；未配置时语音接口明确拒绝。
+    dify_m3_04_base_url: str = ""
+    dify_m3_04_api_key: str = ""
+    dify_m3_04_timeout_seconds: float = 60.0
+    dify_m3_04_insecure_tls: bool = False
+    dify_asr_base_url: str = ""
+    dify_asr_api_key: str = ""
+    dify_asr_timeout_seconds: float = 60.0
+    dify_asr_insecure_tls: bool = False
+    onboarding_handoff_fallback_user_ids: str = ""
     # M0-04 independent audit. Credentials stay server-side; the caller never
     # chooses which audit model is used.
     audit_service_token: str = ""
@@ -136,6 +148,7 @@ def load_settings() -> Settings:
         dify_m5_08_api_url=os.getenv("DIFY_M5_08_API_URL", "").strip(),
         dify_m5_08_api_key=os.getenv("DIFY_M5_08_API_KEY", "").strip(),
         dify_m5_08_timeout_seconds=_env_float("DIFY_M5_08_TIMEOUT_SECONDS", 45.0),
+        dify_m5_08_insecure_tls=_env_bool("DIFY_M5_08_INSECURE_TLS", False),
         dify_m3_07_base_url=os.getenv("DIFY_M3_07_BASE_URL", "").strip(),
         dify_m3_07_api_key=os.getenv("DIFY_M3_07_API_KEY", "").strip(),
         dify_m3_07_timeout_seconds=_env_float("DIFY_M3_07_TIMEOUT_SECONDS", 60.0),
@@ -145,6 +158,15 @@ def load_settings() -> Settings:
         dify_m3_05_timeout_seconds=_env_float("DIFY_M3_05_TIMEOUT_SECONDS", 60.0),
         dify_m3_05_insecure_tls=_env_bool("DIFY_M3_05_INSECURE_TLS", False),
         dify_m3_05_model=os.getenv("DIFY_M3_05_MODEL", "deepseek-v4-flash").strip(),
+        dify_m3_04_base_url=os.getenv("DIFY_M3_04_BASE_URL", "").strip(),
+        dify_m3_04_api_key=os.getenv("DIFY_M3_04_API_KEY", "").strip(),
+        dify_m3_04_timeout_seconds=_env_float("DIFY_M3_04_TIMEOUT_SECONDS", 60.0),
+        dify_m3_04_insecure_tls=_env_bool("DIFY_M3_04_INSECURE_TLS", False),
+        dify_asr_base_url=os.getenv("DIFY_ASR_BASE_URL", "").strip(),
+        dify_asr_api_key=os.getenv("DIFY_ASR_API_KEY", "").strip(),
+        dify_asr_timeout_seconds=_env_float("DIFY_ASR_TIMEOUT_SECONDS", 60.0),
+        dify_asr_insecure_tls=_env_bool("DIFY_ASR_INSECURE_TLS", False),
+        onboarding_handoff_fallback_user_ids=os.getenv("ONBOARDING_HANDOFF_FALLBACK_USER_IDS", "").strip(),
         audit_service_token=os.getenv("AUDIT_SERVICE_TOKEN", "").strip(),
         audit_dify_base_url=os.getenv("AUDIT_DIFY_BASE_URL", "").strip(),
         audit_dify_api_key=os.getenv("AUDIT_DIFY_API_KEY", "").strip(),

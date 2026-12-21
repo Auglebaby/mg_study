@@ -1,0 +1,52 @@
+"""M3-04 ASR transcription and editable AI draft endpoints; no report writes."""
+from __future__ import annotations
+import logging
+from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi.responses import JSONResponse
+from common import fail, ok
+from config import Settings
+from deps import get_settings
+from routers.report import get_report_actor
+from schemas.closure import VoiceDraftRequest
+from services.report_permissions import Actor
+from services.report_service import ReportServiceError
+from services.voice_draft import MAX_AUDIO_BYTES, build_voice_draft, transcribe_audio
+
+logger = logging.getLogger("junjie.voice_draft")
+router = APIRouter(prefix="/daily-reports", tags=["M3-04 口述日报草稿"])
+_STATUS = {4003: 403, 4004: 503, 4090: 409, 422: 422, 502: 502}
+
+
+def _fail(exc: ReportServiceError, default: str) -> JSONResponse:
+    status = _STATUS.get(int(exc.code), 500)
+    return JSONResponse(status_code=status, content=fail(int(exc.code), exc.message if status != 500 else default, exc.data))
+
+
+@router.post("/me/ai-draft", summary="把已确认的口述文字整理成未保存的 M3-04 草稿")
+def text_to_draft(payload: VoiceDraftRequest, settings: Settings = Depends(get_settings), actor: Actor = Depends(get_report_actor)):
+    try:
+        return ok(build_voice_draft(settings, actor, payload.text, payload.report_date))
+    except ReportServiceError as exc:
+        return _fail(exc, "口述整理暂不可用")
+    except Exception as exc:  # noqa: BLE001
+        logger.error("voice draft failed: %s", type(exc).__name__)
+        return JSONResponse(status_code=500, content=fail(5000, "口述整理暂不可用，请稍后重试"))
+
+
+@router.post("/me/ai/transcribe", summary="上传单个短音频，由俊杰自有客户端调用真实语音转写；不改写日报")
+async def transcribe(audio: UploadFile = File(...), settings: Settings = Depends(get_settings), actor: Actor = Depends(get_report_actor)):
+    try:
+        from services.daily_report_service import _ensure_internal
+        _ensure_internal(actor)
+        # Do not buffer unbounded uploads; an unconfigured ASR fails before reading.
+        from services.voice_draft import asr_ready
+        if not asr_ready(settings):
+            raise ReportServiceError(4004, "语音转写服务尚未配置；可先手动输入文字再整理，原日报功能不受影响", {"available": False, "required_env": ["DIFY_ASR_BASE_URL", "DIFY_ASR_API_KEY"]})
+        content = await audio.read(MAX_AUDIO_BYTES + 1)
+        text = transcribe_audio(settings, actor, audio.filename or "", audio.content_type or "", content)
+        return ok({"text": text, "length": len(text), "notice": "仅转写为口述原文，尚未生成草稿或保存；请核对后点击整理。"})
+    except ReportServiceError as exc:
+        return _fail(exc, "语音转写暂不可用")
+    except Exception as exc:  # noqa: BLE001
+        logger.error("voice transcribe failed: %s", type(exc).__name__)
+        return JSONResponse(status_code=500, content=fail(5000, "语音转写暂不可用，请稍后重试"))

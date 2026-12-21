@@ -471,3 +471,9 @@ dialog.jd-dialog button:focus-visible { outline: 3px solid #b77a30; outline-offs
   .jd-daily *,
   dialog.jd-dialog * { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
 }
+/* M3-04 optional dictation panel: drafts are always reviewed by the employee. */
+.jd-ai-panel { margin: 0 0 18px; padding: 16px; border: 1px solid #d4e4dc; background: #f7fbf8; border-radius: 14px; }
+.jd-ai-panel textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; padding: 10px 12px; border: 1px solid #b9cec3; border-radius: 10px; }
+.jd-ai-panel .jd-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.jd-ai-result { margin-top: 10px; padding: 12px; border-left: 3px solid #1d8065; background: #eef7f2; border-radius: 6px; line-height: 1.65; }
+.jd-ai-result p { margin: 6px 0; }

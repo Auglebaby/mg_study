@@ -2,9 +2,9 @@ import { el, button, field, mask, stamp, ledger, load } from './ui.js'
 import {
   ensureGuideStyle, GUIDE_PROMPTS, guideFailureMessage, isOnboardingIntent,
   ONBOARDING_CHAT_PATH, validateOnboardingResult
-} from '/api/junjie/ui/integration/onboarding-guide.js?v=20261221-policy-v2'
+} from '/api/junjie/ui/integration/onboarding-guide.js?v=20261221-closure-v1'
 import { ensureAssistantStyle } from '/api/junjie/ui/integration/assistant-center.js'
-import { routeAssistantIntent } from '/api/junjie/ui/integration/assistant-router.js?v=20261221-policy-v2'
+import { routeAssistantIntent } from '/api/junjie/ui/integration/assistant-router.js?v=20261221-closure-v1'
 import { answerDemoOrg, isOrgDemoMode } from '/api/junjie/ui/integration/org-demo-data.js'
 import { orgCenter } from '/api/junjie/ui/integration/org-center.js'
 export { manage } from './manage.js'
@@ -403,7 +403,82 @@ export function assistant(root, ctx) {
   }))
   const routeHelp = el('p', 'assistant-route-help', '一个输入框自动识别并标注来源：组织架构 → 真实组织目录；新人入职、公司假期制度等知识问答 → 《公司新人指南》；请假办理等其他问题 → 企业通用助手。演示开关只影响组织来源，不会把其他回答变成演示。')
   form.append(el('div', 'spread chat-tools', prompts, clear), routeHelp, history, field('向企业助手提问', input), el('div', 'spread', notice, send))
-  root.append(form)
+  const handoffArea = el('section', 'stack assistant-handoffs')
+  root.append(form, handoffArea)
+  let handoffs = []
+  let handoffsBusy = false
+  let handoffNotice = ''
+  const HANDOFFS_PATH = '/api/junjie/assistant/onboarding/handoffs'
+  const handoffStatus = { pending: '待处理', processing: '处理中', resolved: '已解决' }
+  const handoffNotification = { sent: '站内通知已确认送达', pending: '站内通知待确认', failed: '站内通知未确认送达' }
+  const handoffKey = () => globalThis.crypto?.randomUUID?.() || ('jh-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 16))
+  async function refreshHandoffs() {
+    handoffsBusy = true
+    paintHandoffs()
+    try {
+      const result = await ctx.api(HANDOFFS_PATH, { signal: ctx.signal })
+      if (ctx.signal.aborted) return
+      handoffs = Array.isArray(result?.items) ? result.items : []
+      handoffNotice = ''
+    } catch (error) {
+      if (!ctx.signal.aborted) handoffNotice = error?.message || '交接单列表暂不可用，请稍后刷新。'
+    } finally {
+      handoffsBusy = false
+      if (!ctx.signal.aborted) paintHandoffs()
+    }
+  }
+  function replaceHandoff(updated) {
+    const index = handoffs.findIndex(item => item.id === updated.id)
+    if (index >= 0) handoffs[index] = updated
+    else handoffs.unshift(updated)
+    for (const turn of chat.turns) if (turn.handoff_ticket?.id === updated.id) turn.handoff_ticket = updated
+    render()
+    paintHandoffs()
+  }
+  async function handoffAction(item, action, payload) {
+    if (handoffsBusy) return
+    handoffsBusy = true; paintHandoffs()
+    try {
+      const result = await ctx.api(HANDOFFS_PATH + '/' + item.id + (action === 'retry' ? '/notification/retry' : ''), { method: action === 'retry' ? 'POST' : 'PATCH', body: payload, signal: ctx.signal })
+      if (ctx.signal.aborted) return
+      if (result?.handoff) replaceHandoff(result.handoff)
+      handoffNotice = result?.notice || '交接单已刷新。'
+    } catch (error) {
+      if (!ctx.signal.aborted) handoffNotice = error?.message || '交接单操作未获确认，请刷新后重试。'
+    } finally {
+      handoffsBusy = false
+      if (!ctx.signal.aborted) paintHandoffs()
+    }
+  }
+  function paintHandoffs() {
+    handoffArea.replaceChildren(el('h2', '', '我的转人工'), el('p', 'muted', '仅显示本人发出或分配给本人的交接单；管理员可看全部。请求人可只读跟踪，处理人可更新进展。'))
+    if (handoffNotice) handoffArea.append(el('p', 'notice', handoffNotice))
+    if (handoffsBusy && !handoffs.length) { handoffArea.append(el('p', 'muted', '正在读取交接单…')); return }
+    if (!handoffs.length) { handoffArea.append(el('p', 'empty', '目前没有相关交接单。')); return }
+    for (const item of handoffs) {
+      const card = el('div', 'handoff-card')
+      const summary = el('p', '', item.handoff_summary || '交接摘要仅对请求人、处理人与管理员可见。')
+      card.append(el('p', '', el('strong', '', `交接单 #${item.id}`), ` · ${handoffStatus[item.status] || item.status} · ${handoffNotification[item.notification_status] || '站内通知待确认'}`),
+        el('p', 'muted', `${item.department || '未记录部门'} → ${item.assignee_position || '未记录岗位'} · 请求人 ${item.requester_display_name || '—'} · 处理人 ${item.assignee_display_name || '—'}`), summary)
+      if (item.notification_status !== 'sent') card.append(el('p', 'muted', `通知尝试 ${item.notification_attempts || 0} 次${item.notification_log_id ? ` · 受理编号 ${item.notification_log_id}` : ''}；未确认送达前不算已通知。`))
+      if (item.notification_error && item.notification_status !== 'sent') card.append(el('p', 'muted', `未确认原因：${item.notification_error}`))
+      const controls = el('div', 'row')
+      if (item.can_handle && item.status === 'pending') {
+        const claim = button(handoffsBusy ? '处理中…' : '标记处理中', () => handoffAction(item, 'update', { status: 'processing', version: item.version }), 'handoff-claim')
+        claim.disabled = handoffsBusy; controls.append(claim)
+      }
+      if (item.can_handle && item.status !== 'resolved') {
+        const resolve = button(handoffsBusy ? '处理中…' : '标记已解决', () => handoffAction(item, 'update', { status: 'resolved', version: item.version }), 'handoff-resolve', 'primary')
+        resolve.disabled = handoffsBusy; controls.append(resolve)
+      }
+      if (item.can_retry_notification) {
+        const retry = button(handoffsBusy ? '处理中…' : '重试站内通知', () => handoffAction(item, 'retry'), 'handoff-retry')
+        retry.disabled = handoffsBusy; controls.append(retry)
+      }
+      if (controls.childElementCount) card.append(controls)
+      handoffArea.append(card)
+    }
+  }
 
   const SOURCE_LABELS = {
     onboarding_guide: ['新人入职与公司制度指引 · 知识问答', 'source guide'], org_directory: ['真实组织目录 · 数据库查询', 'source org'],
@@ -428,6 +503,58 @@ export function assistant(root, ctx) {
         if (turn.need_human_handoff === true) {
           const handoff = el('div', 'guide-handoff'); handoff.setAttribute('role', 'note')
           handoff.append(el('strong', '', '建议转人工'), el('p', '', mask(turn.handoff_summary) || '未提供转人工摘要，请联系人工确认。'))
+          if (turn.handoff_ticket) {
+            const t = turn.handoff_ticket
+            const sent = t.notification_status === 'sent'
+            handoff.append(el('p', 'handoff-ticket', `人工交接单 #${t.id} · ${handoffStatus[t.status] || t.status || '待处理'}；${sent ? '站内通知已确认送达。' : '站内通知尚未确认送达，可在下方列表重试。'}`))
+          } else if (turn.handoff_offer?.available === true) {
+            const confirm = Object.assign(el('button', '', '确认转人工'), { type: 'button' })
+            confirm.dataset.action = 'onboarding-confirm-handoff'
+            confirm.disabled = !!turn.handoffBusy
+            confirm.addEventListener('click', () => {
+              if (turn.handoffBusy) return
+              if (turn.handoffDraft == null) turn.handoffDraft = turn.handoff_summary_raw || ''
+              turn.handoffEditing = true
+              render()
+              const area = history.querySelector('[data-handoff-edit]'); if (area) area.focus()
+            })
+            handoff.append(confirm, el('p', 'muted', '仅点击并确认后才会创建交接记录；AI 不会自动转人工或通知他人。'))
+            if (turn.handoffEditing) {
+              const area = Object.assign(el('textarea', 'handoff-edit'), { rows: 4, maxLength: 2000, value: turn.handoffDraft || '', disabled: !!turn.handoffBusy })
+              area.dataset.handoffEdit = '1'
+              area.setAttribute('aria-label', '可修改的交接说明')
+              area.addEventListener('input', () => { turn.handoffDraft = area.value })
+              const create = button(turn.handoffBusy ? '正在确认…' : '确认创建并通知', async () => {
+                if (turn.handoffBusy) return
+                const summary = String(turn.handoffDraft || '').trim()
+                if (!summary || summary.length > 2000) { notice.textContent = '交接说明不能为空且不超过 2000 字，尚未创建交接单。'; return }
+                turn.handoffKey ||= handoffKey()
+                turn.handoffBusy = true
+                notice.textContent = '正在创建人工交接单并发送站内通知…'
+                render()
+                try {
+                  const result = await ctx.api(HANDOFFS_PATH, { method: 'POST', signal: ctx.signal, body: { summary, idempotency_key: turn.handoffKey } })
+                  if (ctx.signal.aborted) return
+                  const ticket = result?.handoff || result
+                  turn.handoff_summary_raw = summary
+                  turn.handoff_summary = mask(summary)
+                  turn.handoff_ticket = ticket
+                  turn.handoffEditing = false
+                  turn.handoffBusy = false
+                  notice.textContent = ticket.notification_status === 'sent' ? '人工交接单已创建，站内通知已确认送达。' : '人工交接单已创建，但站内通知尚未确认送达；可在下方列表重试。'
+                  await refreshHandoffs()
+                  render()
+                } catch (error) {
+                  turn.handoffBusy = false
+                  if (!ctx.signal.aborted) { notice.textContent = error?.message || '人工交接单未能确认创建，请稍后重试。'; render() }
+                }
+              }, 'onboarding-create-handoff', 'primary')
+              create.disabled = !!turn.handoffBusy
+              const cancel = button('取消', () => { turn.handoffEditing = false; render() }, 'onboarding-cancel-handoff')
+              cancel.disabled = !!turn.handoffBusy
+              handoff.append(el('p', 'muted', '接收范围：你所在启用部门的负责人；若该负责人是本人或不可用，按管理员配置兜底，再由服务端选择其他可用的内部处理人。'), field('可修改的交接说明（1–2000 字）', area), el('div', 'row', create, cancel))
+            }
+          }
           reply.append(handoff)
         }
       }
@@ -495,7 +622,7 @@ export function assistant(root, ctx) {
         const raw = await ctx.api(ONBOARDING_CHAT_PATH, { body: { query }, signal: ctx.signal })
         if (ctx.signal.aborted) return
         const result = validateOnboardingResult(raw)
-        chat.turns.push({ query: mask(query), answer: mask(result.answer), source: 'onboarding_guide', citations: result.citations.map(mask), need_human_handoff: result.need_human_handoff, handoff_summary: mask(result.handoff_summary) })
+        chat.turns.push({ query: mask(query), answer: mask(result.answer), source: 'onboarding_guide', citations: result.citations.map(mask), need_human_handoff: result.need_human_handoff, handoff_summary: mask(result.handoff_summary), handoff_summary_raw: result.handoff_summary, handoffDraft: null, handoffEditing: false, handoffBusy: false, handoffKey: null, handoff_offer: result.handoff_offer || null })
       } else if (target === 'org') {
         const demo = isOrgDemoMode()
         const raw = demo ? answerDemoOrg(query) : await ctx.api('/api/junjie/org/assistant-query', { body: { query }, signal: ctx.signal })
@@ -523,6 +650,8 @@ export function assistant(root, ctx) {
     }
   }
   form.onsubmit = event => { event.preventDefault(); return ask(input.value) }
+  paintHandoffs()
+  refreshHandoffs()
 }
 
 const behaviors = { normal: '正常', timeout: '模拟超时', error: '模拟失败' }

@@ -13,6 +13,7 @@ from config import Settings
 from deps import get_settings
 from routers.report import get_report_actor
 from schemas.daily_management import ManagementSummaryRequest
+from schemas.closure import ObservationInvalidateRequest
 from services.daily_management import (
     CODE_FORBIDDEN,
     CODE_PARAM,
@@ -27,6 +28,12 @@ from services.management_ai import (
     CODE_UPSTREAM,
     CODE_VALIDATION,
     generate_management_summary,
+)
+from services.management_observation import (
+    generate_management_observation,
+    get_management_observation,
+    invalidate_management_observation,
+    list_management_observations,
 )
 from services.report_permissions import Actor
 from services.report_service import ReportServiceError
@@ -131,4 +138,48 @@ def managed_ai_summary(
         return _failure(exc)
     except Exception as exc:  # noqa: BLE001
         logger.error("management summary failed: %s", type(exc).__name__)
+        return _unexpected(exc)
+
+
+@router.post("/manage/ai-observations", summary="重新生成并送独立异源审计，仅批准后保存不可变观察草稿")
+def save_managed_ai_summary(payload: ManagementSummaryRequest, settings: Settings = Depends(get_settings), actor: Actor = Depends(get_report_actor)):
+    try:
+        return ok(generate_management_observation(settings, actor, payload))
+    except ReportServiceError as exc:
+        return _failure(exc)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("management summary save failed: %s", type(exc).__name__)
+        return _unexpected(exc)
+
+
+@router.get("/manage/ai-observations", summary="分页列出本人可读的已批准观察草稿，不含审计原始载荷")
+def my_saved_management_observations(report_date: date | None = Query(default=None), limit: int = Query(default=20, ge=1, le=50), settings: Settings = Depends(get_settings), actor: Actor = Depends(get_report_actor)):
+    try:
+        return ok(list_management_observations(settings, actor, report_date=report_date, limit=limit))
+    except ReportServiceError as exc:
+        return _failure(exc)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("management observations failed: %s", type(exc).__name__)
+        return _unexpected(exc)
+
+
+@router.get("/manage/ai-observations/{observation_id}", summary="查看不可变观察草稿详情并实时核验既有范围")
+def saved_management_observation_detail(observation_id: int = Path(..., ge=1), settings: Settings = Depends(get_settings), actor: Actor = Depends(get_report_actor)):
+    try:
+        return ok(get_management_observation(settings, actor, observation_id))
+    except ReportServiceError as exc:
+        return _failure(exc)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("management observation detail failed: %s", type(exc).__name__)
+        return _unexpected(exc)
+
+
+@router.post("/manage/ai-observations/{observation_id}/invalidate", summary="逻辑失效观察草稿，保留快照与审计，不物理删除")
+def invalidate_saved_management_observation(payload: ObservationInvalidateRequest, observation_id: int = Path(..., ge=1), settings: Settings = Depends(get_settings), actor: Actor = Depends(get_report_actor)):
+    try:
+        return ok(invalidate_management_observation(settings, actor, observation_id, payload.reason))
+    except ReportServiceError as exc:
+        return _failure(exc)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("management observation invalidate failed: %s", type(exc).__name__)
         return _unexpected(exc)

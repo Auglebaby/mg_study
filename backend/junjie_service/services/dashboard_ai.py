@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import ssl
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -175,7 +176,8 @@ def _call_dify(settings: Settings, inputs: dict[str, str], actor: Actor) -> dict
         },
     )
     timeout = max(1.0, float(settings.dify_m5_08_timeout_seconds))
-    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - configured URL only
+    context = ssl._create_unverified_context() if settings.dify_m5_08_insecure_tls else None
+    with urllib.request.urlopen(request, timeout=timeout, context=context) as response:  # noqa: S310 - configured URL only
         raw = response.read().decode("utf-8", errors="replace")
     payload = json.loads(raw)
     if not isinstance(payload, dict):

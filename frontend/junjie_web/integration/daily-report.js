@@ -1,8 +1,8 @@
 // 员工日报：本人编辑 + 个人台账 + 负责人只读管理视图。浏览器只经工作台会话访问俊杰后端，不接触数据库或模型密钥。
-import { ensureDailyInsightsStyle, mountManagement, mountMyLedger } from './daily-insights.js'
+import { ensureDailyInsightsStyle, mountManagement, mountMyLedger } from './daily-insights.js?v=20261221-closure-v1'
 
 export const DAILY_API = '/api/junjie/daily-reports/me'
-export const DAILY_STYLE_VERSION = 'jj-daily.v1'
+export const DAILY_STYLE_VERSION = 'jj-daily.v3-ai-confirm'
 export const DAILY_LIMITS = Object.freeze({
   raw: 4000, lines: 50, contentLine: 1000, riskLine: 500, planLine: 1000
 })
@@ -81,6 +81,16 @@ export function dailyEditorValues(report) {
   }
 }
 
+export function aiPreviewRows(draft, transcript = '') {
+  return [
+    ['strong', '', 'AI 草稿建议 · 尚未保存'],
+    transcript ? ['p', 'jd-muted', `口述原文：${transcript}`] : null,
+    ['p', '', `关键进展建议：${(draft.key_progress || []).join('；') || '无'}`],
+    ['p', '', `需协调事项建议：${(draft.coordination_needed || []).join('；') || '无'}`],
+    ['p', 'jd-muted', '关键进展与协调事项目前没有独立存储列，仅供你核对采纳；可把同意的事项补进上面对应输入区。']
+  ].filter(Boolean)
+}
+
 export function ensureDailyStyle(documentRef = globalThis.document) {
   if (!documentRef?.head || documentRef.querySelector('link[data-jj-daily-style]')) return
   const link = documentRef.createElement('link')
@@ -125,6 +135,10 @@ export function dailyReports(root, ctx) {
   let saveButton = null
   let previewButton = null
   let tabBar = null
+  let mediaRecorder = null
+  let mediaStream = null
+  let audioChunks = []
+  let aiBusy = false
 
   async function loadScope() {
     try {
@@ -308,6 +322,8 @@ export function dailyReports(root, ctx) {
     state.dirty = false
     state.saving = false
     state.notice = null
+    state.ai = null
+    stopMicrophone()
     render()
     try {
       const data = await ctx.api(`${DAILY_API}/${encodeURIComponent(day)}`, { signal: ctx.signal })
@@ -334,6 +350,137 @@ export function dailyReports(root, ctx) {
     if (day === state.date) return
     if (state.dirty && !window.confirm('当前日期有尚未保存的修改，切换日期会丢失这些修改。是否继续？')) return
     loadRecord(day)
+  }
+
+  function stopMicrophone() {
+    try {
+      if (mediaRecorder) mediaRecorder.onstop = null
+      if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop()
+    } catch { /* ignore */ }
+    try { if (mediaStream) for (const track of mediaStream.getTracks()) track.stop() } catch { /* ignore */ }
+    mediaStream = null
+    mediaRecorder = null
+    audioChunks = []
+  }
+
+  function renderAiResult(node) {
+    if (!node) return
+    if (!state.ai) { node.replaceChildren(); node.hidden = true; return }
+    node.hidden = false
+    const { draft, transcript } = state.ai
+    node.replaceChildren(...aiPreviewRows(draft, transcript).map(([tag, className, text]) => h(tag, className, text)))
+  }
+
+  function applyDraft(result, transcript = '') {
+    const draft = result?.draft
+    const keys = ['completed_today', 'key_progress', 'issues_and_risks', 'coordination_needed', 'tomorrow_plan']
+    if (!draft || typeof draft !== 'object' || keys.some(k => !Array.isArray(draft[k]) || draft[k].some(v => typeof v !== 'string'))) {
+      throw new Error('口述整理返回格式异常，未写入表单。')
+    }
+    if (submitted()) throw new Error('已提交的日报不可修改，本次 AI 结果未写入。')
+    if (!fields.content || !fields.risks || !fields.next_plan) throw new Error('日报编辑区尚未就绪，请稍后重试。')
+    const hasContent = [fields.content, fields.risks, fields.next_plan].some(a => a.value.trim())
+    if (hasContent && !window.confirm('AI 整理会覆盖当前三个输入区中的已有内容。是否继续？')) return false
+    fields.content.value = draft.completed_today.join('\n')
+    fields.risks.value = draft.issues_and_risks.join('\n')
+    fields.next_plan.value = draft.tomorrow_plan.join('\n')
+    state.ai = { draft, transcript, workflow_run_id: result.workflow_run_id || '' }
+    state.dirty = true
+    paintDirty()
+    for (const key of ['content', 'risks', 'next_plan']) updateCounter(key)
+    const node = root.querySelector('[data-ai-result]')
+    renderAiResult(node)
+    showNotice('success', result.notice || 'AI 草稿已预填；尚未保存或提交，请逐项核对。')
+    return true
+  }
+
+  function aiPanel() {
+    const box = h('section', 'jd-card jd-ai-panel')
+    box.dataset.aiPanel = 'm3-04'
+    const status = h('p', 'jd-muted', '可先口述或输入文字，再由 AI 整理为待确认草稿。AI 不保存、不提交，也不会替代你的判断。')
+    status.setAttribute('role', 'status')
+    const raw = h('textarea')
+    raw.rows = 3
+    raw.maxLength = 12000
+    raw.dataset.aiRaw = 'true'
+    raw.placeholder = '例如：今天完成了三份申请材料核对，发现两份缺少证明，明天上午联系学生补交。'
+    raw.setAttribute('aria-label', '口述文字或语音转写内容')
+    const textButton = button('AI 整理为草稿', async () => {
+      if (aiBusy) return
+      const value = raw.value.trim()
+      if (!value) { status.textContent = '请先输入或转写口述内容。'; raw.focus(); return }
+      aiBusy = true; textButton.disabled = true
+      status.textContent = '正在由 M3-04 整理，结果只作预填，不会自动保存…'
+      try {
+        const result = await ctx.api('/api/junjie/daily-reports/me/ai-draft', { method: 'POST', body: { text: value, report_date: state.date }, signal: ctx.signal })
+        if (ctx.signal.aborted) return
+        if (applyDraft(result)) status.textContent = result.notice || 'AI 草稿已预填；尚未保存或提交，请逐项核对。'
+        else status.textContent = '已保留你现有的填写内容，未应用 AI 草稿。'
+      } catch (error) {
+        if (!ctx.signal.aborted) { status.textContent = error?.message || '口述整理暂时失败，原输入未改动。'; showNotice('error', status.textContent) }
+      } finally { aiBusy = false; textButton.disabled = false }
+    }, 'daily-ai-text-draft')
+    const voiceButton = button('开始录音并转文字', async () => {
+      if (mediaRecorder && mediaRecorder.state === 'recording') {
+        status.textContent = '正在转写语音并整理草稿，请稍候…'
+        mediaRecorder.stop()
+        return
+      }
+      if (aiBusy) return
+      if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+        status.textContent = '当前浏览器不支持页内录音，请使用文字输入整理。'
+        return
+      }
+      try {
+        mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true })
+        audioChunks = []
+        mediaRecorder = new MediaRecorder(mediaStream)
+        mediaRecorder.ondataavailable = event => { if (event.data?.size) audioChunks.push(event.data) }
+        mediaRecorder.onstop = async () => {
+          const mime = (mediaRecorder?.mimeType || 'audio/webm').split(';')[0]
+          const ext = mime === 'audio/mp4' ? 'mp4' : mime === 'audio/ogg' ? 'ogg' : mime === 'audio/wav' || mime === 'audio/x-wav' ? 'wav' : mime === 'audio/mpeg' || mime === 'audio/mp3' ? 'mp3' : mime === 'audio/x-m4a' || mime === 'audio/m4a' ? 'm4a' : 'webm'
+          const blob = new Blob(audioChunks, { type: mime })
+          stopMicrophone()
+          voiceButton.textContent = '开始录音并转文字'
+          if (!blob.size) { status.textContent = '没有录到有效声音，请重试或改用文字输入。'; aiBusy = false; return }
+          if (blob.size > 10 * 1024 * 1024) { status.textContent = '录音超过 10MB，请缩短后重试。'; aiBusy = false; return }
+          const fd = new FormData()
+          fd.append('audio', blob, `daily-voice.${ext}`)
+          status.textContent = '正在由语音服务转写为文字，随后整理为待确认草稿…'
+          try {
+            const transcribed = await ctx.api('/api/junjie/daily-reports/me/ai/transcribe', { method: 'POST', body: fd, signal: ctx.signal })
+            if (ctx.signal.aborted) return
+            const transcript = typeof transcribed?.text === 'string' ? transcribed.text.trim() : ''
+            if (!transcript) throw new Error('未收到可用的转写文字，未改动你的日报。')
+            raw.value = transcript
+            status.textContent = '转写已完成，正在由 M3-04 整理为待确认草稿…'
+            const result = await ctx.api('/api/junjie/daily-reports/me/ai-draft', { method: 'POST', body: { text: transcript, report_date: state.date }, signal: ctx.signal })
+            if (ctx.signal.aborted) return
+            if (applyDraft(result, transcript)) status.textContent = result.notice || 'AI 草稿已预填；尚未保存或提交，请逐项核对。'
+            else status.textContent = '转写原文已保留在口述框；已保留你现有的填写内容，未应用 AI 草稿。'
+          } catch (error) {
+            if (!ctx.signal.aborted) { status.textContent = error?.message || '语音转写暂时失败，未生成草稿；可改用文字输入。'; showNotice('error', status.textContent) }
+          } finally { aiBusy = false; voiceButton.disabled = false }
+        }
+        mediaRecorder.start()
+        aiBusy = true
+        voiceButton.textContent = '停止录音并转文字'
+        status.textContent = '正在录音（最长约 120 秒）。完成后请点击停止；音频只用于本次转写，不上传为日报附件。'
+        setTimeout(() => { if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop() }, 120000)
+      } catch {
+        stopMicrophone(); aiBusy = false; voiceButton.textContent = '开始录音并转文字'
+        status.textContent = '未获得麦克风权限或录音启动失败；仍可直接输入文字整理，或手工填写。'
+      }
+    }, 'daily-ai-voice-draft')
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') voiceButton.disabled = true
+    const resultNode = h('div', 'jd-ai-result')
+    resultNode.dataset.aiResult = 'true'
+    resultNode.hidden = true
+    box.append(h('div', 'jd-card-head', h('h3', '', '口述整理（可选）'),
+      h('span', 'jd-muted', 'AI 辅助 · 需本人确认')), raw,
+      h('div', 'jd-actions', textButton, voiceButton), status, resultNode)
+    renderAiResult(resultNode)
+    return box
   }
 
   function onDateInput() {
@@ -375,6 +522,7 @@ export function dailyReports(root, ctx) {
       state.record = result.report
       state.dirty = false
       state.loadError = null
+      state.ai = null
       state.notice = { kind: 'success', text: `草稿已保存（编号 #${result.report.id}）。仅你本人可见，下次进入仍可继续编辑。` }
       render()
       refreshHistory()
@@ -446,6 +594,7 @@ export function dailyReports(root, ctx) {
       state.record = result.report
       state.dirty = false
       state.loadError = null
+      state.ai = null
       state.notice = { kind: 'success', text: `日报已提交（编号 #${result.report.id}，${state.date}）。本次记录已只读；提交的真实内容将进入对应日期的汇总材料。` }
       render()
       refreshHistory()
@@ -561,6 +710,7 @@ export function dailyReports(root, ctx) {
           hint: '每行一项，最多 50 项，单条最多 1000 字；没有可留空。' })
       )
       if (editable) {
+        editor.append(aiPanel())
         saveButton = button('保存草稿', saveDraft, 'daily-save-draft')
         previewButton = h('button', 'primary', '预览并提交')
         previewButton.type = 'submit'
@@ -576,7 +726,7 @@ export function dailyReports(root, ctx) {
       }
       editor.append(form)
     }
-    editor.append(h('p', 'jd-footnote', '本版只支持本人手工填写，不调用 AI 整理或语音识别，也不会自动生成汇总报告或发送通知。'))
+    editor.append(h('p', 'jd-footnote', '可直接手工填写，或自愿选择 AI/语音辅助预填。AI 与转写结果尚未保存，必须由本人核对后点击保存草稿或预览提交；不会自动提交、生成汇总报告或发送通知。语音需独立 ASR 服务已配置，否则可先用文字整理。'))
 
     const side = h('aside', 'jd-card jd-side', h('div', 'jd-card-head', h('h2', '', '我的日报记录'),
       h('span', 'jd-muted', '仅自己可见')))
