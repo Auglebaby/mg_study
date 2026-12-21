@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 
 from backend.lvqing_service.models import KnowledgeBase
+from backend.lvqing_service.services.embedding import serialize_vector
 
 INGEST_KEYS = [
     "docs/公司信息/企业信息.docx",
@@ -62,6 +63,125 @@ def test_knowledge_search_no_hit(client):
         params={"query": "zzqqxx不存在的词汇组合", "min_score": 0.95},
     )
     assert r.json()["data"]["hits"] == []
+
+
+def _knowledge_row(
+    app, *, category, title, content, source_file, status=1, with_vector=True
+):
+    vector = None
+    if with_vector:
+        vector = serialize_vector(
+            app.state.knowledge._embed_document(f"{title}\n{content}"),
+            app.state.knowledge.embedding_model_id,
+        )
+    return KnowledgeBase(
+        category=category,
+        title=title,
+        content=content,
+        source_file=source_file,
+        chunk_index=0,
+        embedding_vector=vector,
+        status=status,
+    )
+
+
+def test_knowledge_read_only_stats_separates_usable_empty_and_missing_vector(
+    client, app
+):
+    db = app.state.database.session()
+    try:
+        db.add_all(
+            [
+                _knowledge_row(
+                    app,
+                    category="company_info",
+                    title="企业联系信息",
+                    content="公司地址在广州。",
+                    source_file="test/company.txt",
+                ),
+                _knowledge_row(
+                    app,
+                    category="faq",
+                    title="工作时间",
+                    content="人工客服工作日提供服务。",
+                    source_file="test/faq.txt",
+                    with_vector=False,
+                ),
+                _knowledge_row(
+                    app,
+                    category="faq",
+                    title="",
+                    content="",
+                    source_file="test/empty.txt",
+                    with_vector=False,
+                ),
+                _knowledge_row(
+                    app,
+                    category="company_info",
+                    title="已下架条目",
+                    content="不计入有效统计。",
+                    source_file="test/inactive.txt",
+                    status=0,
+                ),
+            ]
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    response = client.get("/api/lvqing/knowledge/stats")
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["total_chunks"] == 3
+    assert data["usable_chunks"] == 2
+    assert data["ignored_empty_chunks"] == 1
+    assert data["missing_embedding"] == 1
+    assert data["by_category"] == {"company_info": 1, "faq": 1}
+
+
+def test_knowledge_read_only_search_ranks_matching_source_first(client, app):
+    db = app.state.database.session()
+    try:
+        db.add_all(
+            [
+                _knowledge_row(
+                    app,
+                    category="company_info",
+                    title="企业信息 · 公司地址",
+                    content="公司地址：广州市越秀区高教大厦二楼。",
+                    source_file="test/company.txt",
+                ),
+                _knowledge_row(
+                    app,
+                    category="company_info",
+                    title="业务介绍",
+                    content="公司提供国际教育和留学咨询服务。",
+                    source_file="test/business.txt",
+                ),
+                _knowledge_row(
+                    app,
+                    category="company_info",
+                    title="已下架旧地址",
+                    content="公司地址：旧地址。",
+                    source_file="test/inactive.txt",
+                    status=0,
+                ),
+            ]
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    response = client.get(
+        "/api/lvqing/knowledge/search",
+        params={"query": "公司地址", "top_k": 3, "min_score": 0},
+    )
+    assert response.status_code == 200
+    hits = response.json()["data"]["hits"]
+    assert hits
+    assert hits[0]["source_file"] == "test/company.txt"
+    assert "公司地址" in hits[0]["content"]
+    assert all(hit["source_file"] != "test/inactive.txt" for hit in hits)
 
 
 def test_knowledge_reindex_and_validation(client):
