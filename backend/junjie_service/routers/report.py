@@ -26,7 +26,7 @@ from schemas.report import (
     ScheduleCreateRequest,
     ScheduleUpdateRequest,
 )
-from services.report_permissions import Actor
+from services.report_permissions import Actor, can_generate_report
 from services.report_input_service import get_m5_02_input
 from services.report_service import (
     ReportServiceError,
@@ -179,9 +179,12 @@ def m5_02_dify_input(
         examples=["2026-11-02"],
     ),
     settings: Settings = Depends(get_settings),
+    actor: Actor = Depends(get_report_actor),
 ):
     """返回 date_range / sql_stats / reports_json / unsubmitted_count 四个字符串。"""
     try:
+        if not can_generate_report(actor, "daily_summary", None):
+            raise ReportServiceError(4003, "当前账号无权读取员工日报汇总材料")
         return ok(get_m5_02_input(settings, report_date))
     except ReportServiceError as exc:
         return _business_error(exc)

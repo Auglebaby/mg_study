@@ -81,7 +81,8 @@ function enter(profile) {
     has('manage') && ['employee','team_leader','manager','admin'].includes(profile.role_code) &&
       ['lifecycle','留学档案',qimeiHub],
     has('M1') && ['leads', '客户研判', leads],
-    has('M5') && ['org', '组织与报告', org],
+    // 组织目录与报告均按俊杰后端复核内部员工身份；普通员工基础模块未含 M5，也可只读查看。
+    ['admin', 'manager', 'team_leader', 'employee'].includes(profile.role_code) && ['org', '组织与报告', org],
     // 已登录的内部员工都可进入报告模块；能看哪些报告、看板与操作由俊杰后端按角色逐次校验。
     // 普通员工的基础模块清单未含 M5，因此这里不再以 M5 作为员工只读入口的前端前置条件。
     ['admin', 'manager', 'team_leader', 'employee'].includes(profile.role_code) && ['reports', '智能报告与看板', junjieReports],

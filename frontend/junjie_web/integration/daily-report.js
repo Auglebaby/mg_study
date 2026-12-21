@@ -1,4 +1,6 @@
-// 员工本人的真实日报：浏览器只经工作台会话访问俊杰后端，不调用模型、不接触数据库。
+// 员工日报：本人编辑 + 个人台账 + 负责人只读管理视图。浏览器只经工作台会话访问俊杰后端，不接触数据库或模型密钥。
+import { ensureDailyInsightsStyle, mountManagement, mountMyLedger } from './daily-insights.js'
+
 export const DAILY_API = '/api/junjie/daily-reports/me'
 export const DAILY_STYLE_VERSION = 'jj-daily.v1'
 export const DAILY_LIMITS = Object.freeze({
@@ -101,13 +103,16 @@ function failureMessage(error, action = 'save') {
 
 export function dailyReports(root, ctx) {
   ensureDailyStyle()
+  ensureDailyInsightsStyle()
   const today = shanghaiToday()
   const requested = typeof ctx.requested === 'string' && validateDailyDate(ctx.requested, today) === null
     ? ctx.requested : today
   let state = {
     date: requested, record: undefined, loadError: null, dirty: false, saving: false,
-    notice: null, history: [], historyTotal: 0, historyLoading: true, historyError: null
+    notice: null, history: [], historyTotal: 0, historyLoading: true, historyError: null,
+    tab: 'mine', scope: undefined, scopeError: null
   }
+  let insightCleanup = null
   let loadSeq = 0
   let historySeq = 0
   let controls = []
@@ -119,6 +124,54 @@ export function dailyReports(root, ctx) {
   let dirtyNode = null
   let saveButton = null
   let previewButton = null
+  let tabBar = null
+
+  async function loadScope() {
+    try {
+      const data = await ctx.api('/api/junjie/daily-reports/manage/scope', { signal: ctx.signal })
+      if (ctx.signal.aborted) return
+      if (!data || typeof data.can_manage !== 'boolean') throw new Error('管理范围返回格式异常。')
+      state.scope = data
+      state.scopeError = null
+    } catch (error) {
+      if (ctx.signal.aborted) return
+      state.scope = state.scope || null
+      state.scopeError = error?.message || '读取管理范围失败。'
+    }
+    paintTabs()
+  }
+
+  function switchTab(tab) {
+    if (tab === state.tab) return
+    if (tab === 'manage' && !state.scope?.can_manage) return
+    if (state.tab === 'mine' && state.dirty && !window.confirm('当前日报有尚未保存的修改，切换页签会丢失这些修改。是否继续？')) return
+    state.tab = tab
+    if (state.tab !== 'mine') state.dirty = false
+    render()
+  }
+
+  function openOriginalFromInsight(day) {
+    if (!validateDailyDate(day, today)) {
+      state.tab = 'mine'
+      render()
+      if (day !== state.date) loadRecord(day)
+    }
+  }
+
+  function paintTabs() {
+    if (!tabBar) return
+    tabBar.replaceChildren()
+    for (const [key, label] of [['mine', '我的日报'], ['ledger', '个人台账'], ...(state.scope?.can_manage ? [['manage', '管理日报']] : [])]) {
+      const control = button(label, () => switchTab(key), `daily-tab-${key}`, 'jd-insight-tab')
+      control.setAttribute('role', 'tab')
+      control.setAttribute('aria-selected', String(state.tab === key))
+      control.dataset.tab = key
+      tabBar.append(control)
+    }
+    if (state.scope?.can_manage) tabBar.append(h('span', 'jdi-tab-note', `${state.scope.is_admin ? '管理员全公司范围' : '负责人仅本人明确负责的启用部门'} · 仅后端授权后可读`))
+    else if (state.scopeError) tabBar.append(button('重试读取管理范围', loadScope, 'daily-scope-retry', 'jd-link-btn'))
+    else tabBar.append(h('span', 'jdi-tab-note', '个人台账只统计本人；未被指定为部门负责人时无管理日报'))
+  }
 
   function showNotice(kind, text, { reload = false } = {}) {
     state.notice = { kind, text, persistent: reload }
@@ -439,6 +492,10 @@ export function dailyReports(root, ctx) {
   }
 
   function render() {
+    if (insightCleanup) {
+      try { insightCleanup() } catch { /* 视图清理失败不阻断本人日报 */ }
+      insightCleanup = null
+    }
     fields = {}
     counterNodes = {}
     controls = []
@@ -447,6 +504,7 @@ export function dailyReports(root, ctx) {
     noticeNode = null
     dirtyNode = null
     historyBody = null
+    tabBar = null
     const article = h('article', 'jd-daily')
 
     const dateInput = h('input')
@@ -526,12 +584,29 @@ export function dailyReports(root, ctx) {
     side.append(historyBody)
     paintHistory()
 
-    article.append(header, noticeNode, h('div', 'jd-daily-grid', editor, side))
+    tabBar = h('nav', 'jd-insight-tabs')
+    tabBar.setAttribute('role', 'tablist')
+    tabBar.setAttribute('aria-label', '员工日报视图')
+    article.append(header, tabBar)
+    paintTabs()
+    if (state.tab === 'mine') {
+      article.append(noticeNode, h('div', 'jd-daily-grid', editor, side))
+    } else {
+      const host = h('div', 'jd-insights')
+      article.append(host)
+      if (state.tab === 'ledger') {
+        mountMyLedger(host, ctx, { today, onOpenOriginal: openOriginalFromInsight })
+      } else {
+        mountManagement(host, ctx, { today, scope: state.scope, onOpenOriginal: openOriginalFromInsight })
+      }
+      insightCleanup = host._cleanup || null
+    }
     root.replaceChildren(article)
-    for (const key of ['content', 'risks', 'next_plan']) updateCounter(key)
+    if (state.tab === 'mine') for (const key of ['content', 'risks', 'next_plan']) updateCounter(key)
   }
 
   render()
   loadRecord(state.date)
   refreshHistory()
+  loadScope()
 }

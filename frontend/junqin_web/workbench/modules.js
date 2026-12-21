@@ -3,6 +3,10 @@ import {
   ensureGuideStyle, GUIDE_PROMPTS, guideFailureMessage, isOnboardingIntent,
   ONBOARDING_CHAT_PATH, validateOnboardingResult
 } from '/api/junjie/ui/integration/onboarding-guide.js'
+import { ensureAssistantStyle } from '/api/junjie/ui/integration/assistant-center.js'
+import { routeAssistantIntent } from '/api/junjie/ui/integration/assistant-router.js'
+import { answerDemoOrg, isOrgDemoMode } from '/api/junjie/ui/integration/org-demo-data.js'
+import { orgCenter } from '/api/junjie/ui/integration/org-center.js'
 export { manage } from './manage.js'
 
 const todoLabels = {
@@ -103,7 +107,7 @@ export function today(root, ctx) {
   refresh()
 }
 
-export function assistant(root, ctx) {
+function legacyAssistant(root, ctx) {
   const { chat } = ctx
   ensureGuideStyle()
   const history = el('div', 'transcript')
@@ -313,7 +317,7 @@ function department({ org_name, manager_name, member_count, children }, depth = 
   return node
 }
 
-export function org(root, ctx) {
+function legacyOrg(root, ctx) {
   const tree = el('div')
   const reports = el('div')
   root.append(el('section', 'stack', el('h2', '', '部门架构'), tree),
@@ -331,6 +335,194 @@ export function org(root, ctx) {
     ])
     return el('div', 'stack', pageCount(items, total), ledger(['报告名称', '部门', '统计周期', '版本'], rows))
   }, ctx.signal)
+}
+
+// 组织页：可视化俊杰真实目录；显式演示只替换本模块数据，原正式报告列表继续保留。
+export function org(root, ctx) {
+  const directory = el('div')
+  const reports = el('section', 'stack org-reports')
+  root.append(directory, reports)
+  orgCenter(directory, ctx)
+  load(reports, async () => {
+    const { items, total } = await ctx.api('/api/junjie/report/reports?is_formal=1&is_current=1')
+    if (!items.length) return empty('暂无当前正式报告。')
+    const rows = items.map(item => [
+      mask(item.report_title), mask(item.department_scope || '全公司'),
+      stamp(item.period_start) + ' 至 ' + stamp(item.period_end), item.version_no
+    ])
+    return el('div', 'stack', el('h2', '', '当前正式报告'), pageCount(items, total), ledger(['报告名称', '部门', '统计周期', '版本'], rows))
+  }, ctx.signal)
+}
+
+// 统一企业助手：每一轮根据后端支持的确定性意图选路；来源只记录实际结果，不粘住上一轮模式。
+export function assistant(root, ctx) {
+  const { chat } = ctx
+  ensureGuideStyle()
+  ensureAssistantStyle()
+  const history = el('div', 'transcript')
+  history.role = 'log'
+  history.setAttribute('aria-label', '对话记录')
+  const notice = el('p', 'notice')
+  notice.role = 'status'
+  const input = Object.assign(el('textarea'), {
+    rows: 3, required: true, maxLength: 4000, placeholder: '输入问题，例如：新人入职需要准备什么？或查询部门负责人。按 Ctrl + Enter 发送'
+  })
+  const send = Object.assign(el('button', 'primary', '发送'), { type: 'submit' })
+  const form = el('form', 'stack')
+  const prompts = el('div', 'row prompts')
+  const clear = button('清空会话', async () => {
+    if (chat.pending) {
+      clear.disabled = send.disabled = true
+      try {
+        await ctx.api('/api/junqin/dify/chat', { body: { query: '取消', pending_action: chat.pending } })
+      } catch (error) {
+        if (error.status !== 409) {
+          notice.textContent = '取消失败，请稍后重试。'
+          return
+        }
+      } finally { clear.disabled = send.disabled = false }
+      chat.pending = null
+    }
+    chat.turns.length = 0
+    chat.conversation = null
+    input.value = ''
+    notice.textContent = '已清空本页会话。'
+    render()
+    input.focus()
+  })
+  const quick = [...GUIDE_PROMPTS.slice(0, 2), '教务与学生服务部的负责人是谁？']
+  for (const [permission, question] of [
+    ['feedback.view', '待处理工单'], ['feedback.view', '查看工单'],
+    ['leave.view', ['team_leader', 'admin'].includes(ctx.role) && ctx.can('leave.approve') ? '待审请假' : '查看请假记录'],
+    ['score.view', '查询学生成绩']
+  ]) if (ctx.can(permission)) quick.push(question)
+  for (const question of quick) prompts.append(button(question, () => {
+    if (send.disabled) return
+    input.value = question
+    form.requestSubmit()
+  }))
+  const routeHelp = el('p', 'assistant-route-help', '一个输入框自动识别并标注来源：组织架构 → 真实组织目录；明确的新人入职问题 → 入职指引；其他问题 → 企业通用助手。演示开关只影响组织来源，不会把其他回答变成演示。')
+  form.append(el('div', 'spread chat-tools', prompts, clear), routeHelp, history, field('向企业助手提问', input), el('div', 'spread', notice, send))
+  root.append(form)
+
+  const SOURCE_LABELS = {
+    onboarding_guide: ['新人入职指引', 'source guide'], org_directory: ['真实组织目录 · 数据库查询', 'source org'],
+    org_demo: ['演示组织 · 非真实数据', 'source demo'], dify: ['通用助手 · Dify', 'source general-dify'],
+    local: ['通用助手 · 本地规则', 'source local']
+  }
+  function paintPrompts() {
+    for (const control of prompts.children) control.disabled = !!send.disabled
+  }
+  function render() {
+    history.replaceChildren()
+    history.append(el('div', 'auto-route-note', '统一提问 · 逐轮自动选路。当前没有手动切换模式；每轮只调用一个来源，结果徽标会说明实际处理者。'))
+    for (const turn of chat.turns) {
+      const [badgeText, badgeClass] = SOURCE_LABELS[turn.source] || ['企业助手 · 其他来源', 'source local']
+      const reply = el('div', `reply reply-${turn.source || 'general'}`, el('span', badgeClass, badgeText), el('p', '', turn.answer))
+      if (turn.source === 'onboarding_guide') {
+        const citations = Array.isArray(turn.citations) ? turn.citations : []
+        const box = el('div', 'guide-citations', el('strong', '', '引用来源'))
+        box.append(citations.length ? el('ul', '', ...citations.map(item => el('li', '', mask(item))))
+          : el('p', '', '本次回答未提供引用来源。'))
+        reply.append(box)
+        if (turn.need_human_handoff === true) {
+          const handoff = el('div', 'guide-handoff'); handoff.setAttribute('role', 'note')
+          handoff.append(el('strong', '', '建议转人工'), el('p', '', mask(turn.handoff_summary) || '未提供转人工摘要，请联系人工确认。'))
+          reply.append(handoff)
+        }
+      }
+      if (turn.source === 'org_directory' || turn.source === 'org_demo') {
+        const citations = Array.isArray(turn.citations) ? turn.citations : []
+        const box = el('div', 'org-citations', el('strong', '', '组织依据'))
+        if (citations.length) for (const c of citations) {
+          const kind = c.type === 'department' ? '部门' : c.type === 'employee' ? '人员' : '目录'
+          box.append(el('span', '', `${kind}：${mask(c.name)}`))
+        } else box.append(el('span', '', '本次回答未返回条目引用。'))
+        if (turn.source === 'org_demo') box.append(el('p', 'demo-disclaimer', '本条回答来自内置模拟组织，不代表真实公司架构。'))
+        reply.append(box)
+        const suggestions = Array.isArray(turn.suggestions) ? turn.suggestions : []
+        if (suggestions.length) {
+          const more = el('div', 'org-suggestions')
+          for (const suggestion of suggestions) {
+            const action = Object.assign(el('button', '', suggestion), { type: 'button' })
+            action.disabled = !!send.disabled
+            action.addEventListener('click', () => { if (!send.disabled) ask(suggestion) })
+            more.append(action)
+          }
+          reply.append(more)
+        }
+      }
+      history.append(el('p', 'question', turn.query), reply)
+    }
+    if (chat.pending?.stage === 'awaiting_confirm') {
+      const controls = el('div', 'row')
+      for (const text of ['确认执行', '取消']) {
+        controls.append(button(text, () => {
+          if (send.disabled) return
+          input.value = text
+          form.requestSubmit()
+        }, '', text === '确认执行' ? 'primary' : ''))
+      }
+      history.append(el('div', 'pending-box', el('p', 'muted', '有待确认的通用助手操作；请先确认或取消，再查询其他内容。'), controls))
+    }
+    if (!chat.turns.length) history.append(empty('直接输入问题即可：新人入职、部门负责人和组织成员会自动匹配对应来源，其他问题交给通用企业助手。'))
+    history.scrollTop = history.scrollHeight
+    paintPrompts()
+  }
+  paintPrompts()
+  render()
+  input.onkeydown = event => {
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+      event.preventDefault()
+      form.requestSubmit()
+    }
+  }
+  async function ask(rawQuery) {
+    if (send.disabled) return
+    const query = String(rawQuery ?? '').trim()
+    if (!query) { notice.textContent = '请先输入问题。'; return input.focus() }
+    const route = routeAssistantIntent(query, { pending: chat.pending })
+    if (route.target === 'blocked') {
+      notice.textContent = '当前有待确认的通用助手操作。请先回复“确认执行”或“取消”，再处理其他问题。'
+      input.focus(); return
+    }
+    const target = route.target
+    for (const control of form.elements) control.disabled = true
+    paintPrompts()
+    notice.textContent = target === 'onboarding' ? '正在查阅已发布的新人入职指引…' : target === 'org' ? (isOrgDemoMode() ? '正在查询演示组织（非真实数据）…' : '正在查询真实组织目录…') : '正在等待通用助手回复…'
+    try {
+      if (target === 'onboarding') {
+        const raw = await ctx.api(ONBOARDING_CHAT_PATH, { body: { query }, signal: ctx.signal })
+        if (ctx.signal.aborted) return
+        const result = validateOnboardingResult(raw)
+        chat.turns.push({ query: mask(query), answer: mask(result.answer), source: 'onboarding_guide', citations: result.citations.map(mask), need_human_handoff: result.need_human_handoff, handoff_summary: mask(result.handoff_summary) })
+      } else if (target === 'org') {
+        const demo = isOrgDemoMode()
+        const raw = demo ? answerDemoOrg(query) : await ctx.api('/api/junjie/org/assistant-query', { body: { query }, signal: ctx.signal })
+        if (ctx.signal.aborted) return
+        if (!raw || raw.data_mode !== (demo ? 'demo' : 'database') || typeof raw.answer_text !== 'string' || !raw.answer_text.trim()) throw new Error('组织问答返回格式异常，未展示未经验证的结果。')
+        chat.turns.push({ query: mask(query), answer: mask(raw.answer_text), source: demo ? 'org_demo' : 'org_directory', citations: Array.isArray(raw.citations) ? raw.citations : [], suggestions: Array.isArray(raw.suggestions) ? raw.suggestions.filter(s => typeof s === 'string').slice(0, 4) : [] })
+      } else {
+        const result = await ctx.api('/api/junqin/dify/chat', { body: { query, conversation_id: chat.conversation, pending_action: chat.pending }, signal: ctx.signal })
+        if (ctx.signal.aborted) return
+        if (!result?.answer) throw new Error('未收到回复，请先核实办理结果。')
+        chat.turns.push({ query: mask(query), answer: mask(result.answer), source: result.source === 'dify' ? 'dify' : 'local' })
+        chat.pending = result.pending_action || null
+        chat.conversation = result.conversation_id || chat.conversation
+      }
+      input.value = ''
+      notice.replaceChildren()
+      render()
+    } catch (error) {
+      if (target === 'general' && error.status === 409) { chat.pending = null; render() }
+      if (!ctx.signal.aborted) notice.replaceChildren(el('span', 'danger', target === 'onboarding' ? guideFailureMessage(error) : target === 'org' ? error.message || '组织目录暂时不可用，未改用其他来源冒充。' : error.message))
+    } finally {
+      for (const control of form.elements) control.disabled = false
+      paintPrompts()
+      if (!ctx.signal.aborted) input.focus()
+    }
+  }
+  form.onsubmit = event => { event.preventDefault(); return ask(input.value) }
 }
 
 const behaviors = { normal: '正常', timeout: '模拟超时', error: '模拟失败' }

@@ -68,6 +68,12 @@ class Settings:
     dify_m3_07_api_key: str = ""
     dify_m3_07_timeout_seconds: float = 60.0
     dify_m3_07_insecure_tls: bool = False
+    # M3-05 管理日报摘要：只读分析，不落库；凭据仅在服务端。
+    dify_m3_05_base_url: str = ""
+    dify_m3_05_api_key: str = ""
+    dify_m3_05_timeout_seconds: float = 60.0
+    dify_m3_05_insecure_tls: bool = False
+    dify_m3_05_model: str = "deepseek-v4-flash"
     # M0-04 independent audit. Credentials stay server-side; the caller never
     # chooses which audit model is used.
     audit_service_token: str = ""
@@ -134,6 +140,11 @@ def load_settings() -> Settings:
         dify_m3_07_api_key=os.getenv("DIFY_M3_07_API_KEY", "").strip(),
         dify_m3_07_timeout_seconds=_env_float("DIFY_M3_07_TIMEOUT_SECONDS", 60.0),
         dify_m3_07_insecure_tls=_env_bool("DIFY_M3_07_INSECURE_TLS", False),
+        dify_m3_05_base_url=os.getenv("DIFY_M3_05_BASE_URL", "").strip(),
+        dify_m3_05_api_key=os.getenv("DIFY_M3_05_API_KEY", "").strip(),
+        dify_m3_05_timeout_seconds=_env_float("DIFY_M3_05_TIMEOUT_SECONDS", 60.0),
+        dify_m3_05_insecure_tls=_env_bool("DIFY_M3_05_INSECURE_TLS", False),
+        dify_m3_05_model=os.getenv("DIFY_M3_05_MODEL", "deepseek-v4-flash").strip(),
         audit_service_token=os.getenv("AUDIT_SERVICE_TOKEN", "").strip(),
         audit_dify_base_url=os.getenv("AUDIT_DIFY_BASE_URL", "").strip(),
         audit_dify_api_key=os.getenv("AUDIT_DIFY_API_KEY", "").strip(),
