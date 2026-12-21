@@ -13,7 +13,11 @@ describe('企业助手统一自动路由', () => {
     expect(routeAssistantIntent('有假期吗').target).toBe('onboarding')
     expect(routeAssistantIntent('公司有哪些假期？').target).toBe('onboarding')
     expect(routeAssistantIntent('年假有多少天').target).toBe('onboarding')
+    expect(routeAssistantIntent('年假有吗').target).toBe('onboarding')
+    expect(routeAssistantIntent('年假能休吗？').target).toBe('onboarding')
+    expect(routeAssistantIntent('休年假有工资吗').target).toBe('onboarding')
     expect(routeAssistantIntent('我要请年假').target).toBe('general')
+    expect(routeAssistantIntent('我的年假余额还有多少天').target).toBe('general')
   })
   it('上一轮来源不粘住下一轮', () => {
     expect(routeAssistantIntent('试用期如何转正？').target).toBe('onboarding')
