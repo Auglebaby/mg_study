@@ -55,6 +55,30 @@ class KnowledgeService:
             self.embedding_provider, self.embedding_model_name
         )
         self._vec_cache: Dict[Tuple[int, str], Any] = {}
+        self._embedding_ready = False
+        self._embedding_error: Optional[str] = None
+
+    def warmup_embedding(self) -> Dict[str, Any]:
+        """Load and validate the configured embedding model before first search."""
+        try:
+            vector = self._embed_query("知识库启动预热")
+            if getattr(vector, "shape", None) is None or len(vector) == 0:
+                raise ValueError("embedding warmup returned an empty vector")
+        except Exception as exc:  # noqa: BLE001
+            self._embedding_ready = False
+            self._embedding_error = type(exc).__name__
+            raise
+        self._embedding_ready = True
+        self._embedding_error = None
+        return self.embedding_status()
+
+    def embedding_status(self) -> Dict[str, Any]:
+        return {
+            "provider": self.embedding_provider,
+            "model_id": self.embedding_model_id,
+            "ready": self._embedding_ready,
+            "error": self._embedding_error,
+        }
 
     def _embed_document(self, text: str):
         return embed_document(

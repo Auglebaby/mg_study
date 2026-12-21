@@ -89,6 +89,13 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        try:
+            knowledge.warmup_embedding()
+            logger.info("知识库向量模型已预热：%s", knowledge.embedding_model_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "知识库向量模型预热失败，检索可能不可用：%s", type(exc).__name__
+            )
         database.init()
         db = database.session()
         try:
@@ -220,6 +227,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 "service": settings.service_name,
                 "version": settings.service_version,
                 "database": db_status,
+                "embedding": knowledge.embedding_status(),
                 "sqlite_fallback": database.fallback_used,
                 "mock_base_services": settings.mock_base_services,
                 "mock_llm": settings.mock_llm,

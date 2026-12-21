@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from backend.lvqing_service.services.chat_service import CASUAL_REPLIES, _sanitize_stale_policy_thresholds
+from backend.lvqing_service.services.customer_service_dify import CustomerDifyError
 from conftest import seed_business_data
 
 
@@ -46,6 +47,35 @@ def test_chat_basic_and_history(client, app):
     r = client.delete("/api/lvqing/chat/session/s-basic")
     assert r.json()["code"] == 0
     assert r.json()["data"]["closed"] is True
+
+
+def test_customer_chatflow_failure_records_local_rag_degradation(client, app):
+    class FailedCustomerChatflow:
+        def __init__(self, monitor):
+            self.monitor = monitor
+
+        def invoke(self, *_args, **_kwargs):
+            raise CustomerDifyError("customer workflow unavailable")
+
+    app.state.chat.customer_dify = FailedCustomerChatflow(app.state.monitor)
+    state = {
+        "session_id": "s-dify-degraded",
+        "context": {},
+        "not_found_count": 0,
+        "clarify_count": 0,
+    }
+    db = app.state.database.session()
+    try:
+        result = app.state.chat._handle_knowledge(
+            db, state, "What documents are required?", "policy_query"
+        )
+    finally:
+        db.close()
+
+    assert result["dify_required"] is True
+    assert result["dify_used"] is False
+    metrics = app.state.monitor.metrics()["llm"]
+    assert metrics["degraded_count"] == 1
 
 
 def test_chat_multi_turn_recommend(client, app):

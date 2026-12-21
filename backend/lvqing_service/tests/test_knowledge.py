@@ -1,12 +1,27 @@
 """知识库入库、检索、问答测试。"""
 from __future__ import annotations
 
+import pytest
+
 from backend.lvqing_service.models import KnowledgeBase
 
 INGEST_KEYS = [
     "docs/公司信息/企业信息.docx",
     "docs/公司信息/问答对文本版.txt",
 ]
+
+
+def test_embedding_warmup_failure_is_visible_in_health_state(app, monkeypatch):
+    def fail_query(_text):
+        raise RuntimeError("model unavailable")
+
+    monkeypatch.setattr(app.state.knowledge, "_embed_query", fail_query)
+    with pytest.raises(RuntimeError):
+        app.state.knowledge.warmup_embedding()
+
+    status = app.state.knowledge.embedding_status()
+    assert status["ready"] is False
+    assert status["error"] == "RuntimeError"
 
 
 def test_knowledge_ingest_search_answer(client):

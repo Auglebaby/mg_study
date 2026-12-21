@@ -158,6 +158,18 @@ class ChatService:
         self._sessions: Dict[str, Dict[str, Any]] = {}
         self._casual_seq = 0
 
+    def _record_customer_degraded(self, fallback: str) -> None:
+        monitor = getattr(self.customer_dify, "monitor", None)
+        if monitor is not None:
+            monitor.record_llm_event(
+                {
+                    "type": "degraded",
+                    "scene": "m2_customer_service",
+                    "model": "dify_customer_chatflow",
+                    "fallback": fallback,
+                }
+            )
+
     # ---------------- 会话状态 ----------------
     def _get_state(
         self, db: Session, session_id: str, user_id: Optional[int], channel: str
@@ -370,8 +382,10 @@ class ChatService:
                         "dify_required": True,
                         "dify_used": True,
                     }
+                self._record_customer_degraded("local_persona")
                 logger.warning("Dify casual reply triggered safety rules; using local persona")
             except CustomerDifyError as exc:
+                self._record_customer_degraded("local_persona")
                 logger.warning("Dify casual route unavailable; using local persona: %s", exc)
         # The shared LlmService is not a fallback path. Model switching stays inside Dify.
         self._casual_seq += 1
@@ -914,6 +928,7 @@ class ChatService:
             except CustomerDifyError as exc:
                 # Workflow errors fall back to the existing local retrieval path;
                 # model fallback remains configured in Dify.
+                self._record_customer_degraded("local_rag")
                 logger.warning("Dify customer workflow unavailable; using local RAG: %s", exc)
 
         res = self.knowledge.answer(db, query)
