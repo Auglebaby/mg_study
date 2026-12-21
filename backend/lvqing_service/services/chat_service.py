@@ -31,6 +31,21 @@ def _strip_think_blocks(text: str) -> str:
     return re.sub(r"</?think\b[^>]*>", "", cleaned, flags=re.I).strip()
 
 
+def _sanitize_stale_policy_thresholds(text: str) -> str:
+    """Replace obsolete generic admission thresholds copied from policy material."""
+    stale_threshold = re.compile(
+        r"(?:一本线|超一本线|全省前\s*1\s*%|100\s*[-—–至到]\s*150\s*分)",
+        flags=re.I,
+    )
+    sentences = re.split(r"(?<=[。！？!?；;])", text or "")
+    return "".join(
+        "具体高考成绩要求请以目标院校、专业及申请年度的官方招生页面为准。"
+        if stale_threshold.search(sentence)
+        else sentence
+        for sentence in sentences
+    ).strip()
+
+
 FOLLOW_UP_INTENTS = {
     "company_inquiry",
     "business_query",
@@ -577,8 +592,14 @@ class ChatService:
         if name in text:
             return 10
         clean = re.sub(r"[^\u4e00-\u9fa5a-z0-9]", "", name)
-        grams = {clean[i : i + 2] for i in range(max(0, len(clean) - 1))}
-        return sum(1 for g in grams if g in text)
+        query = re.sub(r"[^\u4e00-\u9fa5a-z0-9]", "", text)
+        query = re.sub(r"我想|我|报名|活动|讲座|说明会|近期|最近|有什么|可以|参加|了解|介绍|想|请问|场次", "", query)
+        if len(query) < 2:
+            return 0
+        if query in clean:
+            return 8
+        grams = {query[i : i + 2] for i in range(max(0, len(query) - 1))}
+        return sum(1 for gram in grams if gram in clean)
 
     def _event_text(self, ev: Dict[str, Any]) -> str:
         parts = [str(ev.get("event_name") or "活动")]
@@ -609,7 +630,9 @@ class ChatService:
             key=lambda x: x[0],
             reverse=True,
         )
-        if scored and scored[0][0] > 0:
+        if scored and scored[0][0] > 0 and (
+            len(scored) == 1 or scored[0][0] > scored[1][0]
+        ):
             return scored[0][1]
         # 序号选择
         m = re.search(r"第?\s*([1-9])\s*(?:个|场|号)?", message)
@@ -621,8 +644,6 @@ class ChatService:
             for ev in events:
                 if ev.get("id") == pending_id:
                     return ev
-        if len(events) == 1:
-            return events[0]
         return None
 
     def _handle_event(
@@ -1416,7 +1437,7 @@ class ChatService:
         classification: Dict[str, Any],
         started: float,
     ) -> Dict[str, Any]:
-        reply = mask_text(_strip_think_blocks(result.get("reply") or ""))
+        reply = mask_text(_sanitize_stale_policy_thresholds(_strip_think_blocks(result.get("reply") or "")))
         self._push_history(state, "assistant", reply)
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         dify_configured = self._dify_configured()

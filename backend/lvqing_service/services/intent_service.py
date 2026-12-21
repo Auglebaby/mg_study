@@ -214,6 +214,14 @@ def classify(text: str, context: Optional[Dict[str, Any]] = None) -> Dict[str, A
     }
     intents.sort(key=lambda i: (priority.get(i["intent"], 20), -i["confidence"]))
     primary = intents[0]["intent"] if intents else "unknown"
+    if len(clauses) > 1:
+        # Preserve the order in which the user raised independent questions.
+        for clause in clauses:
+            clause_result = classify(clause)
+            if clause_result["intent_codes"]:
+                primary = clause_result["primary"]
+                break
+        intents.sort(key=lambda item: (item["intent"] != primary, priority.get(item["intent"], 20), -item["confidence"]))
     return {
         "original": original,
         "resolved": resolved,

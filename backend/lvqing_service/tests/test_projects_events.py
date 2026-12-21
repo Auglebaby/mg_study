@@ -35,6 +35,22 @@ def test_recommend_missing_slots(client, app):
     assert "clarify" in data or "missing_slots" in data or data["recommendations"] is not None
 
 
+def test_recommendation_applies_country_alias_and_budget_as_hard_filters(client, app):
+    seed_business_data(app)
+    australia = client.post(
+        "/api/lvqing/recommend",
+        json={"education": "本科", "country": "澳洲", "budget_max": 100000},
+    ).json()["data"]
+    assert australia["slots"]["country"] == "澳洲"
+    assert all("新加坡" not in item["project_name"] for item in australia["recommendations"])
+
+    over_budget = client.post(
+        "/api/lvqing/recommend",
+        json={"education": "高中", "country": "新加坡", "budget_max": 50000},
+    ).json()["data"]
+    assert over_budget["recommendations"] == []
+
+
 def test_project_not_found(client):
     r = client.get("/api/lvqing/projects/99999")
     assert r.status_code == 404

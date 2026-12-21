@@ -60,3 +60,21 @@ def test_notify_send_reports_failure_when_service_down(monkeypatch):
     )
     # 请求抛错时不得抛出异常，返回 failed 由业务降级
     assert res["send_status"] == "failed"
+
+
+def test_required_live_audit_without_credentials_stays_pending():
+    settings = Settings(
+        mock_base_services=True,
+        audit_service_token="",
+        junjie_audit_operator_id=0,
+    )
+    result = ExternalClients(settings).audit_check(
+        module_name="M2_knowledge",
+        action_type="db_write",
+        target_table="knowledge_base",
+        payload={"action": "knowledge_ingest"},
+        require_live=True,
+    )
+
+    assert result["audit_status"] == "pending"
+    assert "凭证或有效操作人" in result["audit_reason"]

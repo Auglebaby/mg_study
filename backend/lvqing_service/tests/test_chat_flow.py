@@ -1,8 +1,26 @@
 """客服对话多轮测试。"""
 from __future__ import annotations
 
-from backend.lvqing_service.services.chat_service import CASUAL_REPLIES
+from backend.lvqing_service.services.chat_service import CASUAL_REPLIES, _sanitize_stale_policy_thresholds
 from conftest import seed_business_data
+
+
+def test_policy_reply_replaces_stale_admission_thresholds():
+    reply = "有些资料提到超过一本线100—150分。英语成绩另以院校要求为准。"
+    cleaned = _sanitize_stale_policy_thresholds(reply)
+    assert "一本线" not in cleaned
+    assert "100—150分" not in cleaned
+    assert "院校、专业及申请年度" in cleaned
+    assert "英语成绩另以院校要求为准" in cleaned
+
+
+def test_generic_activity_request_does_not_select_single_event():
+    from backend.lvqing_service.services.chat_service import ChatService
+
+    chat = ChatService.__new__(ChatService)
+    events = [{"id": 1, "event_name": "新加坡留学政策线上说明会"}]
+    assert chat._select_event(events, "我想报名讲座", {}) is None
+    assert chat._select_event(events, "新加坡留学政策线上说明会", {})["id"] == 1
 
 
 def test_chat_basic_and_history(client, app):
@@ -161,8 +179,8 @@ def test_chat_multi_intent_runs_primary_and_queues_secondary(client, app):
     assert data["pending_intents"][0]["status"] == "awaiting_confirmation"
     assert "具体问题" in data["reply"]
     assert len(routed_queries) == 1
-    assert "签证政策" in routed_queries[0]
-    assert "公司地址" not in routed_queries[0]
+    assert "公司地址" in routed_queries[0]
+    assert "签证政策" not in routed_queries[0]
 
 
 def test_casual_persona_uses_fixed_reply_when_dify_output_is_unsafe(app):
@@ -240,8 +258,9 @@ def test_chat_event_clarify_and_register(client, app):
         json={"session_id": sid, "message": "我想报名讲座"},
     )
     data = r.json()["data"]
-    # 没有指定活动 -> 应列出可报名活动或提示选择
-    assert data["reply"]
+    # 只有一个场次也必须展示供用户选择，不能自动代选
+    assert "新加坡留学政策线上说明会" in data["reply"]
+    assert "请告诉我您想参加哪一场" in data["reply"]
 
     r = client.post(
         "/api/lvqing/chat/message",
@@ -251,9 +270,31 @@ def test_chat_event_clarify_and_register(client, app):
     assert data["reply"]
 
 
+def test_chat_answers_first_question_before_event_follow_up(client, app):
+    seed_business_data(app)
+    routed_queries = []
+
+    def answer_primary(_db, _state, query, _intent):
+        routed_queries.append(query)
+        return {"reply": "项目学费需要结合项目方案确认。", "citations": [], "handoff": None}
+
+    app.state.chat._handle_knowledge = answer_primary
+    response = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": "s-fee-event", "message": "新加坡专升本项目学费多少？另外我想报名活动"},
+    )
+    data = response.json()["data"]
+    assert response.status_code == 200
+    assert len(routed_queries) == 1
+    assert "学费" in routed_queries[0]
+    assert "报名活动" not in routed_queries[0]
+    assert data["pending_intents"]
+    assert data["pending_intents"][0]["intent"] == "event_register"
+
+
 def test_chat_event_select_by_number_and_collect_contact(client, app):
     seed_business_data(app)
-    # 夹具只有一个活动时会自动选中；补第二个活动以进入"列出活动 -> 选序号"流程
+    # 增加第二个活动后，验证用户通过序号明确选择场次
     from datetime import datetime, timedelta
 
     from backend.lvqing_service.models import EventLecture
