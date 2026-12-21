@@ -5,15 +5,24 @@ export const GUIDE_STYLE_VERSION = 'jj-m3-07.v1'
 export const GUIDE_PROMPTS = [
   '新人第一天报到需要准备什么材料？',
   '新员工第一周要做什么？',
-  '试用期如何转正？'
+  '试用期如何转正？',
+  '公司有哪些假期？'
 ]
 
-// 只在自由输入出现明确的新人／入职语境时路由，避免抢占请假、报销、工单等通用业务问法。
+// 《公司新人指南》同时承载入职与假期等制度知识；只路由明确的问答，不抢占请假办理、报销、工单等操作。
+const GUIDE_TOPICS = '假期|年假|病假|事假|婚假|产假|陪产假|丧假|护理假|调休'
+const GUIDE_POLICY_QUESTION = new RegExp([
+  `(?:有|能休|可以休)(?:什么|哪些)?(?:${GUIDE_TOPICS})`,
+  `(?:${GUIDE_TOPICS})(?:有|是)?(?:哪些|什么|多少天|几天|怎么休|如何休|怎么请|如何请|怎么申请|如何申请|怎么算|制度|规定|政策|待遇|工资|条件|需要.{0,6}(?:材料|证明)|要.{0,6}(?:材料|证明))`,
+  `(?:公司|入职|员工|新人).{0,8}(?:${GUIDE_TOPICS}).{0,8}(?:制度|规定|政策|怎么休|如何休|吗|嘛|有哪些|多少天|几天)`
+].join('|'))
+
 export function isOnboardingIntent(value) {
   if (typeof value !== 'string') return false
   const text = value.trim().replace(/\s+/g, ' ')
   if (!text) return false
   return /新人入职|入职指引|新员工(入职|报到|手册|培训)|新人报到|新人第一周|新员工第一周|入职(流程|手续|材料|准备|培训|体检)|公司新人指南|报到.{0,8}(准备|材料|流程)|试用期.{0,8}(转正|考核|流程)|转正.{0,8}(流程|材料|申请)/.test(text)
+    || GUIDE_POLICY_QUESTION.test(text)
 }
 
 // 不信任上游形状：只接收四类展示字段，失败时抛出，不生成一个看似正常的回答。
@@ -34,12 +43,12 @@ export function validateOnboardingResult(result) {
 }
 
 export function guideFailureMessage(error) {
-  if (error?.status === 403) return '当前账号无权使用新人入职指引服务。'
-  if (error?.status === 503) return '新人入职指引服务尚未配置或暂不可用，请联系管理员。'
-  if (error?.status === 502) return '入职指引回答未通过服务端校验或上游暂不可用，本次没有展示回答，请稍后重试或联系人工。'
+  if (error?.status === 403) return '当前账号无权使用公司指引知识问答。'
+  if (error?.status === 503) return '公司指引知识问答尚未配置或暂不可用，请联系管理员。'
+  if (error?.status === 502) return '公司指引回答未通过服务端校验或上游暂不可用，本次没有展示回答，请稍后重试或联系人工。'
   if (error?.status === 422) return '请缩短问题后重试（最多 1000 字）。'
   if (typeof error?.message === 'string' && error.message) return error.message
-  return '暂未取得新人入职指引回答，请稍后重试或联系人工。'
+  return '暂未取得公司指引回答，请稍后重试或联系人工。'
 }
 
 export function ensureGuideStyle(documentRef = globalThis.document) {

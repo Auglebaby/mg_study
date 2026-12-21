@@ -17,6 +17,15 @@ describe('新人入职指引的意图路由、展示白名单与错误说明', (
     }
   })
 
+  it('公司假期制度的知识问答进入公司指引，不误路由办理动作', () => {
+    for (const query of [
+      '有假期吗', '公司有哪些假期？', '年假有多少天？', '年假怎么休', '病假需要什么材料？',
+      '试用期有年假吗', '婚假多少天', '调休怎么算？', '员工的产假政策是什么'
+    ]) expect(isOnboardingIntent(query), query).toBe(true)
+    for (const query of ['我要请年假', '帮我提交病假申请', '帮我取消请假', '我的年假余额还有多少天'])
+      expect(isOnboardingIntent(query), query).toBe(false)
+  })
+
   it('只接受四类展示字段，引用去重，保留转人工布尔值', () => {
     expect(validateOnboardingResult({
       answer: '第一周先完成入职登记。',

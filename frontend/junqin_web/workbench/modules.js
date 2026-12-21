@@ -390,7 +390,7 @@ export function assistant(root, ctx) {
     render()
     input.focus()
   })
-  const quick = [...GUIDE_PROMPTS.slice(0, 2), '教务与学生服务部的负责人是谁？']
+  const quick = [...GUIDE_PROMPTS.slice(0, 2), '公司有哪些假期？', '教务与学生服务部的负责人是谁？']
   for (const [permission, question] of [
     ['feedback.view', '待处理工单'], ['feedback.view', '查看工单'],
     ['leave.view', ['team_leader', 'admin'].includes(ctx.role) && ctx.can('leave.approve') ? '待审请假' : '查看请假记录'],
@@ -401,12 +401,12 @@ export function assistant(root, ctx) {
     input.value = question
     form.requestSubmit()
   }))
-  const routeHelp = el('p', 'assistant-route-help', '一个输入框自动识别并标注来源：组织架构 → 真实组织目录；明确的新人入职问题 → 入职指引；其他问题 → 企业通用助手。演示开关只影响组织来源，不会把其他回答变成演示。')
+  const routeHelp = el('p', 'assistant-route-help', '一个输入框自动识别并标注来源：组织架构 → 真实组织目录；新人入职、公司假期制度等知识问答 → 《公司新人指南》；请假办理等其他问题 → 企业通用助手。演示开关只影响组织来源，不会把其他回答变成演示。')
   form.append(el('div', 'spread chat-tools', prompts, clear), routeHelp, history, field('向企业助手提问', input), el('div', 'spread', notice, send))
   root.append(form)
 
   const SOURCE_LABELS = {
-    onboarding_guide: ['新人入职指引', 'source guide'], org_directory: ['真实组织目录 · 数据库查询', 'source org'],
+    onboarding_guide: ['新人入职与公司制度指引 · 知识问答', 'source guide'], org_directory: ['真实组织目录 · 数据库查询', 'source org'],
     org_demo: ['演示组织 · 非真实数据', 'source demo'], dify: ['通用助手 · Dify', 'source general-dify'],
     local: ['通用助手 · 本地规则', 'source local']
   }
@@ -465,7 +465,7 @@ export function assistant(root, ctx) {
       }
       history.append(el('div', 'pending-box', el('p', 'muted', '有待确认的通用助手操作；请先确认或取消，再查询其他内容。'), controls))
     }
-    if (!chat.turns.length) history.append(empty('直接输入问题即可：新人入职、部门负责人和组织成员会自动匹配对应来源，其他问题交给通用企业助手。'))
+    if (!chat.turns.length) history.append(empty('直接输入问题即可：新人入职、公司假期制度、部门负责人和组织成员会自动匹配对应来源，其他问题交给通用企业助手。'))
     history.scrollTop = history.scrollHeight
     paintPrompts()
   }
