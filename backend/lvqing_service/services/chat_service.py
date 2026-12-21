@@ -11,7 +11,12 @@ from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..errors import AppError
-from ..models import ChatMessage, ChatSession, LvqingChatSessionChannel
+from ..models import (
+    ChatMessage,
+    ChatSession,
+    LvqingChatPendingIntent,
+    LvqingChatSessionChannel,
+)
 from ..utils import mask_contact, mask_text, now_shanghai
 from .event_service import EventService, phone_or_email
 from .customer_service_dify import CustomerDifyError, CustomerServiceDify
@@ -55,6 +60,9 @@ FOLLOW_UP_INTENTS = {
     "faq",
     "casual_chat",
 }
+CONTINUE_INTENT_RE = re.compile(
+    r"^(?:继续(?:吧|一下|咨询|办理|问下)?|下一项|下一个问题?)[。！! ]*$"
+)
 RESTORABLE_PROFILE_KEYS = (
     "education",
     "country",
@@ -65,15 +73,34 @@ RESTORABLE_PROFILE_KEYS = (
 )
 
 
-def _pending_secondary_intents(classification: Dict[str, Any], primary: str) -> List[Dict[str, str]]:
+def _pending_secondary_intents(
+    classification: Dict[str, Any], primary: str, message: str
+) -> List[Dict[str, str]]:
+    """Return one ordered queue item for each independent secondary clause."""
     labels = {
         item["intent"]: item["label"] for item in classification.get("intents", [])
     }
-    return [
-        {"intent": code, "label": labels.get(code, code), "status": "awaiting_confirmation"}
-        for code in classification.get("intent_codes", [])
-        if code in FOLLOW_UP_INTENTS and code != primary
-    ]
+    pending: List[Dict[str, str]] = []
+    clauses = split_multi_intents(message) or [message]
+    if len(clauses) < 2:
+        return pending
+    primary_clause_skipped = False
+    for clause in clauses:
+        code = classify(clause).get("primary", "unknown")
+        if code == primary and not primary_clause_skipped:
+            primary_clause_skipped = True
+            continue
+        if code not in FOLLOW_UP_INTENTS:
+            continue
+        pending.append(
+            {
+                "intent": code,
+                "label": labels.get(code, CUSTOMER_INTENTS.get(code, code)),
+                "query": clause,
+                "status": "awaiting_confirmation",
+            }
+        )
+    return pending
 
 
 def _primary_intent_query(message: str, primary: str) -> str:
@@ -259,6 +286,89 @@ class ChatService:
     def reset_session(self, session_id: str) -> bool:
         with self._lock:
             return self._sessions.pop(session_id, None) is not None
+
+    @staticmethod
+    def _pending_queue_snapshot(db: Session, session_id: str) -> List[Dict[str, str]]:
+        rows = (
+            db.query(LvqingChatPendingIntent)
+            .filter(LvqingChatPendingIntent.session_id == session_id)
+            .order_by(LvqingChatPendingIntent.id.asc())
+            .all()
+        )
+        return [
+            {
+                "intent": row.intent_code,
+                "label": row.intent_label,
+                "status": "awaiting_confirmation",
+            }
+            for row in rows
+        ]
+
+    @staticmethod
+    def _enqueue_pending_intents(
+        db: Session,
+        session_id: str,
+        classification: Dict[str, Any],
+        primary: str,
+        message: str,
+    ) -> List[Dict[str, str]]:
+        items = _pending_secondary_intents(classification, primary, message)
+        if not items:
+            return []
+        for item in items:
+            db.add(
+                LvqingChatPendingIntent(
+                    session_id=session_id,
+                    intent_code=item["intent"],
+                    intent_label=item["label"],
+                    query_text=mask_text(item["query"]),
+                )
+            )
+        db.flush()
+        return [
+            {key: item[key] for key in ("intent", "label", "status")}
+            for item in items
+        ]
+
+    @staticmethod
+    def _consume_next_pending_intent(
+        db: Session, session_id: str
+    ) -> Optional[Dict[str, str]]:
+        row = (
+            db.query(LvqingChatPendingIntent)
+            .filter(LvqingChatPendingIntent.session_id == session_id)
+            .order_by(LvqingChatPendingIntent.id.asc())
+            .with_for_update()
+            .first()
+        )
+        if row is None:
+            return None
+        item = {
+            "intent": row.intent_code,
+            "label": row.intent_label,
+            "query": row.query_text,
+        }
+        db.delete(row)
+        return item
+
+    @staticmethod
+    def _classification_for_pending_intent(
+        message: str, item: Dict[str, str]
+    ) -> Dict[str, Any]:
+        classification = classify(item["query"])
+        classification["original"] = message
+        classification["resolved"] = item["query"]
+        classification["primary"] = item["intent"]
+        classification["intent_codes"] = [item["intent"]]
+        classification["intents"] = [
+            {
+                "intent": item["intent"],
+                "label": item["label"],
+                "confidence": classification.get("confidence", 0.9),
+            }
+        ]
+        classification["is_multi"] = False
+        return classification
 
     @staticmethod
     def _push_history(state: Dict[str, Any], role: str, content: str):
@@ -989,7 +1099,20 @@ class ChatService:
             # Identity is request-scoped. A previous employee login must never leak into a guest turn.
             state["operator_context"] = dict(operator_context) if operator_context else None
             state["slots"] = extract_slots(message, state["slots"])
-            classification = classify(message, state["context"])
+            continuation_item = None
+            has_priority_pending_action = bool(
+                state.get("pending_handoff")
+                or state.get("context", {}).get("pending_crm_lead")
+                or state.get("context", {}).get("pending_profile_confirmation")
+            )
+            if CONTINUE_INTENT_RE.fullmatch(message) and not has_priority_pending_action:
+                continuation_item = self._consume_next_pending_intent(db, session_id)
+            if continuation_item:
+                classification = self._classification_for_pending_intent(
+                    message, continuation_item
+                )
+            else:
+                classification = classify(message, state["context"])
             primary = classification["primary"]
             codes = classification["intent_codes"]
             resolved = classification["resolved"]
@@ -1288,7 +1411,12 @@ class ChatService:
             if primary == "event_register" or continue_event:
                 if continue_event and primary != "event_register":
                     primary = "event_register"
-                pending_secondary = _pending_secondary_intents(classification, primary)
+                if not continuation_item:
+                    self._enqueue_pending_intents(
+                        db, session_id, classification, primary, resolved
+                    )
+                result["pending_intents"] = self._pending_queue_snapshot(db, session_id)
+                pending_secondary = result["pending_intents"]
                 event_query = (
                     _primary_intent_query(resolved, primary)
                     if pending_secondary else resolved
@@ -1297,13 +1425,12 @@ class ChatService:
                 result["reply"] = ev_res.get("reply", "")
                 result["handoff"] = ev_res.get("handoff")
                 result["clarify"] = bool(ev_res.get("clarify"))
-                result["pending_intents"] = pending_secondary
                 if result["pending_intents"]:
                     labels = [item["label"] for item in result["pending_intents"]]
                     result["reply"] += (
-                        "\n\n我先处理了活动问题。您还想继续了解“"
+                        "\n\n还有待处理问题："
                         + "、".join(labels)
-                        + "”吗？请回复具体问题，我会接着处理。"
+                        + "。回复“继续”按顺序接着处理，也可以直接补充具体问题。"
                     )
                     result["clarify"] = True
                 state["clarify_count"] = 0
@@ -1347,9 +1474,11 @@ class ChatService:
                     return self._finish(db, state, message, result, classification["primary"], classification, started)
 
             primary_normal = primary if primary in normal_codes else normal_codes[0]
-            result["pending_intents"] = _pending_secondary_intents(
-                classification, primary_normal
-            )
+            if not continuation_item:
+                self._enqueue_pending_intents(
+                    db, session_id, classification, primary_normal, resolved
+                )
+            result["pending_intents"] = self._pending_queue_snapshot(db, session_id)
             secondary_codes = [item["intent"] for item in result["pending_intents"]]
             normal_codes = [primary_normal]
             primary_query = (
@@ -1395,9 +1524,9 @@ class ChatService:
             if secondary_codes:
                 labels = [item["label"] for item in result["pending_intents"]]
                 result["reply"] += (
-                    "\n\n我先处理了主要问题。您还想继续了解“"
+                    "\n\n还有待处理问题："
                     + "、".join(labels)
-                    + "”吗？请回复具体问题，我会接着处理。"
+                    + "。回复“继续”按顺序接着处理，也可以直接补充具体问题。"
                 )
                 result["clarify"] = True
             if (
@@ -1469,6 +1598,7 @@ class ChatService:
             int(result.get("tokens") or 0),
             elapsed_ms,
         )
+        pending_intents = self._pending_queue_snapshot(db, state["session_id"])
         return {
             "session_id": state["session_id"],
             "source_channel": state.get("source_channel", "web"),
@@ -1490,7 +1620,7 @@ class ChatService:
             "handoff": result.get("handoff"),
             "lead_id": state.get("lead_id"),
             "clarify": bool(result.get("clarify")),
-            "pending_intents": result.get("pending_intents") or [],
+            "pending_intents": pending_intents,
             "mode": mode,
             "service_status": {
                 "llm_available": dify_configured,

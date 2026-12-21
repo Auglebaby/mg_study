@@ -8,6 +8,7 @@ from sqlalchemy import (
     Column,
     DateTime,
     Enum,
+    Index,
     Integer,
     JSON,
     LargeBinary,
@@ -135,6 +136,23 @@ class LvqingChatSessionChannel(Base):
     update_time = Column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
 
 
+class LvqingChatPendingIntent(Base):
+    """Ordered, durable follow-up intents owned by the lvqing chat service."""
+
+    __tablename__ = "lvqing_chat_pending_intent"
+    __table_args__ = (
+        Index("idx_lvqing_pending_intent_session_id", "session_id"),
+        MYSQL_TABLE_ARGS,
+    )
+
+    id = Column(BigIntPK, primary_key=True, autoincrement=True)
+    session_id = Column(String(64), nullable=False)
+    intent_code = Column(String(64), nullable=False)
+    intent_label = Column(String(128), nullable=False)
+    query_text = Column(Text, nullable=False)
+    create_time = Column(DateTime, nullable=False, server_default=func.now())
+
+
 class ChatMessage(Base):
     __tablename__ = "chat_message"
     __table_args__ = MYSQL_TABLE_ARGS
@@ -174,6 +192,7 @@ __all__ = [
     "EventRegistration",
     "ChatSession",
     "LvqingChatSessionChannel",
+    "LvqingChatPendingIntent",
     "ChatMessage",
     "LlmModelConfig",
     "datetime",

@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 from ..deps import get_db, ok
-from ..models import ChatMessage, ChatSession
+from ..models import ChatMessage, ChatSession, LvqingChatPendingIntent
 from ..schemas import ChatRequest
 from ..utils import mask_text, now_shanghai
 
@@ -97,6 +97,9 @@ def chat_reset(session_id: str, request: Request):
     chat.reset_session(session_id)
     db = request.app.state.database.session()
     try:
+        db.query(LvqingChatPendingIntent).filter(
+            LvqingChatPendingIntent.session_id == session_id
+        ).delete(synchronize_session=False)
         sess = (
             db.query(ChatSession)
             .filter(ChatSession.session_id == session_id)

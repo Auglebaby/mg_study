@@ -17,9 +17,13 @@
 
 ## M2-04 Dify 客服 Agent
 
-客服 Chatflow `M2-客服Agent-意图识别与知识问答` 在 Dify 内完成意图分类、公开知识库检索和回答。主分类模型为 `DeepSeek-V4.1-Flash`，备用分类模型为 `deepseek-v4-flash`；Python 不负责在这些模型之间切换。用户重新发布后，本地 API 复测中问候和感谢通过，天气闲聊、连续对话及新加坡准备问题仍未达到预期。最新本地 DSL 已调整分类温度和类别边界；需重新导入、Preview 验收并发布。模型真实故障分支仍未做故障注入验证。
+客服 Chatflow `M2-客服Agent-意图识别与知识问答` 在 Dify 内完成主问题的知识检索和回答。完整用户输入由 Python 先分类和拆分；Python 持久化副意图队列，调用 Dify 时只传本轮主问题。所有面向用户的聊天入口必须调用 `/api/lvqing/chat/message` 并复用同一 `session_id`；直接打开 Dify 网页应用会绕过本地队列，不作为统一客服入口。主备模型切换仍由 Dify 工作流负责。
 
 此前已发布版本的 Dify“引用和归属”已开启；本地临时 SQLite 联调确认 `/api/lvqing/chat/message` 返回 `code=0`，`citations` 包含知识来源。旧版导出曾完成 11 次 Preview 检查，但不包含本轮分类修正。当前最新版导出位于 `dify/lvqing/M2-04_customer_service_intent_knowledge.yml`，需要重新导入现有应用、Preview 检查并发布。分类及回答模型的真实故障分支都未做故障注入验证。详细操作与限制见 [M2-04 使用说明](../../docs/模块功能使用说明/M2-04_客服意图识别与多意图处理_使用说明.md)。
+
+## 客服多意图续接队列
+
+`lvqing_chat_pending_intent` 是吕庆服务自有的会话编排状态表，不存报名等业务记录。队列条目按自增 ID 顺序保存脱敏后的副问题子句；同一 `session_id` 发“继续”时只消费队首。服务重启后队列仍从数据库恢复；删除会话时会清空该会话队列。模型与表定义位于 `models.py`，MySQL 增量 DDL 位于仓库根目录 `sql/lvqing_ddl.sql`。本地 SQLite 由 `Base.metadata.create_all` 建表。
 
 ## 目录结构
 

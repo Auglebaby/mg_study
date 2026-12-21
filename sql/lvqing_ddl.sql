@@ -16,3 +16,14 @@ CREATE TABLE IF NOT EXISTS `lvqing_chat_session_channel` (
     UNIQUE KEY `uk_lvqing_chat_session_channel_session_id` (`session_id`),
     KEY `idx_lvqing_chat_session_channel_source_channel` (`source_channel`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='吕庆客服会话渠道来源记录';
+
+CREATE TABLE IF NOT EXISTS `lvqing_chat_pending_intent` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
+    `session_id` VARCHAR(64) NOT NULL COMMENT '客服会话标识（逻辑关联 chat_session.session_id）',
+    `intent_code` VARCHAR(64) NOT NULL COMMENT '待处理意图编码',
+    `intent_label` VARCHAR(128) NOT NULL COMMENT '待处理意图显示名称',
+    `query_text` TEXT NOT NULL COMMENT '脱敏后的待处理原始子句',
+    `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '入队时间',
+    PRIMARY KEY (`id`),
+    KEY `idx_lvqing_pending_intent_session_id` (`session_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='吕庆客服多意图待续接队列';
