@@ -31,6 +31,11 @@ const STATUS_LABEL = {
 
 const draft = {
   error: '', open: {},
+  view: 'star',
+  roster: { total: 0, counts: null, items: [] },
+  keyword: '', levelFilter: '', claimFilter: '',
+  subject: null, student: null, studentTab: 'overview',
+  chat: { log: [], input: '', busy: false, suggestions: [] },
   pool: { total: 0, counts: null, levels: [], items: [] },
   poolFilter: { level: '', keyword: '', claim: '' }, poolDetail: null,
   l: { total: 0, items: [], limit: 12, offset: 0 },
@@ -285,6 +290,50 @@ async function refreshAll() {
     refreshPool(), refreshLeads(), refreshExtras(), refreshReviews(),
     refreshReports(), refreshOps(), refreshStats(), refreshComplianceData(),
   ])
+  draft.roster = (await ctx.api('/api/zenan/students?' + queryString(identity({
+    keyword: draft.keyword.trim(), level: draft.levelFilter, claim: draft.claimFilter, limit: 200,
+  }))).catch(() => null)) || { total: 0, counts: {}, items: [] }
+  if (!draft.subject && draft.roster.items?.length) {
+    const first = draft.roster.items[0]
+    await selectStudent(first).catch(() => {})
+  }
+}
+
+async function refreshRoster() {
+  const qs = queryString(identity({
+    keyword: draft.keyword.trim(), level: draft.levelFilter, claim: draft.claimFilter, limit: 200,
+  }))
+  draft.roster = (await ctx.api('/api/zenan/students?' + qs).catch(() => null)) || { total: 0, counts: {}, items: [] }
+}
+
+async function refreshStudent() {
+  const subject = draft.subject
+  if (!subject) return
+  const data = await ctx.api(
+    `/api/zenan/students/${subject.subject_type}/${subject.subject_id}?` + queryString(identity()),
+  )
+  if (
+    draft.subject &&
+    draft.subject.subject_type === subject.subject_type &&
+    Number(draft.subject.subject_id) === Number(subject.subject_id)
+  ) {
+    draft.student = data
+  }
+}
+
+async function selectStudent(subject) {
+  draft.subject = { subject_type: subject.subject_type, subject_id: Number(subject.subject_id) }
+  draft.student = null
+  draft.studentTab = 'overview'
+  draft.chat = { log: [], input: '', busy: false, suggestions: [] }
+  await refreshStudent().catch(() => { draft.student = null; draft.error = '学生档案加载失败' })
+  render()
+}
+
+async function refreshAfterWrite() {
+  const tasks = [refreshRoster(), refreshLeads(), refreshPool(), refreshOps()]
+  if (draft.subject) tasks.push(refreshStudent())
+  await Promise.allSettled(tasks)
 }
 
 // ---------- 潜在客户池（亮点星图） ----------
@@ -458,12 +507,12 @@ function poolSection() {
 
 function leadCard(lead) {
   const card = make('section', 'stack')
-  card.append(make('h3', '', `线索 #${lead.id} · ${lead.customer_name || '—'}`))
+  card.append(make('h3', '', `线索 #${lead.lead_id ?? lead.id ?? '—'} · ${lead.customer_name || '—'}`))
   card.append(kv([
     ['联系人', lead.contact_info], ['性别', lead.gender === 'M' ? '男' : lead.gender === 'F' ? '女' : lead.gender],
     ['年龄', lead.age], ['学历', lead.education_level], ['意向国家', lead.intended_country],
-    ['意向专业', lead.intended_major], ['来源', lead.source_channel], ['状态', lead.status_label || lead.status],
-    ['负责人', lead.owner_name], ['最近联系', lead.last_contact_time], ['创建时间', lead.create_time],
+    ['意向专业', lead.intended_major], ['来源', lead.source_channel], ['状态', lead.status_label || label(STATUS_LABEL, lead.status)],
+    ['负责人', lead.owner_name || (lead.owner_employee_id ? '#' + lead.owner_employee_id : '—')], ['最近联系', lead.last_contact_time], ['创建时间', lead.create_time],
   ]))
   if (lead.background_info) card.append(make('p', '', '背景：' + lead.background_info))
   if (lead.remark) card.append(make('p', 'muted', '备注：' + lead.remark))
@@ -537,7 +586,10 @@ function recCard(rec) {
     }
     wrap.append(block)
   }
-  if (catalog.other_products?.length) wrap.append(make('p', 'muted', '其他可选产品线：' + catalog.other_products.join('、')))
+  if (catalog.other_products?.length) {
+    const otherNames = catalog.other_products.map(p => typeof p === 'string' ? p : (p.product_line || p.product_name || p.name || JSON.stringify(p)))
+    wrap.append(make('p', 'muted', '其他可选产品线：' + otherNames.join('、')))
+  }
   if (catalog.disclaimer) wrap.append(make('p', 'muted', catalog.disclaimer))
   return wrap
 }
@@ -585,6 +637,43 @@ function confirmCard() {
   return wrap
 }
 
+let dialogNode = null
+
+function closeDialog() {
+  if (!dialogNode) return
+  try { dialogNode.close() } catch { /* 已关闭 */ }
+  dialogNode.remove()
+  dialogNode = null
+}
+
+function openDialog(title, content, closeHandler) {
+  closeDialog()
+  const dlg = make('dialog', 'z-dialog')
+  const stack = make('div', 'stack')
+  const head = make('div', 'spread')
+  const closeBtn = btn('关闭', async () => {
+    if (closeHandler) await closeHandler()
+    else { closeDialog(); render() }
+  }, 'soft')
+  head.append(make('h3', '', title), closeBtn)
+  stack.append(head, content)
+  dlg.append(stack)
+  dlg.addEventListener('cancel', async (event) => {
+    event.preventDefault()
+    if (closeHandler) await closeHandler()
+    else { closeDialog(); render() }
+  })
+  document.body.append(dlg)
+  dlg.showModal()
+  dialogNode = dlg
+  return dlg
+}
+
+function showConfirmModal() {
+  if (!draft.confirm) return
+  openDialog('二次确认与审计', confirmCard(), async () => { await confirmDecision(false) })
+}
+
 async function openConfirm(actionId, params, reason) {
   const conversationId = 'workbench-' + (crypto?.randomUUID?.() || String(Date.now()))
   const turnId = 'turn-' + Date.now()
@@ -612,9 +701,9 @@ async function openConfirm(actionId, params, reason) {
     preview: denied ? { ...denied, audit_status: 'rejected' } : (data || preview),
     denied: Boolean(denied),
   }
-  say(denied ? '预览已被审计驳回：' + String(data?.audit_reason || '需要补充业务依据').slice(0, 160) : '已生成写操作预览，请在确认卡中核对后确认或取消。', Boolean(denied))
+  say(denied ? '预览已被审计驳回：' + String(data?.audit_reason || '需要补充业务依据').slice(0, 160) : '已生成写操作预览，请在弹窗中核对变更后确认或取消。', Boolean(denied))
   render()
-  root.querySelector('[data-z-confirm="1"]')?.scrollIntoView({ block: 'center' })
+  showConfirmModal()
 }
 
 async function confirmDecision(approve) {
@@ -629,6 +718,7 @@ async function confirmDecision(approve) {
       } }).catch(() => {})
     }
     draft.confirm = null
+    closeDialog()
     say('已取消本次写操作预览。')
     render()
     return
@@ -642,26 +732,37 @@ async function confirmDecision(approve) {
       user_confirmation: current.reason || '确认执行',
     } })
     const data = outcome || {}
+    const result = data.result || {}
     draft.confirm = null
-    if (data.audit_status === 'pending') say('审计结果 pending（待人工复核）：' + String(data.audit_reason || '需补充业务依据或人工确认').slice(0, 160), true)
-    else if (data.audit_status === 'rejected') say('审计驳回：' + String(data.audit_reason || '需调整内容').slice(0, 160), true)
-    else say('已确认执行' + (data.request_id ? `（请求 ${data.request_id}）` : '') + '。')
+    closeDialog()
+    if (data.audit_status === 'pending') {
+      say('审计结果 pending（待人工复核）：' + String(data.audit_reason || '需补充业务依据或人工确认').slice(0, 160), true)
+    } else if (data.audit_status === 'rejected') {
+      say('审计驳回：' + String(data.audit_reason || '需调整内容').slice(0, 160), true)
+    } else {
+      say('已确认执行' + (data.request_id ? `（请求 ${data.request_id}）` : '') + '。')
+      if (current.actionId === 'student.intake.confirm' && result.subject_type && result.subject_id) {
+        draft.subject = { subject_type: result.subject_type, subject_id: Number(result.subject_id) }
+        draft.studentTab = 'overview'
+        draft.chat = { log: [], input: '', busy: false, suggestions: [] }
+      }
+    }
   } catch (error) {
     if (error?.status === 4003 || error?.code === 4003 || error?.status === 403) {
       const data = error?.data || error?.payload?.data || {}
       draft.confirm = { ...current, preview: { ...p, ...data, audit_status: data.audit_status || 'rejected', audit_reason: data.audit_reason || error?.payload?.message || '审计驳回' } }
       say('审计驳回（4003）：' + String(data.audit_reason || error?.payload?.message || '需要补充依据').slice(0, 160), true)
+      showConfirmModal()
     } else {
       say(safeMessage(error), true)
+      closeDialog()
     }
   } finally {
     draft.confirmBusy = false
-    await Promise.allSettled([
-      refreshLeads(),
-      refreshPool(),
-      draft.poolDetail?.potential_id ? refreshPoolDetail(draft.poolDetail.potential_id) : Promise.resolve(),
-      refreshOps(),
-    ])
+    await refreshAfterWrite()
+    if (draft.poolDetail?.potential_id) {
+      await refreshPoolDetail(draft.poolDetail.potential_id).catch(() => {})
+    }
     render()
   }
 }
@@ -1270,7 +1371,36 @@ function reportDetailBlock() {
     ['规则', detail.rule_id ? '#' + detail.rule_id : '—'], ['生成方式', detail.llm_mode],
     ['生成人', detail.generated_by], ['生成时间', detail.create_time],
   ]))
-  wrap.append(pre(make('pre', 'muted', JSON.stringify(detail.report, null, 2))))
+  const report = detail.report || {}
+  const narrative = report.narrative || {}
+  if (narrative.summary) wrap.append(make('p', '', narrative.summary))
+  for (const section of narrative.sections || []) {
+    wrap.append(make('h5', '', section.title || ''))
+    wrap.append(make('p', '', section.content || ''))
+  }
+  const res = report.result || {}
+  wrap.append(kv([
+    ['资格结论', res.eligibility_label || label(STATUS_LABEL, res.eligibility) || '—'],
+    ['匹配度', res.match_score != null ? `${res.match_score}（${res.match_label || '—'}）` : '—'],
+  ]))
+  if (res.matched_tracks?.length) {
+    wrap.append(make('h5', '', '命中通道'))
+    wrap.append(table(['通道', '学制', '命中原因'], res.matched_tracks.map(t => [
+      t.track_name || t.track_id, t.duration || '—', (t.reasons || []).join('；'),
+    ])))
+  }
+  if (res.reasons?.length) wrap.append(make('p', '', '推荐依据：' + res.reasons.join('；')))
+  if (res.missing_info?.length) wrap.append(make('p', 'muted', '缺失信息：' + res.missing_info.join('、')))
+  if ((res.next_questions || report.next_questions || []).length) {
+    const ul = make('ul')
+    for (const q of (res.next_questions || report.next_questions)) ul.append(make('li', '', q))
+    wrap.append(make('h5', '', '下一步建议'), ul)
+  }
+  if (report.disclaimer) wrap.append(make('p', 'muted', report.disclaimer))
+  const raw = make('details')
+  raw.append(make('summary', '', '查看原始 JSON'))
+  raw.append(make('pre', 'muted', JSON.stringify(report, null, 2)))
+  wrap.append(raw)
   wrap.append(row(
     btn('导出本报告 Excel', async () => {
       await download('/api/zenan/reports/export', `report-${detail.report_id}.xlsx`, {
@@ -1490,31 +1620,605 @@ function statsTab() {
   return wrap
 }
 
-// ---------- 调度（单页：潜在池 + 线索 + 录入 + 折叠工具） ----------
+// ---------- 学生中心（单页：左侧名单/星图 + 右侧学生档案） ----------
 
-function singleNav() {
-  const nav = make('nav', 'z-jump')
-  nav.setAttribute('aria-label', '紫南客户运营页内导航')
-  for (const [id, text] of [['pool', '潜在客户池'], ['leads', '线索与推荐'], ['input', '信息录入'], ['tools', '更多工具']]) {
-    nav.append(btn(text, async () => {
-      root.querySelector(`[data-z-anchor="${id}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })
-    }))
-  }
-  return nav
+const LEVEL_COLORS = { high_intent: '#A23D2C', intervene: '#B8791B', watch: '#2F6F8F', unreached: '#6B7A72' }
+const LEVEL_NAMES = [['high_intent', '高意向'], ['intervene', '可介入'], ['watch', '待观察'], ['unreached', '未触达']]
+
+function sameSubject(a, b) {
+  return Boolean(a && b && a.subject_type === b.subject_type && Number(a.subject_id) === Number(b.subject_id))
 }
 
-function anchored(id, title, node) {
-  const wrap = make('section', 'stack')
-  wrap.dataset.zAnchor = id
-  wrap.append(make('h2', '', title))
-  wrap.append(node)
+function metric(name, value) {
+  const cell = make('div')
+  cell.append(make('small', '', name), make('strong', '', String(value ?? '—')))
+  return cell
+}
+
+function levelBadge(base) {
+  const chip = make('span', 'z-chip')
+  chip.style.borderLeft = '4px solid ' + (base.level_color || LEVEL_COLORS[base.level] || '#9a9a9a')
+  const text = base.subject_type === 'formal'
+    ? `正式学员${base.composite_score != null ? ' · 综合 ' + base.composite_score : ''}`
+    : `${base.level_label || '潜在学员'}${base.composite_score != null ? ' · 综合 ' + base.composite_score : ''}`
+  chip.textContent = text
+  return chip
+}
+
+function rosterPanel() {
+  const wrap = make('div', 'stack')
+  const head = make('div', 'spread')
+  head.append(make('h2', '', '学员名单'), btn('刷新', async () => { await refreshRoster(); render() }, 'soft'))
+  wrap.append(head)
+  const views = make('div', 'row')
+  for (const [id, text] of [['star', '星图'], ['list', '名单']]) {
+    const b = btn(text, async () => { draft.view = id; render() })
+    if (draft.view === id) b.classList.add('primary')
+    views.append(b)
+  }
+  wrap.append(views)
+  const kw = input('roster_kw', '姓名 / 联系方式 / 来源', draft.keyword)
+  kw.addEventListener('input', () => { draft.keyword = kw.value })
+  kw.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') { event.preventDefault(); (async () => { await refreshRoster(); render() })() }
+  })
+  wrap.append(row(kw, btn('搜索', async () => { draft.keyword = kw.value; await refreshRoster(); render() }, 'primary')))
+  const counts = draft.roster.counts || {}
+  const levelCounts = counts.by_level || {}
+  const legend = make('div', 'z-legend')
+  for (const [value, name] of [['', '全部'], ...LEVEL_NAMES]) {
+    const chip = btn(`${name} ${value ? (levelCounts[value] ?? 0) : (counts.total ?? draft.roster.total ?? 0)}`, async () => {
+      draft.levelFilter = draft.levelFilter === value ? '' : value
+      await refreshRoster(); render()
+    }, 'z-chip')
+    chip.classList.add('z-legend-item')
+    chip.style.borderLeft = '4px solid ' + (value ? LEVEL_COLORS[value] : '#9a9a9a')
+    if (draft.levelFilter === value) chip.classList.add('is-on')
+    chip.dataset.level = value || 'all'
+    legend.append(chip)
+  }
+  wrap.append(legend)
+  const claimSel = select('roster_claim', [['', '全部认领状态'], ['available', '可认领'], ['claimed', '已认领'], ['mine', '我的认领']], draft.claimFilter || '')
+  claimSel.addEventListener('change', async () => { draft.claimFilter = claimSel.value; await refreshRoster(); render() })
+  wrap.append(claimSel)
+  wrap.append(make('p', 'muted', `共 ${draft.roster.total ?? 0} 位学员 · 点击${draft.view === 'star' ? '亮点' : '名单'}查看档案`))
+  if (!draft.roster.items?.length) {
+    wrap.append(make('p', 'empty', '暂无符合条件的学员。'))
+    return wrap
+  }
+  wrap.append(draft.view === 'star' ? starField() : rosterList())
   return wrap
 }
 
-function moreTools() {
-  const wrap = make('section', 'stack')
-  wrap.dataset.zAnchor = 'tools'
-  wrap.append(make('h2', '', '更多工具'))
+function starField() {
+  const wrap = make('div', 'z-pool-map')
+  const items = draft.roster.items || []
+  items.forEach((item, index) => {
+    const angle = (index / Math.max(1, items.length)) * Math.PI * 2 + (index % 5) * 0.31
+    const ring = 0.16 + (((index * 37) % 100) / 100) * 0.4
+    const left = 50 + Math.cos(angle) * ring * 100
+    const top = 50 + Math.sin(angle) * ring * 100
+    const score = Number(item.composite_score) || 60
+    const size = 2.2 + Math.min(1.9, Math.max(0, score - 60) / 20)
+    const b = make('button', 'z-star')
+    b.type = 'button'
+    b.dataset.level = item.level || 'unreached'
+    b.dataset.subjectType = item.subject_type
+    b.dataset.subjectId = String(item.subject_id)
+    b.dataset.claim = item.claim_status === 'available' ? '' : (item.claim_status || '')
+    b.style.left = left.toFixed(1) + '%'
+    b.style.top = top.toFixed(1) + '%'
+    b.style.width = size.toFixed(2) + 'rem'
+    b.style.height = size.toFixed(2) + 'rem'
+    b.style.background = item.level_color || LEVEL_COLORS[item.level] || '#6B7A72'
+    b.textContent = String(item.name || '?').slice(0, 1)
+    b.title = `${item.name || '学员'} · ${item.level_label || ''}${item.composite_score != null ? ' · 综合 ' + item.composite_score : ''}${item.can_claim ? ' · 可认领' : ''}`
+    if (sameSubject(draft.subject, item)) b.classList.add('is-active')
+    b.addEventListener('click', () => { selectStudent(item) })
+    wrap.append(b)
+  })
+  if (!items.length) wrap.append(make('p', 'empty', '暂无亮点'))
+  return wrap
+}
+
+function rosterList() {
+  const wrap = make('div', 'z-roster-list')
+  for (const item of draft.roster.items || []) {
+    const b = make('button', 'z-roster-item')
+    b.type = 'button'
+    if (sameSubject(draft.subject, item)) b.classList.add('is-active')
+    const dot = make('span', 'z-dot')
+    dot.style.background = item.level_color || LEVEL_COLORS[item.level] || '#6B7A72'
+    const text = make('span', 'stack')
+    text.append(make('strong', '', `${item.name || '未命名'} · ${item.subject_type === 'formal' ? '正式' : '潜在'}`))
+    const meta = item.claim_status === 'available'
+      ? '可认领'
+      : (item.claimed_by_name ? '认领人 ' + item.claimed_by_name : (item.level_label || ''))
+    text.append(make('small', 'muted', `${item.level_label || ''}${meta ? ' · ' + meta : ''}`))
+    b.append(dot, text)
+    b.addEventListener('click', () => { selectStudent(item) })
+    wrap.append(b)
+  }
+  return wrap
+}
+
+function fieldGrid(fields) {
+  const grid = make('div', 'z-field-grid')
+  for (const f of fields || []) {
+    const cell = make('div', 'z-field-cell')
+    const value = f.value === null || f.value === undefined || f.value === ''
+      ? (f.missing ? '待补' : '—')
+      : (typeof f.value === 'object' ? JSON.stringify(f.value) : String(f.value))
+    cell.append(make('small', '', (f.label || f.field_key) + (f.locked ? ' · 已锁定' : '') + (f.needs_review ? ' · 待复核' : '')))
+    cell.append(make('span', '', value))
+    grid.append(cell)
+  }
+  return grid
+}
+
+function overviewTab() {
+  const data = draft.student || {}
+  const base = data.student || {}
+  const wrap = make('div', 'stack')
+  if (base.warnings?.length) {
+    wrap.append(make('p', 'notice', '提示：' + base.warnings.map(w => typeof w === 'string' ? w : (w.message || w.code || JSON.stringify(w))).join('；')))
+  }
+  const dims = base.dimensions || []
+  wrap.append(make('h3', '', `画像维度（${dims.length} 维）`))
+  for (const d of dims) {
+    const scorePct = Math.round(Math.max(0, Math.min(1, Number(d.score) || 0)) * 100)
+    const node = make('div', 'z-dim')
+    node.append(make('span', '', `${d.name || d.key}${d.volatile ? ' · 易变' : ''}${d.conflict ? ' · 冲突' : ''}`))
+    const bar = make('div', 'z-dim-bar')
+    const fill = make('i')
+    fill.style.width = scorePct + '%'
+    bar.append(fill)
+    node.append(bar)
+    node.append(make('span', '', d.score == null ? '待评估' : `${scorePct} 分`))
+    wrap.append(node)
+  }
+  const missing = base.missing_fields || []
+  wrap.append(make('h3', '', '待补字段'))
+  wrap.append(make('p', 'muted', missing.length ? missing.map(k => PROFILE_LABELS[k] || k).join('、') : '暂无缺失字段。'))
+  return wrap
+}
+
+function fieldsTab() {
+  const data = draft.student || {}
+  const fields = data.student?.fields || []
+  const wrap = make('div', 'stack')
+  wrap.append(make('p', 'muted', `共 ${fields.length} 个字段，待补 ${data.student?.missing_fields?.length ?? 0} 个。`))
+  wrap.append(fieldGrid(fields))
+  wrap.append(make('p', 'muted', '需要修改？点击上方「编辑画像字段」，提交后在弹窗中二次确认。'))
+  return wrap
+}
+
+function chatTab() {
+  const wrap = make('div', 'stack')
+  const log = draft.chat.log || []
+  const box = make('div', 'z-chat-log')
+  if (!log.length) {
+    box.append(make('p', 'empty', '直接说需求，例如：“帮这个学生看看新加坡本科怎么申”“还缺哪些信息，下一步怎么跟进”。'))
+  }
+  for (const msg of log) {
+    const bubble = make('div', 'z-chat-msg ' + (msg.role === 'user' ? 'user' : 'assistant'))
+    bubble.textContent = msg.content || ''
+    if (msg.error) bubble.append(make('p', 'danger', msg.error))
+    box.append(bubble)
+  }
+  wrap.append(box)
+  const textArea = area('chat_input', '输入你对这位学员的问题…（Ctrl+Enter 发送）', 3, draft.chat.input || '')
+  textArea.addEventListener('input', () => { draft.chat.input = textArea.value })
+  textArea.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); sendChat() }
+  })
+  wrap.append(textArea)
+  wrap.append(row(
+    btn(draft.chat.busy ? '辅导员思考中…' : '发送', () => sendChat(), 'primary'),
+    btn('清空对话', () => { draft.chat = { log: [], input: '', busy: false, suggestions: [] }; render() }),
+  ))
+  if (draft.chat.suggestions?.length) {
+    const sug = make('div', 'row')
+    for (const text of draft.chat.suggestions) {
+      sug.append(btn(text, () => { draft.chat.input = text; render() }, 'soft'))
+    }
+    wrap.append(sug)
+  }
+  return wrap
+}
+
+async function sendChat() {
+  const message = (draft.chat.input || '').trim()
+  if (!message || draft.chat.busy || !draft.subject) return
+  const history = (draft.chat.log || [])
+    .filter(m => m.role === 'user' || m.role === 'assistant')
+    .slice(-10)
+    .map(m => ({ role: m.role, content: m.content }))
+  draft.chat.log.push({ role: 'user', content: message })
+  draft.chat.input = ''
+  draft.chat.busy = true
+  render()
+  try {
+    const data = await ctx.api(`/api/zenan/students/${draft.subject.subject_type}/${draft.subject.subject_id}/chat`, {
+      body: { message, history, operator_id: Number(ctx.userId), operator_role: ctx.role },
+    })
+    draft.chat.log.push({ role: 'assistant', content: data?.reply || '（无回复）' })
+    draft.chat.suggestions = data?.suggestions || []
+  } catch (error) {
+    draft.chat.log.push({ role: 'assistant', content: '', error: safeMessage(error) })
+    say(safeMessage(error), true)
+  } finally {
+    draft.chat.busy = false
+    await refreshAfterWrite()
+    render()
+  }
+}
+
+async function refreshStudentReports() {
+  const subject = draft.subject
+  if (!subject) {
+    draft.studentReports = { total: 0, items: [] }
+    return
+  }
+  draft.studentReports = await ctx.api(
+    `/api/zenan/reports?subject_type=${subject.subject_type}&subject_id=${subject.subject_id}&limit=5`,
+  ) || { total: 0, items: [] }
+}
+
+function studentReportTab() {
+  const wrap = make('div', 'stack')
+  const data = draft.studentReports
+  wrap.append(row(
+    btn('刷新报告', async () => { await refreshStudentReports(); render() }),
+    btn('生成报告', () => openReportDialog(), 'primary'),
+  ))
+  if (!data) {
+    wrap.append(make('p', 'muted', '尚未加载报告。'))
+    return wrap
+  }
+  if (!data.items?.length) {
+    wrap.append(make('p', 'empty', '该学员暂无研判报告，点击「生成报告」。'))
+    return wrap
+  }
+  wrap.append(table(['编号', '产品线', '生成时间', '操作'], data.items.map(r => [
+    '#' + r.report_id, r.product_line || '—', r.create_time,
+    row(
+      btn('查看', async () => {
+        const detail = await ctx.api(`/api/zenan/reports/${r.report_id}`)
+        draft.reports.detail = detail
+        openDialog('研判报告 #' + r.report_id, reportDetailBlock(), async () => { draft.reports.detail = null; closeDialog(); render() })
+      }, 'soft'),
+      btn('导出', async () => {
+        await download('/api/zenan/reports/export', `report-${r.report_id}.xlsx`, {
+          body: {
+            subject_type: r.subject_type, subject_ids: [r.subject_id],
+            product_line: r.product_line || undefined, polish: false,
+            operator_id: Number(ctx.userId),
+          },
+        })
+      }),
+    ),
+  ])))
+  return wrap
+}
+
+function studentLeadTab() {
+  const data = draft.student || {}
+  const base = data.student || {}
+  const wrap = make('div', 'stack')
+  if (base.lead) {
+    wrap.append(leadCard(base.lead))
+    wrap.append(row(
+      btn('更新线索状态', () => openStatusDialog(), 'primary'),
+      btn('刷新档案', async () => { await refreshStudent(); render() }),
+    ))
+  } else if (base.claim?.can_claim) {
+    wrap.append(make('p', 'muted', '这个潜在学员还没有认领，认领后会生成一条跟进线索。'))
+    wrap.append(btn('认领到我的线索', async () => {
+      await openConfirm('potential.claim', { potential_id: Number(base.subject_id), owner_employee_id: Number(ctx.userId) }, '从学生中心认领')
+    }, 'primary'))
+  } else {
+    wrap.append(make('p', 'empty', '该学员暂无线索。'))
+  }
+  if (base.claim) {
+    const claimLabel = { claimed: '已认领', available: '可认领', formal: '正式档案' }[base.claim.claim_status] || base.claim.claim_status || '—'
+    wrap.append(kv([
+      ['认领状态', claimLabel],
+      ['认领人', base.claim.claimed_by_name || '—'],
+      ['认领时间', base.claim.claimed_at || '—'],
+      ['关联线索', base.claim.lead_id ? '#' + base.claim.lead_id : '—'],
+      ['不可认领原因', base.claim.claim_block_reason || '—'],
+    ]))
+  }
+  if (base.recommendation) {
+    wrap.append(recCard({ recommendation: base.recommendation, profile_source: 'student' }))
+  }
+  return wrap
+}
+
+function actionBar() {
+  const data = draft.student || {}
+  const base = data.student || {}
+  const actions = make('div', 'z-actions')
+  if (base.subject_type === 'potential' && base.claim?.can_claim) {
+    actions.append(btn('认领到我的线索', async () => {
+      await openConfirm('potential.claim', { potential_id: Number(base.subject_id), owner_employee_id: Number(ctx.userId) }, '从学生中心认领')
+    }, 'primary'))
+  }
+  actions.append(btn('快速录入', () => openIntakeDialog(), 'primary'))
+  if (base.can_edit) actions.append(btn('编辑画像字段', () => openFieldEditDialog()))
+  if (base.lead?.lead_id) actions.append(btn('更新线索状态', () => openStatusDialog()))
+  actions.append(btn('生成报告', () => openReportDialog(), 'primary'))
+  actions.append(btn('管理台', () => openManageDialog()))
+  return actions
+}
+
+function studentCard() {
+  const wrap = make('div', 'stack')
+  if (!draft.student) {
+    wrap.append(make('p', 'empty', draft.subject ? '正在加载学员档案…' : '从左侧星图或名单中选择一位学员。'))
+    return wrap
+  }
+  const data = draft.student
+  const base = data.student || {}
+  const head = make('div', 'spread')
+  const title = make('div', 'stack')
+  title.append(make('h2', '', `${base.name || '未命名学员'}`))
+  title.append(make('p', 'muted', `${base.subject_type === 'formal' ? '正式学员' : '潜在学员'} · ${base.contact_info || '—'} · 来源：${base.source_channel || '—'}`))
+  head.append(title, levelBadge(base))
+  wrap.append(head)
+  const metrics = make('div', 'z-metric')
+  const fields = base.fields || []
+  const filled = fields.filter(f => f.value !== null && f.value !== undefined && f.value !== '').length
+  metrics.append(metric('综合评分', base.composite_score ?? '—'))
+  metrics.append(metric('画像置信度', base.portrait_confidence != null ? Math.round(Number(base.portrait_confidence) * 100) + '%' : '—'))
+  metrics.append(metric('字段完整度', `${filled}/${fields.length || 22}`))
+  const claimText = base.subject_type === 'formal'
+    ? (base.claimed_by_name ? '负责人 ' + base.claimed_by_name : '—')
+    : (base.claim?.claim_status === 'claimed' ? (base.claim.claimed_by_name || '已认领') : (base.can_claim ? '可认领' : (base.claim?.claim_block_reason || '—')))
+  metrics.append(metric('认领状态', claimText))
+  wrap.append(metrics)
+  wrap.append(actionBar())
+  const tabs = make('div', 'z-tabs')
+  for (const [id, text] of [['overview', '总览'], ['fields', '画像字段'], ['chat', 'AI 顾问'], ['lead', '线索与推荐'], ['report', '研判报告']]) {
+    const b = btn(text, async () => {
+      draft.studentTab = id
+      if (id === 'report' && !draft.studentReports) {
+        try { await refreshStudentReports() } catch (error) { say(safeMessage(error), true) }
+      }
+      render()
+    }, 'soft')
+    b.setAttribute('aria-pressed', draft.studentTab === id ? 'true' : 'false')
+    tabs.append(b)
+  }
+  wrap.append(tabs)
+  const panel = make('div', 'stack')
+  if (draft.studentTab === 'fields') panel.append(fieldsTab())
+  else if (draft.studentTab === 'chat') panel.append(chatTab())
+  else if (draft.studentTab === 'lead') panel.append(studentLeadTab())
+  else if (draft.studentTab === 'report') panel.append(studentReportTab())
+  else panel.append(overviewTab())
+  wrap.append(panel)
+  return wrap
+}
+
+function studentCenter() {
+  const shell = make('div', 'z-shell')
+  const left = make('aside', 'z-left')
+  left.append(rosterPanel())
+  const right = make('section', 'z-right')
+  right.append(studentCard())
+  shell.append(left, right)
+  return shell
+}
+
+// ---------- 弹窗：快速录入 / 编辑字段 / 状态 / 报告 / 管理台 ----------
+
+function openIntakeDialog() {
+  const state = { text: '', file: null, payload: null, fields: {}, busy: false, error: '' }
+  const content = make('div', 'stack')
+  const redraw = () => drawIntake(state, redraw, content)
+  redraw()
+  openDialog('快速录入（录入 → 抽取确认 → 审计确认）', content, async () => { closeDialog(); render() })
+}
+
+function drawIntake(state, redraw, content) {
+  content.replaceChildren()
+  if (!state.payload) {
+    content.append(make('p', 'muted', '第 1 步：粘贴咨询记录或上传文本/简历（txt/md/docx/pdf），AI 抽取字段后再确认。'))
+    const textArea = area('intake_text', '粘贴咨询文本、简历要点或口述记录…', 6, state.text)
+    textArea.addEventListener('input', () => { state.text = textArea.value })
+    const fileInput = make('input')
+    fileInput.type = 'file'
+    fileInput.accept = '.txt,.md,.docx,.pdf'
+    fileInput.addEventListener('change', () => { state.file = fileInput.files?.[0] || null })
+    content.append(fieldRow('文本内容', textArea), fieldRow('或 上传文件（xlsx 请走管理台批量导入）', fileInput))
+    const run = async () => {
+      if (state.busy) return
+      state.busy = true; state.error = ''
+      try {
+        let data
+        if (state.file && !state.text.trim()) {
+          const form = new FormData()
+          form.append('file', state.file)
+          form.append('operator_id', String(ctx.userId))
+          form.append('operator_role', ctx.role)
+          data = await ctx.api('/api/zenan/students/quick-intake/file', { body: form })
+        } else {
+          if (!state.text.trim()) { state.error = '请输入文本，或选择一个文件。'; redraw(); return }
+          data = await ctx.api('/api/zenan/students/quick-intake/text', { body: {
+            content: state.text.trim(), operator_id: Number(ctx.userId), operator_role: ctx.role,
+          } })
+        }
+        state.payload = data || {}
+        state.fields = {}
+        for (const f of state.payload.fields || []) {
+          if (f.value !== null && f.value !== undefined && f.value !== '') state.fields[f.field_key] = f.value
+        }
+        redraw()
+      } catch (error) {
+        state.error = safeMessage(error)
+        redraw()
+      } finally {
+        state.busy = false
+      }
+    }
+    content.append(row(btn(state.busy ? '正在抽取…' : '抽取字段', run, 'primary'), btn('取消', async () => { closeDialog(); render() })))
+    if (state.error) content.append(make('p', 'danger', state.error))
+    return
+  }
+  const p = state.payload
+  content.append(make('p', 'muted', `第 2 步：核对抽取字段（可修改/补充）。来源记录 #${p.source_id}，仍缺 ${p.missing_fields?.length ?? 0} 个字段。`))
+  if (p.warnings?.length) content.append(make('p', 'notice', '提示：' + p.warnings.join('；')))
+  if (p.needs_review?.length) content.append(make('p', 'notice', '需复核字段：' + p.needs_review.join('、')))
+  const grid = make('div', 'z-intake-fields')
+  for (const field of p.fields || []) {
+    const cell = make('label', 'field')
+    cell.append(make('span', 'muted', field.label + (field.missing ? '（待补）' : '')))
+    const inp = make('input')
+    inp.type = 'text'
+    inp.value = state.fields[field.field_key] ?? ''
+    inp.placeholder = field.missing ? '待补充' : ''
+    inp.addEventListener('input', () => {
+      const v = inp.value.trim()
+      if (v) state.fields[field.field_key] = v
+      else delete state.fields[field.field_key]
+    })
+    cell.append(inp)
+    grid.append(cell)
+  }
+  content.append(grid)
+  const excerpt = make('details')
+  excerpt.append(make('summary', '', '查看原文摘要'))
+  excerpt.append(make('p', 'muted', p.text_excerpt || '—'))
+  content.append(excerpt)
+  content.append(row(
+    btn('返回修改文本/文件', () => { state.payload = null; state.fields = {}; state.error = ''; redraw() }),
+    btn('确认并写入画像', async () => {
+      if (!Object.keys(state.fields).length) { state.error = '至少保留一个字段后再确认。'; redraw(); return }
+      await openConfirm('student.intake.confirm', { source_id: p.source_id, fields: state.fields }, '快速录入确认')
+    }, 'primary'),
+  ))
+  if (state.error) content.append(make('p', 'danger', state.error))
+}
+
+function openFieldEditDialog() {
+  const data = draft.student || {}
+  const base = data.student || {}
+  const fields = base.fields || []
+  const original = {}
+  const values = {}
+  for (const f of fields) {
+    original[f.field_key] = f.value ?? ''
+    values[f.field_key] = f.value ?? ''
+  }
+  const content = make('div', 'stack')
+  content.append(make('p', 'muted', '修改或补充字段，留空表示不写入。提交后进入审计确认，执行后会追加人工锁证据。'))
+  const grid = make('div', 'z-intake-fields')
+  for (const f of fields) {
+    const cell = make('label', 'field')
+    cell.append(make('span', 'muted', (f.label || f.field_key) + (f.locked ? '（已锁定）' : '')))
+    const inp = make('input')
+    inp.type = 'text'
+    inp.value = values[f.field_key] ?? ''
+    inp.addEventListener('input', () => { values[f.field_key] = inp.value })
+    cell.append(inp)
+    grid.append(cell)
+  }
+  content.append(grid)
+  const errorBox = make('p', 'danger')
+  content.append(row(
+    btn('提交修改', async () => {
+      const changed = {}
+      for (const f of fields) {
+        const next = String(values[f.field_key] ?? '').trim()
+        const prev = String(original[f.field_key] ?? '').trim()
+        if (next !== prev) changed[f.field_key] = next
+      }
+      if (!Object.keys(changed).length) { errorBox.textContent = '没有字段发生变化。'; return }
+      errorBox.textContent = ''
+      await openConfirm('profile.fields.update', {
+        subject_type: base.subject_type, subject_id: Number(base.subject_id), fields: changed,
+      }, '人工补录/修改画像字段')
+    }, 'primary'),
+    btn('取消', async () => { closeDialog(); render() }),
+  ))
+  content.append(errorBox)
+  openDialog('编辑画像字段', content, async () => { closeDialog(); render() })
+}
+
+function openStatusDialog() {
+  const data = draft.student || {}
+  const lead = data.student?.lead || {}
+  if (!lead.lead_id) { say('该学员暂无线索，无法更新状态。', true); render(); return }
+  const content = make('div', 'stack')
+  content.append(kv([['线索', '#' + lead.lead_id], ['当前状态', label(STATUS_LABEL, lead.status)]]))
+  const statusSel = select('lead_status', ['new', 'contacting', 'qualified', 'signed', 'lost'].map(s => [s, label(STATUS_LABEL, s)]), lead.status || 'contacting')
+  const lost = input('lead_lost', '若标记为 lost，请填写流失原因')
+  const reason = input('lead_reason', '更新原因（会进入审计说明）')
+  content.append(fieldRow('目标状态', statusSel), fieldRow('流失原因', lost), fieldRow('更新原因', reason))
+  const errorBox = make('p', 'danger')
+  content.append(row(
+    btn('提交更新', async () => {
+      const params = { lead_id: Number(lead.lead_id), target_status: statusSel.value }
+      if (statusSel.value === 'lost') {
+        if (!lost.value.trim()) { errorBox.textContent = '标记 lost 需要填写流失原因。'; return }
+        params.lost_reason = lost.value.trim()
+      }
+      if (reason.value.trim()) params.reason = reason.value.trim()
+      errorBox.textContent = ''
+      await openConfirm('crm.lead.update_status', params, reason.value.trim() || '更新线索状态')
+    }, 'primary'),
+    btn('取消', async () => { closeDialog(); render() }),
+  ))
+  content.append(errorBox)
+  openDialog('更新线索状态', content, async () => { closeDialog(); render() })
+}
+
+function openReportDialog() {
+  const data = draft.student || {}
+  const base = data.student || {}
+  if (!base.subject_type || !base.subject_id) return
+  const rec = base.recommendation || {}
+  const lines = [...new Set([
+    ...(rec.recommendations || []).map(r => r.product_line),
+    ...(rec.other_products || []).map(r => (typeof r === 'string' ? r : r.product_line)),
+  ].filter(Boolean))]
+  const content = make('div', 'stack')
+  content.append(make('p', 'muted', `主体：${base.subject_type}:${base.subject_id} · ${base.name || ''}`))
+  const lineSel = select('report_line', [['', '自动匹配默认产品线'], ...lines.map(l => [l, l])], lines[0] || '')
+  const polish = make('input')
+  polish.type = 'checkbox'
+  polish.checked = true
+  content.append(row(fieldRow('产品线', lineSel), fieldRow('AI 润色', polish)))
+  const errorBox = make('p', 'danger')
+  content.append(row(
+    btn('生成报告并查看', async () => {
+      try {
+        const report = await ctx.api('/api/zenan/reports/generate', { body: {
+          subject_type: base.subject_type, subject_id: Number(base.subject_id),
+          product_line: lineSel.value || undefined, polish: polish.checked,
+          operator_id: Number(ctx.userId),
+        } })
+        draft.reports.detail = report
+        draft.studentReports = null
+        draft.studentTab = 'report'
+        say('报告已生成：#' + report.report_id)
+        await refreshStudentReports().catch(() => {})
+        render()
+        openDialog('研判报告 #' + report.report_id, reportDetailBlock(), async () => { draft.reports.detail = null; closeDialog(); render() })
+      } catch (error) {
+        errorBox.textContent = safeMessage(error)
+      }
+    }, 'primary'),
+    btn('取消', async () => { closeDialog(); render() }),
+  ))
+  content.append(errorBox)
+  openDialog('生成研判报告', content, async () => { closeDialog(); render() })
+}
+
+function openManageDialog() {
+  const content = make('div', 'stack')
   const tools = [
     ['batch', '批量任务（M1-10）', batchTab],
     ['review', '人工复核（M1-05）', reviewTab],
@@ -1535,9 +2239,9 @@ function moreTools() {
     const inner = make('div', 'stack')
     inner.append(fn())
     fold.append(inner)
-    wrap.append(fold)
+    content.append(fold)
   }
-  return wrap
+  openDialog('管理台（按需展开）', content, async () => { closeDialog(); render() })
 }
 
 function render() {
@@ -1550,14 +2254,8 @@ function render() {
   notice.dataset.zNotice = '1'
   notice.textContent = draft.notice?.text || ''
   if (draft.notice?.bad) notice.className = 'notice danger'
-  body.append(singleNav(), notice)
+  body.append(studentCenter(), notice)
   if (draft.error) { notice.textContent = draft.error; notice.className = 'notice danger' }
-  const card = confirmCard()
-  if (card) body.append(card)
-  body.append(poolSection())
-  body.append(anchored('leads', '线索与推荐', leadsTab()))
-  body.append(anchored('input', '信息录入与抽取', inputTab()))
-  body.append(moreTools())
   if (active) {
     const next = body.querySelector(`[data-keep="${CSS.escape(active)}"]`)
     next?.focus?.()
@@ -1566,7 +2264,7 @@ function render() {
 
 function boot() {
   const header = make('section', 'stack')
-  header.append(make('p', 'muted', '紫南客户运营 · 一页完成潜在客户池认领、线索研判、信息录入、批量任务、人工复核、报告导出、画像规则、写操作安全与合规统计。'))
+  header.append(make('p', 'muted', '紫南 · 学生中心：左侧挑选学员，右侧一站式查看画像、认领/修改（弹窗二次确认+审计）、线索与推荐、报告；批量/复核/规则/记录/统计收在「管理台」。'))
   const bodyNode = make('div', 'stack')
   bodyNode.dataset.zBody = '1'
   const holder = make('section', 'stack')
@@ -1598,6 +2296,12 @@ export function zenan(rootNode, context) {
     draft.reportsLoaded = false
     draft.l = { total: 0, items: [], limit: 12, offset: 0 }
     draft.query = ''; draft.status = ''
+    draft.view = 'star'
+    draft.roster = { total: 0, counts: null, items: [] }
+    draft.keyword = ''; draft.levelFilter = ''; draft.claimFilter = ''
+    draft.subject = null; draft.student = null; draft.studentTab = 'overview'
+    draft.chat = { log: [], input: '', busy: false, suggestions: [] }
+    draft.studentReports = null
   }
   boot()
 }

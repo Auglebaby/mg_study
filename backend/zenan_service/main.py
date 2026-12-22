@@ -32,6 +32,7 @@ from backend.zenan_service.routers.reviews import router as reviews_router  # no
 from backend.zenan_service.routers.recommendation import router as recommendation_router  # noqa: E402
 from backend.zenan_service.routers.reports import router as reports_router  # noqa: E402
 from backend.zenan_service.routers.sources import router as sources_router  # noqa: E402
+from backend.zenan_service.routers.students import router as students_router  # noqa: E402
 from backend.zenan_service.routers.stats import router as stats_router  # noqa: E402
 from backend.zenan_service.routers.write_ops import router as write_ops_router  # noqa: E402
 from backend.zenan_service.services.audit_dify_client import MockAuditClient  # noqa: E402
@@ -54,6 +55,7 @@ from backend.zenan_service.services.recommendation_service import Recommendation
 from backend.zenan_service.services.report_service import ReportService  # noqa: E402
 from backend.zenan_service.services.source_service import SourceService  # noqa: E402
 from backend.zenan_service.services.stats_service import StatsService  # noqa: E402
+from backend.zenan_service.services.student_service import StudentService  # noqa: E402
 from backend.zenan_service.services.write_ops_service import WriteOpsService  # noqa: E402
 
 
@@ -85,6 +87,7 @@ def create_app(
     batch_service: Optional[BatchService] = None,
     lead_service: Optional[LeadService] = None,
     pool_service: Optional[PoolService] = None,
+    student_service: Optional[StudentService] = None,
     profile_dimension_client=None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
@@ -155,6 +158,16 @@ def create_app(
             profile_dimension_client = DifyProfileDimensionClient(settings)
     if pool_service is None:
         pool_service = PoolService(settings, db, profile_evidence_service)
+    if student_service is None:
+        student_service = StudentService(
+            settings,
+            db,
+            source_service,
+            extraction_service,
+            profile_evidence_service,
+            recommendation_service,
+            pool_service,
+        )
     app.state.settings = settings
     app.state.audit_service = audit_service
     app.state.db = db
@@ -171,6 +184,7 @@ def create_app(
     app.state.batch_service = batch_service
     app.state.lead_service = lead_service
     app.state.pool_service = pool_service
+    app.state.student_service = student_service
     app.state.profile_dimension_client = profile_dimension_client
     # 所有业务路由统一校验俊钦 M0-05 登录态；/health 保持为无业务数据的探活接口。
     protected = [Depends(get_current_actor)]
@@ -189,6 +203,7 @@ def create_app(
     app.include_router(batch_router, dependencies=protected)
     app.include_router(leads_router, dependencies=protected)
     app.include_router(pool_router, dependencies=protected)
+    app.include_router(students_router, dependencies=protected)
 
     # M1-08 输出统一脱敏：所有 JSON 响应默认将手机号/邮箱/证件号等替换为掩码。
     # 明文揭示接口 /api/zenan/compliance/reveal 豁免（它自己负责角色/目的/授权校验与留痕）。
@@ -249,6 +264,7 @@ def create_app(
                 "batch_jobs": "enabled",
                 "leads": "enabled",
                 "potential_pool": "enabled",
+                "student_center": "enabled",
                 "llm_extract_mode": "mock" if settings.mock_base_services else "dify",
             },
         }

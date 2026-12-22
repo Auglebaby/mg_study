@@ -21,6 +21,7 @@ from backend.zenan_service.errors import (
 from backend.zenan_service.models import (
     CrmLead,
     CustomerProfile,
+    PotentialClaim,
     PotentialCustomerProfile,
     ProfileReview,
     ProfileRule,
@@ -66,8 +67,21 @@ def _check_write_permission(
     if subject_type == "potential":
         if role == "team_leader":
             return "角色 team_leader 允许修改潜在画像"
+        # m33054 决策：顾问直接面向学生，本人已认领的潜在画像允许修改画像字段
+        claim = session.execute(
+            select(PotentialClaim).where(
+                PotentialClaim.potential_id == row.id,
+                PotentialClaim.employee_id == operator.operator_id,
+            )
+        ).scalars().first()
+        if claim is not None and claim.status == "claimed":
+            return (
+                f"角色 employee 且为该潜在画像的认领人"
+                f"（operator_id={operator.operator_id}），允许修改潜在画像"
+            )
         raise PermissionDenied(
-            "权限不足：employee 不能修改潜在画像，仅 team_leader/manager/admin 可修改"
+            "权限不足：employee 仅可修改本人已认领的潜在画像，"
+            "或负责人为本人/team_leader/manager/admin 可修改"
         )
     # 正式画像：先看是否关联 crm_lead
     leads = session.execute(
@@ -286,6 +300,180 @@ class ProfileFieldUpdateAction(WriteAction):
             "field_key": field_key,
             "value": value,
             "evidence_id": evidence.id if evidence is not None else None,
+            "cache": cache,
+        }
+
+
+class ProfileFieldsUpdateAction(WriteAction):
+    action_id = "profile.fields.update"
+    module_name = "zenan"
+    title = "人工批量修改画像字段并锁定"
+    description = (
+        "一次性修改客户画像（潜在/正式）的多个标准字段值：逐字段写入 employee_verified 证据并加人工锁，"
+        "覆盖自动抽取值并重算画像/产品匹配缓存。只生成预览，必须用户确认且通过独立模型审计后才会写入。"
+    )
+    target_table = "profile_evidence"
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "subject_type": {
+                "type": "string",
+                "enum": ["potential", "formal"],
+                "description": "subject_type：potential=潜在画像，formal=正式画像",
+            },
+            "subject_id": {"type": "integer", "description": "画像主键"},
+            "fields": {
+                "type": "object",
+                "description": "要修改的字段字典：field_key → 新值（22 标准字段之一）",
+                "additionalProperties": True,
+            },
+        },
+        "required": ["subject_type", "subject_id", "fields"],
+        "additionalProperties": False,
+    }
+
+    def build_plan(
+        self,
+        session: Session,
+        params: dict[str, Any],
+        operator: OperatorContext,
+        ctx: ActionContext,
+    ) -> WritePlan:
+        params = dict(params or {})
+        subject_type = params.get("subject_type")
+        row = _load_subject_for_update(session, subject_type, params.get("subject_id"))
+        authorization = _check_write_permission(session, operator, subject_type, row)
+        if subject_type == "potential" and row.formal_profile_id:
+            raise ConflictError(
+                f"潜在画像 #{row.id} 已合并到正式画像 #{row.formal_profile_id}，请修改正式画像"
+            )
+
+        raw_fields = params.get("fields")
+        if not isinstance(raw_fields, dict) or not raw_fields:
+            raise ValidationFailed("参数 fields 必须是非空对象（字段名→新值）")
+
+        state = _load_subject_state(session, subject_type, int(row.id))
+        field_states = compute_field_states(
+            state["fields"],
+            state["evidence"],
+            source_type=state["default_source_type"],
+        )["fields"]
+
+        before: dict[str, Any] = {}
+        after: dict[str, Any] = {}
+        normalized_fields: dict[str, Any] = {}
+        labels: dict[str, str] = {}
+        warnings: list[str] = []
+        for field_key, raw_value in raw_fields.items():
+            if not isinstance(field_key, str) or field_key not in FIELD_ORDER:
+                raise ValidationFailed(
+                    "参数 fields 含非法字段：" + str(field_key) + "，可选值：" + "/".join(FIELD_ORDER)
+                )
+            normalized = normalize_field(field_key, raw_value)
+            if normalized is None:
+                # 空值表示本次不修改该字段，便于前端整表提交
+                continue
+            new_value = normalized[0]
+            current = field_states.get(field_key) or {}
+            old_value = current.get("value")
+            old_locked = bool(current.get("locked"))
+            if old_value == new_value and old_locked:
+                continue
+            before[field_key] = old_value
+            after[field_key] = new_value
+            normalized_fields[field_key] = new_value
+            labels[field_key] = _field_label(field_key)
+            if current.get("needs_review"):
+                warnings.append(
+                    f"字段「{_field_label(field_key)}」当前存在多个冲突来源，本次人工值将作为锁定值覆盖冲突"
+                )
+            if old_locked:
+                warnings.append(
+                    f"字段「{_field_label(field_key)}」此前已有人工锁定值，本次修改会解除旧锁定并写入新值"
+                )
+
+        if not normalized_fields:
+            raise ValidationFailed("没有需要修改的字段（新值与当前一致，或字段为空）")
+
+        changes = build_changes(before, after, labels)
+        changed_labels = "、".join(_field_label(key) for key in normalized_fields)
+        return WritePlan(
+            action_id=self.action_id,
+            module_name=self.module_name,
+            target_table=self.target_table,
+            target_id=str(row.id),
+            target_label=_subject_label(subject_type, row),
+            before=before,
+            after=after,
+            changes=changes,
+            summary=(
+                f"将{_subject_label(subject_type, row)}的 {changed_labels} "
+                f"修改为人工确认值并锁定"
+            ),
+            risk_level="high",
+            action_type="high_risk",
+            requires_reason=True,
+            reversible=False,
+            warnings=warnings,
+            scope=[
+                {
+                    "table": "profile_evidence",
+                    "target_id": f"{subject_type}:{row.id}",
+                    "purpose": (
+                        "逐字段追加 employee_verified 证据并加人工锁；"
+                        "如已有旧锁定值则将其标记 superseded"
+                    ),
+                },
+                {
+                    "table": (
+                        "potential_customer_profile"
+                        if subject_type == "potential"
+                        else "customer_profile"
+                    ),
+                    "target_id": str(row.id),
+                    "purpose": "按更新后的证据账本重算画像字段/维度/产品匹配并回写缓存字段",
+                },
+            ],
+            metadata={
+                "subject_type": subject_type,
+                "subject_id": int(row.id),
+                "fields": normalized_fields,
+                "request_id": ctx.request_id,
+                "permission_check": authorization,
+            },
+        )
+
+    def apply(self, session: Session, plan: WritePlan, operator: OperatorContext) -> dict[str, Any]:
+        subject_type = plan.metadata.get("subject_type")
+        subject_id = int(plan.metadata.get("subject_id"))
+        fields = dict(plan.metadata.get("fields") or {})
+        row = _load_subject_for_update(session, subject_type, subject_id)
+        if subject_type == "potential" and row.formal_profile_id:
+            raise ConflictError(
+                f"潜在画像 #{row.id} 已合并到正式画像 #{row.formal_profile_id}，请修改正式画像"
+            )
+        results: dict[str, Any] = {}
+        for field_key, value in fields.items():
+            evidence = append_manual_field_evidence(
+                session,
+                subject_type=subject_type,
+                subject_id=subject_id,
+                field_key=field_key,
+                value=value,
+                operator_id=operator.operator_id,
+                request_id=plan.metadata.get("request_id"),
+            )
+            results[field_key] = {
+                "value": value,
+                "evidence_id": evidence.id if evidence is not None else None,
+            }
+        cache = evaluate_and_write_cache(
+            session, subject_type, subject_id, operator_id=operator.operator_id
+        )
+        return {
+            "subject_type": subject_type,
+            "subject_id": subject_id,
+            "fields": results,
             "cache": cache,
         }
 

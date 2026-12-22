@@ -18,6 +18,7 @@
 14. **M3-02 意向客户查询**：按角色可见范围（admin/manager 全部、team_leader 同部门、employee 本人）查询线索列表/详情/字段字典，支持常规条件筛选与自然语言查询（手机号/姓名/状态/国家/我的客户/按最近跟进），详情聚合画像摘要、最新报告、跟进记录与状态历史。
 15. **M3-03 状态更新与历史**：`crm.lead.update_status` 写操作，严格状态机 `new→contacting→qualified→signed`（任意非终态→lost，流失必填原因、终态不可改），高风险流转必填业务理由；角色/归属校验；每次变化经网关留痕，可查完整状态历史（含 create 事件）。
 16. **潜在客户池与认领**：`GET /api/zenan/pool` 返回全池画像（42 条真实数据）与级别计数、认领状态；`GET /api/zenan/pool/{potential_id}` 返回学员信息、证据字段、维度分值、关联线索与认领记录；顾问通过 M3-12 写操作 `potential.claim` 认领，执行时生成归属本人的 `crm_lead` 并写入 `potential_claim`（重复认领 / 已被认领 → 409；同名/同联系方式线索只告警不阻断）。
+17. **学生中心（一站式工作台）**：`GET /api/zenan/students` 名单（潜在画像 + 可见正式学员，星图/名单同一数据源）、`GET /api/zenan/students/{subject_type}/{subject_id}` 档案聚合（字段/维度/推荐）、`POST /api/zenan/students/{subject_type}/{subject_id}/chat` AI 顾问对话、`POST /api/zenan/students/quick-intake/text|file` 快速录入只生成草稿；确认写入走写操作 `student.intake.confirm`（弹窗二次确认+审计后落 `customer_source`/`profile_evidence`/画像缓存并自动认领）；画像字段编辑走 `profile.fields.update`（批量、加人工锁）。前端把潜在池、线索、录入、复核、报告、规则、统计整合进单页 + 弹窗确认，详情见使用说明 v2。
 
 > 面向使用者的操作说明：
 > - 2026-12-19 合流联调修复：[docs/模块功能使用说明/zenan_合流联调修复_使用说明.md](../../docs/模块功能使用说明/zenan_合流联调修复_使用说明.md)（鉴权、CORS、俊杰审计、SQL/seed 修复以此为准；下文若有早期 Dify 审计/无鉴权/直写 `ai_audit_log` 表述，均以本说明和该文档为准）
@@ -369,7 +370,24 @@
 - 认领写入走 M3-12 网关：`action_id="potential.claim"`，`params={"potential_id": <id>}`（员工 `owner_employee_id` 只能是自己）。确认成功后 `result` 含 `claim_id`、`lead_id`、`receipt_no`（`RL-xxxxxx`）、`potential_id`、`status`、`owner_employee_id`、`customer_name`、`created_at`。
 - 员工可见全池亮点，但 `claim_status=available` 才能认领；被他人认领 / 已有未合并线索 → 4090 Conflict；认领会在 `crm_lead` 新建 `status=new` 的线索，画像备注写 `remark`。
 - 建表：`sql/zenan_ddl.sql` 里的 `potential_claim` 已在联调库 `education_service_demo` 建好；其他环境需先执行该 DDL。
-- 前端入口：`frontend/junqin_web/workbench/zenan.js` 单页工作台的「潜在客户池」星图（颜色=级别、大小=综合分），点击亮点看详情并认领。
+- 前端入口：`frontend/junqin_web/workbench/zenan.js` 学生中心单页——左栏「学员名单」（星图/名单切换，颜色=级别、大小=综合分），右栏学员档案与操作按钮；确认/审计/报告都用弹窗。
+
+## 接口：学生中心（一站式工作台）
+
+前缀 `/api/zenan/students`（`operator_role` 限 `admin/manager/team_leader/employee`，`student` 被拒 400/4001）：
+
+| 接口 | 方法 | 作用 |
+| --- | --- | --- |
+| `/meta` | GET | 字段分组/标签/学历枚举等表单元信息 |
+| `` | GET | 学员名单（潜在画像 + 可见正式学员）：`keyword`、`level`、`claim`、`operator_id`、`operator_role`、`limit`（≤200）；返回 `total`、`counts`、`items`（含 `subject_type/subject_id/potential_id/customer_name/contact_info(已脱敏)/threshold_level/level_label/composite_score/claim_status/claim_block_reason/claimed_by/claimed_by_name/claimed_at/claim_id/lead_id/lead_status`） |
+| `/{subject_type}/{subject_id}` | GET | 档案聚合：`subject_type` ∈ `potential/formal`；返回 `student`（`can_edit`、`fields`、`missing_fields`、`dimensions`、`portrait_confidence`、`warnings`）+ `recommendation` |
+| `/{subject_type}/{subject_id}/chat` | POST | AI 顾问（紫南辅导员）对话：`{operator_id, operator_role, message, history:[{role,content}]}` |
+| `/quick-intake/text` | POST | 快速录入文本：`{content, operator_id, operator_role, source_channel?}`；只保存抽取草稿并返回 `source_id/fields/missing_fields/ambiguous_fields/warnings/needs_review/meta` |
+| `/quick-intake/file` | POST | 快速录入文件（multipart）：`file`（txt/md/docx/pdf）、`operator_id`、`operator_role`、`source_channel?`；同上返回草稿 |
+
+- 快速录入确认写入走 M3-12：`action_id="student.intake.confirm"`，`params={"source_id": <id>, "fields": {field_key: 值}}`；`apply` 写回来源 `parse_result`、追加证据（人工改动字段加锁）并重算画像缓存。
+- 画像字段编辑走 `profile.fields.update`（`params={"subject_type","subject_id","fields":{field_key:值}}`，高风险、需 reason）；旧的单字段动作 `profile.field.update` 仍保留。
+- 前端入口：`frontend/junqin_web/workbench/zenan.js` 学生中心单页（左栏名单星图/列表、右栏档案 5 个标签页、顶部 快速录入/更新线索状态/认领学员/生成报告/管理台；所有二次确认与审计结果为弹窗）。
 
 其他接口：`GET /health` 是唯一公开接口，返回 `{"code":0,"message":"ok","data":{"status":"ok","service":"zenan_service","version":"0.1.0","audit_mode":"mock|junjie","audit_required":true,"auth_required":true,"...各模块":"enabled"}}`；其余所有业务接口都要求 `X-Session-Token`。认证开启时请求体/查询参数自报的 `operator_id`、`operator_role` 会被可信 identity 覆盖；合规审计日志查询的 `operator_id` 只作为被审计人筛选条件，调用人角色取登录 identity。
 
