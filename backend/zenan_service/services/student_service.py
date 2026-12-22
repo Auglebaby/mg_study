@@ -745,6 +745,57 @@ class StudentService:
                 missing.append(key)
         return items, missing
 
+    def _merge_profile_fallback(
+        self,
+        subject_type: str,
+        subject_id: int,
+        base: dict[str, Any],
+        fields: list[dict[str, Any]],
+        missing: list[str],
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """画像主体表本身已有的姓名/联系方式/来源，回填到字段视图。
+
+        历史种子数据与导入数据往往只有画像表字段、没有 profile_evidence 明细，
+        仅看证据会导致画像字段里姓名/手机号永远显示“待补”。这里只做展示层回填，
+        不改动画像研判结果；正式学员的 background_info 中可直接映射的标准字段也一并回填。
+        """
+        fallback: dict[str, Any] = {}
+        name = str(base.get("name") or "").strip()
+        if name:
+            fallback["name"] = name
+        contact = str(base.get("contact_info") or "").strip()
+        if contact:
+            if "@" in contact:
+                fallback["email"] = contact
+            elif any(ch.isdigit() for ch in contact):
+                fallback["phone"] = contact
+        if base.get("source_channel"):
+            fallback["source_channel"] = base.get("source_channel")
+        if subject_type == "formal":
+            with self.db.session() as session:
+                row = session.get(CustomerProfile, int(subject_id))
+                background = getattr(row, "background_info", None) if row is not None else None
+            if isinstance(background, dict):
+                for key, value in background.items():
+                    if key in FIELD_ORDER and key not in fallback and not _is_empty(value):
+                        fallback[key] = value
+        if not fallback:
+            return fields, missing
+        missing_set = set(missing)
+        for item in fields:
+            key = item.get("field_key")
+            if item.get("missing") and key in fallback and not _is_empty(fallback[key]):
+                item["value"] = fallback[key]
+                item["missing"] = False
+                item["source"] = "profile"
+                missing_set.discard(key)
+        order = {key: index for index, key in enumerate(FIELD_ORDER)}
+        ordered_missing = sorted(
+            (key for key in missing_set),
+            key=lambda key: (order.get(key, len(order)), key),
+        )
+        return fields, ordered_missing
+
     def get_student(
         self,
         subject_type: str,
@@ -786,6 +837,7 @@ class StudentService:
             record_snapshot=False,
         )
         fields, missing = self._evaluation_fields(evaluation)
+        fields, missing = self._merge_profile_fallback(subject_type, sid, base, fields, missing)
         dimensions = []
         for dim in evaluation.get("dimensions") or []:
             dimensions.append(

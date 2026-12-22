@@ -286,3 +286,25 @@ def test_get_student_validates_subject(client):
         params={"operator_id": 4, "operator_role": "employee"},
     )
     assert r2.status_code == 404
+
+
+def test_student_detail_backfills_name_and_contact_from_profile(client):
+    c, app = client
+    seed_user(app)
+    potential_id = seed_potential(app)
+    r = c.get(
+        f"/api/zenan/students/potential/{potential_id}",
+        params={"operator_id": 4, "operator_role": "employee"},
+    )
+    assert r.status_code == 200, r.text
+    student = r.json()["data"]["student"]
+    fields = {item["field_key"]: item for item in student["fields"]}
+    # 没有 profile_evidence 记录时，也要从画像主体回填姓名/联系方式/来源
+    assert fields["name"]["value"] == "林知远"
+    assert fields["name"]["missing"] is False
+    assert fields["name"].get("source") == "profile"
+    assert fields["phone"]["value"]
+    assert fields["phone"]["missing"] is False
+    assert fields["source_channel"]["value"] == "customer_agent"
+    assert "name" not in student["missing_fields"]
+    assert "phone" not in student["missing_fields"]

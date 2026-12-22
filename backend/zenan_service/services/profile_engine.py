@@ -24,7 +24,7 @@ from backend.zenan_service.services.profile_dimensions import (
     SOURCE_PRIORS,
     VOLATILE_FIELDS,
 )
-from backend.zenan_service.services.profile_fields import is_same_value, normalize_field
+from backend.zenan_service.services.profile_fields import FIELD_LABELS, is_same_value, normalize_field
 
 SUPPORTED_OPS = {"eq", "in", "between", "gte", "lte"}
 ELIGIBILITY_LABELS = {
@@ -1031,7 +1031,7 @@ def evaluate_eligibility(rule_content: Any, field_state: dict[str, dict]) -> dic
             "label": ELIGIBILITY_LABELS["needs_info"],
             "tracks": tracks_out,
             "missing_fields": missing,
-            "reasons": ["待补充字段：" + "、".join(missing)],
+            "reasons": ["待补充字段：" + "、".join(FIELD_LABELS.get(f, [f])[0] for f in missing)],
             "rule_errors": [],
         }
     return {

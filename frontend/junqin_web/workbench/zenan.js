@@ -325,6 +325,7 @@ async function selectStudent(subject) {
   draft.subject = { subject_type: subject.subject_type, subject_id: Number(subject.subject_id) }
   draft.student = null
   draft.studentTab = 'overview'
+  draft.studentReports = null
   draft.chat = { log: [], input: '', busy: false, suggestions: [] }
   await refreshStudent().catch(() => { draft.student = null; draft.error = '学生档案加载失败' })
   render()
@@ -646,9 +647,9 @@ function closeDialog() {
   dialogNode = null
 }
 
-function openDialog(title, content, closeHandler) {
+function openDialog(title, content, closeHandler, options = {}) {
   closeDialog()
-  const dlg = make('dialog', 'z-dialog')
+  const dlg = make('dialog', 'z-dialog' + (options.wide ? ' is-wide' : ''))
   const stack = make('div', 'stack')
   const head = make('div', 'spread')
   const closeBtn = btn('关闭', async () => {
@@ -1362,43 +1363,204 @@ function reviewTab() {
 
 // ---------- 报告与导出 ----------
 
+function richText(value) {
+  const box = make('div', 'z-rich')
+  for (const rawLine of String(value || '').split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    if (/^[-*·•]\s+/.test(line)) {
+      let ul = box.lastElementChild
+      if (!ul || ul.tagName !== 'UL') { ul = make('ul'); box.append(ul) }
+      ul.append(make('li', '', line.replace(/^[-*·•]\s+/, '')))
+    } else if (/^\d+[.、)）]\s*/.test(line)) {
+      let ol = box.lastElementChild
+      if (!ol || ol.tagName !== 'OL') { ol = make('ol'); box.append(ol) }
+      ol.append(make('li', '', line.replace(/^\d+[.、)）]\s*/, '')))
+    } else {
+      box.append(make('p', '', line))
+    }
+  }
+  return box
+}
+
+function reportValueText(value) {
+  if (value === null || value === undefined || value === '') return '—'
+  if (typeof value === 'object') return JSON.stringify(value, null, 0)
+  return String(value)
+}
+
 function reportDetailBlock() {
-  const detail = draft.reports.detail
-  const wrap = make('section', 'stack')
-  wrap.append(make('h4', '', `报告 #${detail.report_id}`))
-  wrap.append(kv([
-    ['主体', detail.subject_type + ':' + detail.subject_id], ['产品线', detail.product_line],
-    ['规则', detail.rule_id ? '#' + detail.rule_id : '—'], ['生成方式', detail.llm_mode],
-    ['生成人', detail.generated_by], ['生成时间', detail.create_time],
-  ]))
+  const detail = draft.reports.detail || {}
   const report = detail.report || {}
-  const narrative = report.narrative || {}
-  if (narrative.summary) wrap.append(make('p', '', narrative.summary))
-  for (const section of narrative.sections || []) {
-    wrap.append(make('h5', '', section.title || ''))
-    wrap.append(make('p', '', section.content || ''))
-  }
   const res = report.result || {}
-  wrap.append(kv([
-    ['资格结论', res.eligibility_label || label(STATUS_LABEL, res.eligibility) || '—'],
-    ['匹配度', res.match_score != null ? `${res.match_score}（${res.match_label || '—'}）` : '—'],
-  ]))
-  if (res.matched_tracks?.length) {
-    wrap.append(make('h5', '', '命中通道'))
-    wrap.append(table(['通道', '学制', '命中原因'], res.matched_tracks.map(t => [
-      t.track_name || t.track_id, t.duration || '—', (t.reasons || []).join('；'),
-    ])))
+  const narrative = report.narrative || {}
+  const subject = report.subject || {}
+  const product = report.product || {}
+  const tracks = res.matched_tracks || []
+  const reasons = res.reasons || []
+  const missing = res.missing_info || []
+  const questions = res.next_questions || report.next_questions || []
+  const evidence = Array.isArray(report.evidence) ? report.evidence : []
+  const verdictLabel = res.eligibility_label || res.eligibility || '—'
+  const verdictClass = res.eligibility === 'matched' ? 'is-good'
+    : (res.eligibility === 'not_matched' ? 'is-bad' : 'is-warn')
+  const wrap = make('article', 'z-report')
+
+  const head = make('header', 'z-report-head')
+  const titleBox = make('div', 'stack z-report-titlebox')
+  titleBox.append(make('p', 'z-report-eyebrow', `研判报告 #${detail.report_id ?? '—'}${report.report_version ? ' · ' + report.report_version : ''}`))
+  titleBox.append(make('h3', 'z-report-title', subject.customer_name || '未命名客户'))
+  const metaBits = [
+    subject.subject_type_label || (detail.subject_type === 'formal' ? '正式学员' : '潜在学员'),
+    product.short_name || product.country || detail.product_line,
+    subject.contact_info,
+  ].filter(Boolean)
+  if (metaBits.length) titleBox.append(make('p', 'muted', metaBits.join(' · ')))
+  const metaLine = [
+    detail.generated_at || report.generated_at || detail.create_time,
+    detail.generated_by ? '生成人 ' + detail.generated_by : '',
+    detail.llm_mode ? '生成方式 ' + detail.llm_mode : '',
+  ].filter(Boolean)
+  if (metaLine.length) titleBox.append(make('p', 'z-report-meta', metaLine.join(' · ')))
+  const verdict = make('span', 'z-report-verdict ' + verdictClass, verdictLabel)
+  head.append(titleBox, verdict)
+  wrap.append(head)
+
+  const score = Number(res.match_score)
+  const hasScore = res.match_score !== null && res.match_score !== undefined && Number.isFinite(score)
+  const metrics = make('div', 'z-report-metrics')
+  const scoreCard = make('div', 'z-report-metric')
+  scoreCard.append(make('small', '', '匹配度'))
+  scoreCard.append(make('strong', '', hasScore ? `${Math.round(score)} 分` : '—'))
+  if (hasScore) {
+    const bar = make('div', 'z-scorebar')
+    const fill = make('i')
+    fill.style.width = Math.max(0, Math.min(100, score)) + '%'
+    bar.append(fill)
+    scoreCard.append(bar)
   }
-  if (res.reasons?.length) wrap.append(make('p', '', '推荐依据：' + res.reasons.join('；')))
-  if (res.missing_info?.length) wrap.append(make('p', 'muted', '缺失信息：' + res.missing_info.join('、')))
-  if ((res.next_questions || report.next_questions || []).length) {
-    const ul = make('ul')
-    for (const q of (res.next_questions || report.next_questions)) ul.append(make('li', '', q))
-    wrap.append(make('h5', '', '下一步建议'), ul)
+  if (res.match_label) scoreCard.append(make('span', 'muted', res.match_label))
+  metrics.append(scoreCard)
+  const rule = res.rule || {}
+  const ruleCard = make('div', 'z-report-metric')
+  ruleCard.append(make('small', '', '适配规则'))
+  ruleCard.append(make('strong', '', rule.rule_name || '—'))
+  ruleCard.append(make('span', 'muted', rule.rule_version ? String(rule.rule_version) : (rule.rule_id ? '规则 #' + rule.rule_id : '—')))
+  metrics.append(ruleCard)
+  const countCard = (name, value, note) => {
+    const card = make('div', 'z-report-metric')
+    card.append(make('small', '', name))
+    card.append(make('strong', '', String(value)))
+    if (note) card.append(make('span', 'muted', note))
+    return card
   }
-  if (report.disclaimer) wrap.append(make('p', 'muted', report.disclaimer))
+  metrics.append(countCard('命中通道', tracks.length, tracks.length ? '已通过硬条件' : '暂无命中'))
+  metrics.append(countCard('支撑证据', evidence.length, evidence.length ? '来自画像证据库' : '暂无证据'))
+  wrap.append(metrics)
+
+  if (narrative.summary) {
+    const sum = make('section', 'z-report-summary')
+    sum.append(make('h4', '', '结论摘要'))
+    sum.append(make('p', '', narrative.summary))
+    wrap.append(sum)
+  }
+
+  const grid = make('div', 'z-report-grid')
+  const leftCol = make('div', 'stack')
+  if ((narrative.sections || []).length) {
+    const sectionCard = make('section', 'z-report-card')
+    sectionCard.append(make('h4', '', '详细解读'))
+    for (const section of narrative.sections) {
+      const block = make('div', 'z-rich-block')
+      if (section.title) block.append(make('strong', '', section.title))
+      block.append(richText(section.content))
+      sectionCard.append(block)
+    }
+    leftCol.append(sectionCard)
+  }
+  if (tracks.length) {
+    const trackCard = make('section', 'z-report-card')
+    trackCard.append(make('h4', '', `命中培养通道（${tracks.length}）`))
+    const list = make('div', 'z-track-grid')
+    for (const track of tracks) {
+      const card = make('div', 'z-track-card')
+      const th = make('div', 'z-track-head')
+      th.append(make('strong', '', track.track_name || track.track_id || '未命名通道'))
+      if (track.duration) th.append(make('span', 'z-chip', String(track.duration)))
+      card.append(th)
+      if ((track.sub_projects || []).length) {
+        const tags = make('div', 'z-tags')
+        for (const sub of track.sub_projects) {
+          const label = typeof sub === 'string' ? sub : `${sub.name || ''}${sub.duration ? '（' + sub.duration + '）' : ''}`
+          tags.append(make('span', 'z-tag', label))
+        }
+        card.append(tags)
+      }
+      if ((track.reasons || []).length) {
+        const ul = make('ul')
+        for (const reason of track.reasons) ul.append(make('li', '', reason))
+        card.append(ul)
+      }
+      list.append(card)
+    }
+    trackCard.append(list)
+    leftCol.append(trackCard)
+  }
+  if (reasons.length && !narrative.summary) {
+    const rc = make('section', 'z-report-card')
+    rc.append(make('h4', '', '推荐依据'))
+    const ul = make('ul', 'z-report-list')
+    for (const reason of reasons) ul.append(make('li', '', reason))
+    rc.append(ul)
+    leftCol.append(rc)
+  }
+  const rightCol = make('div', 'stack')
+  if (missing.length) {
+    const mc = make('section', 'z-report-card')
+    mc.append(make('h4', '', `待补信息（${missing.length}）`))
+    const tags = make('div', 'z-tags')
+    for (const item of missing) tags.append(make('span', 'z-tag is-warn', item))
+    mc.append(tags)
+    rightCol.append(mc)
+  }
+  if (questions.length) {
+    const qc = make('section', 'z-report-card')
+    qc.append(make('h4', '', '下一步建议'))
+    const ol = make('ol', 'z-report-list')
+    for (const q of questions) ol.append(make('li', '', q))
+    qc.append(ol)
+    rightCol.append(qc)
+  }
+  if (product.overview) {
+    const pc = make('section', 'z-report-card')
+    pc.append(make('h4', '', '产品概览'))
+    pc.append(make('strong', '', [product.short_name, product.country].filter(Boolean).join(' · ') || detail.product_line || ''))
+    pc.append(richText(product.overview))
+    rightCol.append(pc)
+  }
+  if (leftCol.childElementCount || rightCol.childElementCount) {
+    grid.append(leftCol, rightCol)
+    wrap.append(grid)
+  }
+  if (evidence.length) {
+    const evDetails = make('details', 'z-report-evidence')
+    evDetails.append(make('summary', '', `支撑证据（${evidence.length} 条）`))
+    const evList = make('div', 'z-evidence-list')
+    for (const ev of evidence) {
+      const item = make('div', 'z-evidence-item')
+      const value = reportValueText(ev.value)
+      item.append(make('strong', '', `${ev.field_label || ev.field || '字段'}：${value.length > 120 ? value.slice(0, 120) + '…' : value}`))
+      const src = [ev.source_type, ev.source_ref ? '#' + ev.source_ref : '', ev.observed_at ? String(ev.observed_at).replace('T', ' ') : ''].filter(Boolean).join(' · ')
+      if (src) item.append(make('small', '', src))
+      if (ev.raw_text) item.append(make('small', '', '原文：' + String(ev.raw_text).slice(0, 150)))
+      evList.append(item)
+    }
+    evDetails.append(evList)
+    wrap.append(evDetails)
+  }
+  if (report.disclaimer) wrap.append(make('p', 'z-report-disclaimer', report.disclaimer))
   const raw = make('details')
-  raw.append(make('summary', '', '查看原始 JSON'))
+  raw.append(make('summary', '', '查看原始 JSON 数据'))
   raw.append(make('pre', 'muted', JSON.stringify(report, null, 2)))
   wrap.append(raw)
   wrap.append(row(
@@ -1693,13 +1855,15 @@ function rosterPanel() {
 function starField() {
   const wrap = make('div', 'z-pool-map')
   const items = draft.roster.items || []
+  const golden = 2.399963229728653
   items.forEach((item, index) => {
-    const angle = (index / Math.max(1, items.length)) * Math.PI * 2 + (index % 5) * 0.31
-    const ring = 0.16 + (((index * 37) % 100) / 100) * 0.4
-    const left = 50 + Math.cos(angle) * ring * 100
-    const top = 50 + Math.sin(angle) * ring * 100
+    const spread = Math.sqrt((index + 0.5) / Math.max(1, items.length))
+    const ring = 0.16 + spread * 0.34
+    const angle = index * golden
+    const left = 50 + Math.cos(angle) * ring * 82
+    const top = 50 + Math.sin(angle) * ring * 82
     const score = Number(item.composite_score) || 60
-    const size = 2.2 + Math.min(1.9, Math.max(0, score - 60) / 20)
+    const size = 2.4 + Math.min(2.6, Math.max(0, score - 40) / 24)
     const b = make('button', 'z-star')
     b.type = 'button'
     b.dataset.level = item.level || 'unreached'
@@ -1749,7 +1913,7 @@ function fieldGrid(fields) {
     const value = f.value === null || f.value === undefined || f.value === ''
       ? (f.missing ? '待补' : '—')
       : (typeof f.value === 'object' ? JSON.stringify(f.value) : String(f.value))
-    cell.append(make('small', '', (f.label || f.field_key) + (f.locked ? ' · 已锁定' : '') + (f.needs_review ? ' · 待复核' : '')))
+    cell.append(make('small', '', (f.label || f.field_key) + (f.locked ? ' · 已锁定' : '') + (f.needs_review ? ' · 待复核' : '') + (f.source === 'profile' ? ' · 来自档案' : '')))
     cell.append(make('span', '', value))
     grid.append(cell)
   }
@@ -1886,7 +2050,7 @@ function studentReportTab() {
       btn('查看', async () => {
         const detail = await ctx.api(`/api/zenan/reports/${r.report_id}`)
         draft.reports.detail = detail
-        openDialog('研判报告 #' + r.report_id, reportDetailBlock(), async () => { draft.reports.detail = null; closeDialog(); render() })
+        openDialog('研判报告 #' + r.report_id, reportDetailBlock(), async () => { draft.reports.detail = null; closeDialog(); render() }, { wide: true })
       }, 'soft'),
       btn('导出', async () => {
         await download('/api/zenan/reports/export', `report-${r.report_id}.xlsx`, {
@@ -2003,7 +2167,7 @@ function studentCard() {
 }
 
 function studentCenter() {
-  const shell = make('div', 'z-shell')
+  const shell = make('div', 'z-shell' + (draft.view === 'star' ? ' is-star' : ''))
   const left = make('aside', 'z-left')
   left.append(rosterPanel())
   const right = make('section', 'z-right')
@@ -2206,7 +2370,7 @@ function openReportDialog() {
         say('报告已生成：#' + report.report_id)
         await refreshStudentReports().catch(() => {})
         render()
-        openDialog('研判报告 #' + report.report_id, reportDetailBlock(), async () => { draft.reports.detail = null; closeDialog(); render() })
+        openDialog('研判报告 #' + report.report_id, reportDetailBlock(), async () => { draft.reports.detail = null; closeDialog(); render() }, { wide: true })
       } catch (error) {
         errorBox.textContent = safeMessage(error)
       }
