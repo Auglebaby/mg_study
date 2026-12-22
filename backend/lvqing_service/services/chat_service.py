@@ -25,6 +25,7 @@ from ..utils import (
 )
 from .event_service import EventService, phone_or_email
 from .customer_service_dify import CustomerDifyError, CustomerServiceDify
+from .conversation_memory import memory_request_kind, recall
 from .external import ExternalClients
 from .handoff_service import HandoffService
 from .intent_service import CUSTOMER_INTENTS, classify, split_multi_intents
@@ -423,6 +424,7 @@ class ChatService:
                     content=mask_text(user_text),
                     intent_code=intent_code,
                     response_time_ms=elapsed_ms,
+                    create_time=now,
                 )
             )
             db.add(
@@ -433,6 +435,7 @@ class ChatService:
                     intent_code=intent_code,
                     tokens_used=tokens,
                     response_time_ms=elapsed_ms,
+                    create_time=now,
                 )
             )
             db.commit()
@@ -1098,6 +1101,23 @@ class ChatService:
         with self._lock:
             # Identity is request-scoped. A previous employee login must never leak into a guest turn.
             state["operator_context"] = dict(operator_context) if operator_context else None
+            memory_kind = memory_request_kind(message)
+            if memory_kind:
+                reply = recall(db, session_id, memory_kind)
+                self._push_history(state, "user", message)
+                classification = {
+                    "primary": "conversation_memory",
+                    "intent_codes": ["conversation_memory"],
+                    "intents": [{"intent": "conversation_memory", "label": "会话回顾", "confidence": 1.0}],
+                    "resolved": message,
+                    "confidence": 1.0,
+                    "is_multi": False,
+                }
+                return self._finish(
+                    db, state, message,
+                    {"reply": reply, "tokens": 0},
+                    "conversation_memory", classification, started,
+                )
             state["slots"] = extract_slots(message, state["slots"])
             continuation_item = None
             has_priority_pending_action = bool(

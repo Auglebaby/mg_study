@@ -8,6 +8,7 @@
   var channel = ["web", "h5", "wecom", "wechat_official_account", "mini_program"].includes(params.get("channel"))
     ? params.get("channel") : "web";
   var STORAGE_KEY = staffView ? "lvqing_staff_chat_session" : "lvqing_chat_session";
+  var SESSION_TTL_MS = 24 * 60 * 60 * 1000;
   var storage = staffView ? sessionStorage : localStorage;
   var staffToken = "";
   var staffReady = false;
@@ -30,7 +31,14 @@
   var busy = false;
 
   try {
-    sessionId = storage.getItem(STORAGE_KEY) || "";
+    var storedSession = JSON.parse(storage.getItem(STORAGE_KEY) || "null");
+    if (storedSession && typeof storedSession.id === "string" &&
+        Date.now() - storedSession.updatedAt < SESSION_TTL_MS &&
+        Date.now() >= storedSession.updatedAt) {
+      sessionId = storedSession.id;
+    } else {
+      storage.removeItem(STORAGE_KEY);
+    }
   } catch (e) {
     sessionId = "";
   }
@@ -214,7 +222,7 @@
         if (data.session_id) {
           sessionId = data.session_id;
           try {
-            storage.setItem(STORAGE_KEY, sessionId);
+            storage.setItem(STORAGE_KEY, JSON.stringify({ id: sessionId, updatedAt: Date.now() }));
           } catch (e) {
             /* 隐私模式下 localStorage 不可用时忽略 */
           }
@@ -256,11 +264,14 @@
     if (!sessionId) return;
     try {
       var res = await fetch(
-        API_BASE + "/chat/history/" + encodeURIComponent(sessionId)
+        API_BASE + "/chat/history/" + encodeURIComponent(sessionId) + "?limit=20"
       );
       var body = await res.json();
       if (res.ok && body.code === 0 && body.data && body.data.messages) {
+        var cutoff = Date.now() - SESSION_TTL_MS;
         body.data.messages.forEach(function (msg) {
+          var timestamp = msg.create_time ? new Date(msg.create_time.replace(" ", "T") + "+08:00").getTime() : 0;
+          if (!timestamp || timestamp < cutoff) return;
           if (msg.role === "user" || msg.role === "assistant") {
             addBubble(msg.role, msg.content || "");
           }

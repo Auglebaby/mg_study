@@ -18,6 +18,30 @@ from sqlalchemy import (
     func,
 )
 from sqlalchemy.orm import DeclarativeBase
+from sqlalchemy.types import TypeDecorator
+from sqlalchemy import cast, type_coerce
+import json
+
+
+class LegacyProjectTags(TypeDecorator):
+    """Read legacy GBK JSON bytes without poisoning the PyMySQL connection."""
+
+    impl = JSON
+    cache_ok = True
+
+    def column_expression(self, column):
+        return type_coerce(cast(column, LargeBinary), self)
+
+    def result_processor(self, dialect, coltype):
+        return lambda value: self.process_result_value(value, dialect)
+
+    def process_result_value(self, value, dialect):
+        if isinstance(value, bytes):
+            try:
+                value = value.decode("utf-8")
+            except UnicodeDecodeError:
+                value = value.decode("gb18030")
+        return json.loads(value) if isinstance(value, str) else value
 
 MYSQL_TABLE_ARGS = {"mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_unicode_ci"}
 BigIntPK = BigInteger().with_variant(Integer, "sqlite")
@@ -69,7 +93,7 @@ class CourseProject(Base):
     target_audience = Column(String(255), nullable=True)
     price = Column(Numeric(10, 2), nullable=True)
     duration = Column(String(64), nullable=True)
-    tags = Column(JSON, nullable=True)
+    tags = Column(LegacyProjectTags(), nullable=True)
     status = Column(Integer, nullable=False, default=1)
     create_time = Column(DateTime, nullable=False, server_default=func.now())
     update_time = Column(DateTime, nullable=False, server_default=func.now())

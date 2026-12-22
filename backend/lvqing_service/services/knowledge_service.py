@@ -279,6 +279,10 @@ class KnowledgeService:
             if alias in query:
                 q_categories.add(code)
         q_countries = self.extract_countries(query)
+        if not category and not q_categories and any(
+            word in query for word in ("公司地址", "机构地址", "校区地址", "公司介绍", "企业信息")
+        ):
+            q_categories.add("company_info")
 
         q_lower = query.lower()
         sql = db.query(KnowledgeBase).filter(
@@ -289,7 +293,7 @@ class KnowledgeService:
             sql = sql.filter(KnowledgeBase.category == category)
         elif q_categories:
             # 查询未限定分类时，若问题明确指向某类文档则只在相关分类内检索；否则全库
-            sql = sql.filter(KnowledgeBase.category.in_(list(q_categories) | {"faq"}))
+            sql = sql.filter(KnowledgeBase.category.in_(q_categories | {"faq"}))
         rows = sql.all()
 
         scored: List[Dict[str, Any]] = []
