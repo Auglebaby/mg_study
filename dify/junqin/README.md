@@ -1,6 +1,6 @@
 # 俊钦 Dify 接入
 
-五份应用使用 DSL 0.7.0。先启动俊钦服务（8001）和网关（8000），在[工作台](http://localhost:8000/junqin_web/)确认测试账号能登录。Dify 容器须能访问网关回调地址：同机 Docker 默认用 `http://host.docker.internal:8000/api/junqin/`；若接入局域网远程 Dify 服务器（如团队共享实例），须在仓库根目录 `.env` 设置 `GATEWAY_HOST=0.0.0.0` 并重启网关，将 4 个 HTTP 回调节点（`5003`/`1003`/`2004`/`3004`）中的 `host.docker.internal:8000` 替换为本机局域网网关地址（`http://<本机局域网IP>:8000`），同时确保 Dify 服务端 SSRF 策略与本机防火墙放行对应网段与 `8000` 端口。工作台和 H5 链接应指向用户浏览器可达的网关地址。
+原有五份办理与摘要应用使用 DSL 0.7.0；另新增独立的企业对话工作流 `M3-08_enterprise_chat.yml`，只生成自然回复，不执行办理。先启动俊钦服务（8001）和网关（8000），在[工作台](http://localhost:8000/junqin_web/)确认测试账号能登录。Dify 容器须能访问网关回调地址：同机 Docker 默认用 `http://host.docker.internal:8000/api/junqin/`；若接入局域网远程 Dify 服务器（如团队共享实例），须在仓库根目录 `.env` 设置 `GATEWAY_HOST=0.0.0.0` 并重启网关，将 4 个 HTTP 回调节点（`5003`/`1003`/`2004`/`3004`）中的 `host.docker.internal:8000` 替换为本机局域网网关地址（`http://<本机局域网IP>:8000`），同时确保 Dify 服务端 SSRF 策略与本机防火墙放行对应网段与 `8000` 端口。工作台和 H5 链接应指向用户浏览器可达的网关地址。
 
 ## 导入顺序
 
@@ -12,6 +12,7 @@
 | `M4-03_complaint_summary_workflow.yml` | 选择支持 JSON 输出的模型，测试 `content`，核对输出 `summary` 和 `category`，发布为 Workflow。 |
 | `M4-01_student_workflow.yml` | 选择模型，发布为工作流，再发布为工具 `junqin_student`。 |
 | `M3-08_enterprise_workflow.yml` | 选择模型，发布为工作流，再发布为工具 `junqin_enterprise`。 |
+| `M3-08_enterprise_chat.yml` | 独立的纯文本自然对话应用，选择模型、检查提示词与 `query` / `history_json` / `assistant_scope` 输入后发布；不绑定业务工具，也不加入旧主流程。 |
 | `M0-05_pre_auth_router.yml` | 重新绑定上面两个工具，检查变量映射后发布 Chatflow。 |
 
 ## 各组接入鉴权
@@ -45,11 +46,14 @@
 ```dotenv
 DIFY_BASE_URL=http://localhost:80
 DIFY_API_KEY_JUNQIN=
+DIFY_ASSISTANT_API_KEY=
+DIFY_VERIFY_TLS=true
+ASSISTANT_TIMEOUT_SECONDS=20
 DIFY_SUMMARY_API_KEY=
 DIFY_TIMEOUT=20
 ```
 
-`DIFY_API_KEY_JUNQIN` 对应主流程的 `/v1/chat-messages`（兼容旧变量 `DIFY_CHAT_API_KEY`），`DIFY_SUMMARY_API_KEY` 对应摘要的 `/v1/workflows/run`；接入真实远程大模型时建议将 `DIFY_TIMEOUT` 设为 `20`（`.env.example` 缺省 `4` 秒用于本地未配模型时快速降级）。仅允许可信人员查看运行日志和短期登录令牌。勿在网页、DSL 或提交中保存凭据。
+`DIFY_API_KEY_JUNQIN` 对应主流程的 `/v1/chat-messages`（兼容旧变量 `DIFY_CHAT_API_KEY`）；`DIFY_ASSISTANT_API_KEY` 只对应独立自然对话工作流的 `/v1/workflows/run`，由后端调用，不返回浏览器。`DIFY_SUMMARY_API_KEY` 对应摘要工作流；接入真实远程大模型时建议将 `DIFY_TIMEOUT` 设为 `20`（`.env.example` 缺省 `4` 秒用于本地未配模型时快速降级）。`DIFY_VERIFY_TLS` 默认 `true`，只在明确受控的本机自签证书联调环境临时设置；`ASSISTANT_TIMEOUT_SECONDS` 默认 20 秒且不超过 45 秒。仅允许可信人员查看运行日志和短期登录令牌。勿在网页、DSL 或提交中保存凭据。
 
 ## 联调验收
 
@@ -57,3 +61,5 @@ DIFY_TIMEOUT=20
 - 张明宇输入「我的请假进度和成绩」，确认先返回请假记录，再回复「继续」查询成绩。输入「我要请事假」，确认提示补充起止时间与事由。连续三轮缺项后检查 H5 请假链接。
 - 林班主任输入「同意编号为 N 的请假」，将 N 替换为本班待审批单号。核对预览后单独回复「确认」，改分同样需要二次确认。回执缺失时先核对工作台，避免重复写入。
 - 用「签证预约已改期，仍未收到新的预约单」测试 M4-03。摘要最多 120 字，分类限签证办理、院校申请、生活服务、其他。模型缺失或超时时由后端切换到本地规则摘要。
+- 自然对话：工作台问「你好，今天有点累」应显示「企业对话助手 · AI 自然回复」，回复简短自然；接着问「你还记得我刚才说今天怎么样吗？」应引用前面的疲惫。点「清空会话」后再问同样问题，应明确没有旧上下文，不得引用前一对话。问「公司有班车吗？」不得编造公司具体政策；问「教务与学生服务部的负责人是谁？」应仍显示「真实组织目录 · 数据库查询」。
+- 自然对话失败：未配置专用密钥、上游不可用、超时或输出不符合 `{"mode":"chat|enterprise","reply":"..."}` 严格契约时，页面应显示「AI 暂不可用 · 本地说明」，不显示模型半截文本。办理中的工单、请假、成绩、待确认操作仍走原流程；自然对话不创建审批、工单、通知或审计写入。实测记录见 [M3-08 企业助手自然对话与短期上下文使用说明](../../docs/模块功能使用说明/M3-08_企业助手自然对话与短期上下文_使用说明.md)。

@@ -15,7 +15,7 @@ from app.repositories import preview
 from app.repositories.business import LEAVE, SCORE, TICKET, records, students
 from app.repositories.clean import clean
 from app.schemas import business as schema
-from app.services import business, slots
+from app.services import assistant_chat, business, slots
 from app.services.signup import decision
 
 H5_LINK = re.compile(
@@ -222,6 +222,14 @@ def local_topics(token, query, actions):
         return permitted
 
 
+def local_topic_query(query):
+    """有明确业务记录词的输入继续走确定性权限/台账分支，不送入闲聊模型。"""
+    if query == "继续":
+        return True
+    normalized = query.replace("投诉", "工单").replace("反馈", "工单")
+    return bool(re.search("工单|请假|成绩", normalized))
+
+
 def card(db, user, saved, summary, question=None):
     action = {"approve": "leave_preview", "correct": "score_preview"}.get(
         saved["action"], saved["action"]
@@ -289,6 +297,7 @@ def chat(db, user, token, body):
     cmd = decision(query)
     collecting = current and current["action"].startswith("collect:")
     if cmd:
+        assistant_chat.reset(user, token)
         local_topics(token, "", actions)
         if cmd == "confirm" and collecting:
             return {
@@ -316,6 +325,27 @@ def chat(db, user, token, body):
         action = None
     if action and action not in actions:
         raise HTTPException(403, "当前身份没有此操作权限")
+    if not action and not collecting and not local_topic_query(query):
+        if current:
+            assistant_chat.reset(user, token)
+            pending = card(db, user, current, "请核对当前待确认操作。")
+            return {
+                **response,
+                "answer": "当前有一项办理待确认。请回复「确认」继续，或回复「取消」放弃本次办理。\n"
+                + pending["confirm_hint"],
+                "source": "local_rule",
+                "pending_action": pending,
+            }
+        reply = assistant_chat.general_reply(
+            user, token, body.conversation_id, query
+        )
+        return {
+            **response,
+            "answer": reply["answer"],
+            "source": reply["source"],
+            "conversation_id": reply["conversation_id"],
+        }
+    assistant_chat.reset(user, token)
     params = {
         "inputs": {"session_token": token},
         "user": f"uid_{user['user_id']}",

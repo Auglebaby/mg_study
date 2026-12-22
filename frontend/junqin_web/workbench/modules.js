@@ -365,7 +365,7 @@ export function assistant(root, ctx) {
   const notice = el('p', 'notice')
   notice.role = 'status'
   const input = Object.assign(el('textarea'), {
-    rows: 3, required: true, maxLength: 4000, placeholder: '输入问题，例如：新人入职需要准备什么？或查询部门负责人。按 Ctrl + Enter 发送'
+    rows: 3, required: true, maxLength: 4000, placeholder: '输入问题，例如：你好，今天有点累；或问问新人入职、部门负责人。按 Ctrl + Enter 发送'
   })
   const send = Object.assign(el('button', 'primary', '发送'), { type: 'submit' })
   const form = el('form', 'stack')
@@ -383,14 +383,18 @@ export function assistant(root, ctx) {
       } finally { clear.disabled = send.disabled = false }
       chat.pending = null
     }
+    let resetFailed = false
+    try {
+      await ctx.api('/api/junqin/dify/chat/reset', { body: { conversation_id: chat.conversation || null } })
+    } catch { resetFailed = true }
     chat.turns.length = 0
     chat.conversation = null
     input.value = ''
-    notice.textContent = '已清空本页会话。'
+    notice.textContent = resetFailed ? '已清空本页显示；未能确认服务端清理，接下来会使用新会话。' : '已清空本页会话和服务端短期上下文。'
     render()
     input.focus()
   })
-  const quick = [...GUIDE_PROMPTS.slice(0, 2), '教务与学生服务部的负责人是谁？']
+  const quick = ['你好，今天有点累', ...GUIDE_PROMPTS.slice(0, 2), '教务与学生服务部的负责人是谁？']
   for (const [permission, question] of [
     ['feedback.view', '待处理工单'], ['feedback.view', '查看工单'],
     ['leave.view', ['team_leader', 'admin'].includes(ctx.role) && ctx.can('leave.approve') ? '待审请假' : '查看请假记录'],
@@ -401,7 +405,7 @@ export function assistant(root, ctx) {
     input.value = question
     form.requestSubmit()
   }))
-  const routeHelp = el('p', 'assistant-route-help', '一个输入框自动识别并标注来源：组织架构 → 真实组织目录；新人入职、公司假期制度等知识问答 → 《公司新人指南》；请假办理等其他问题 → 企业通用助手。演示开关只影响组织来源，不会把其他回答变成演示。')
+  const routeHelp = el('p', 'assistant-route-help', '一个输入框自动识别并标注来源：组织架构 → 真实组织目录；新人入职、公司假期制度等知识问答 → 《公司新人指南》；寒暄、通用说明和请假办理等 → 企业助手（办理仍走原权限与确认流程）。AI 暂不可用时会明确标注本地说明。短期上下文仅保存在本机服务内存，最多最近 3 轮、30 分钟过期，发送前脱敏，不长期保存；完成其他办理或清空会话会开启新上下文。请勿输入密码、密钥、验证码或他人隐私。')
   form.append(el('div', 'spread chat-tools', prompts, clear), routeHelp, history, field('向企业助手提问', input), el('div', 'spread', notice, send))
   const handoffArea = el('section', 'stack assistant-handoffs')
   root.append(form, handoffArea)
@@ -482,7 +486,8 @@ export function assistant(root, ctx) {
 
   const SOURCE_LABELS = {
     onboarding_guide: ['新人入职与公司制度指引 · 知识问答', 'source guide'], org_directory: ['真实组织目录 · 数据库查询', 'source org'],
-    org_demo: ['演示组织 · 非真实数据', 'source demo'], dify: ['通用助手 · Dify', 'source general-dify'],
+    org_demo: ['演示组织 · 非真实数据', 'source demo'], dify_assistant: ['企业对话助手 · AI 自然回复', 'source general-dify'],
+    local_fallback: ['AI 暂不可用 · 本地说明', 'source local'], dify: ['业务办理 · Dify 对话', 'source general-dify'],
     local: ['通用助手 · 本地规则', 'source local']
   }
   function paintPrompts() {
@@ -633,9 +638,10 @@ export function assistant(root, ctx) {
         const result = await ctx.api('/api/junqin/dify/chat', { body: { query, conversation_id: chat.conversation, pending_action: chat.pending }, signal: ctx.signal })
         if (ctx.signal.aborted) return
         if (!result?.answer) throw new Error('未收到回复，请先核实办理结果。')
-        chat.turns.push({ query: mask(query), answer: mask(result.answer), source: result.source === 'dify' ? 'dify' : 'local' })
+        const source = ['dify_assistant', 'local_fallback', 'dify'].includes(result.source) ? result.source : 'local'
+        chat.turns.push({ query: mask(query), answer: mask(result.answer), source })
         chat.pending = result.pending_action || null
-        chat.conversation = result.conversation_id || chat.conversation
+        chat.conversation = result.conversation_id || null
       }
       input.value = ''
       notice.replaceChildren()

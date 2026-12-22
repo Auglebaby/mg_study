@@ -27,6 +27,7 @@ def database():
                 "demo_password": secrets.token_urlsafe(12),
                 "sms_test_code": str(secrets.randbelow(1000000)).zfill(6),
                 "dify_chat_api_key": "",
+                "dify_assistant_api_key": "",
                 "dify_summary_api_key": "",
                 "mock_base_services": True,
                 "audit_mock_use_dify": False,

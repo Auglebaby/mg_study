@@ -1,6 +1,10 @@
+import json
+
 from app.clients.dify import strip_think
 from app.core.auth import CAPABILITIES
-from app.services import assistant
+from app.core.config import settings
+from app.services import assistant, assistant_chat
+from app.services.assistant_chat import ConversationStore
 
 CHAT = "/api/junqin/dify/chat"
 EXECUTE = "/api/junqin/internal/dify/execute"
@@ -22,17 +26,49 @@ def test_strip_think():
 
 
 def test_dify_answer(client, headers, monkeypatch):
-    response = {
-        "answer": "<think>草稿</think>\n联系 13812340001",
-        "conversation_id": "c1",
-    }
-    monkeypatch.setattr(assistant, "invoke", lambda *args: response)
+    calls = []
+
+    def workflow(key, uid, query, history, scope):
+        calls.append((key, uid, query, json.loads(history), scope))
+        if "违规" in query:
+            return '{"mode":"chat","reply":"已经帮你提交了"}'
+        return json.dumps(
+            {"mode": "chat", "reply": "听你说今天很累，先歇一会儿。联系 13812340001"},
+            ensure_ascii=False,
+        )
+
+    monkeypatch.setattr(settings, "dify_assistant_api_key", "dedicated-test-key")
+    monkeypatch.setattr(assistant_chat, "assistant_workflow", workflow)
+    monkeypatch.setattr(assistant_chat, "conversations", ConversationStore())
     student = headers("student")
     reply = chat(client, student, "你好")
-    assert reply["source"] == "dify" and reply["conversation_id"] == "c1"
-    assert reply["answer"] == "联系 138****0001"
-    response["answer"] = "<think>草稿</think>"
-    assert chat(client, student, "你好")["source"] == "local_rule"
+    assert reply["source"] == "dify_assistant"
+    assert reply["conversation_id"].startswith("chat_")
+    assert reply["answer"] == "听你说今天很累，先歇一会儿。联系 138****0001"
+    assert calls[0][0] == "dedicated-test-key" and calls[0][3] == []
+    followup = client.post(
+        CHAT,
+        headers=student,
+        json={"query": "谢谢", "conversation_id": reply["conversation_id"]},
+    ).json()["data"]
+    assert followup["source"] == "dify_assistant"
+    assert followup["conversation_id"] == reply["conversation_id"]
+    assert calls[1][3][0] == {"role": "user", "content": "你好"}
+    failed = client.post(
+        CHAT,
+        headers=student,
+        json={"query": "违规", "conversation_id": reply["conversation_id"]},
+    ).json()["data"]
+    assert failed["source"] == "local_fallback"
+    assert failed["answer"] == assistant_chat.FALLBACK_ANSWER
+    # 非法输出不进入上下文；清空后相同 id 不复用旧历史。
+    assert client.post(
+        "/api/junqin/dify/chat/reset",
+        headers=student,
+        json={"conversation_id": reply["conversation_id"]},
+    ).json()["data"] == {"cleared": True}
+    chat(client, student, "你好")
+    assert calls[-1][3] == []
 
 
 def test_resume_by_session(client, headers):
@@ -182,3 +218,48 @@ def test_dify_callback_card_and_confirm(client, headers, monkeypatch):
         in client.post(CHAT, headers=teacher, json=confirm).json()["data"]["answer"]
     )
     assert client.post(CHAT, headers=teacher, json=confirm).status_code == 409
+
+
+def test_smalltalk_keeps_pending_and_business_starts_fresh_context(
+    client, headers, monkeypatch
+):
+    calls = []
+
+    def workflow(key, uid, query, history, scope):
+        calls.append((query, json.loads(history)))
+        return json.dumps(
+            {"mode": "chat", "reply": "今天辛苦了，先缓一口气。"},
+            ensure_ascii=False,
+        )
+
+    monkeypatch.setattr(settings, "dify_assistant_api_key", "dedicated-test-key")
+    monkeypatch.setattr(assistant_chat, "assistant_workflow", workflow)
+    monkeypatch.setattr(assistant_chat, "conversations", ConversationStore())
+    student = headers("student")
+    first = chat(client, student, "你好")
+    cid = first["conversation_id"]
+    second = client.post(
+        CHAT, headers=student, json={"query": "今天有点累", "conversation_id": cid}
+    ).json()["data"]
+    assert second["source"] == "dify_assistant" and second["conversation_id"] == cid
+    assert calls[-1][1] == [
+        {"role": "user", "content": "你好"},
+        {"role": "assistant", "content": "今天辛苦了，先缓一口气。"},
+    ]
+
+    # 明确办理动词进入原有业务流程，同时清掉闲聊上下文，不把两份历史混用。
+    pending = chat(client, student, "请病假 2027-08-10 09:00 到 2027-08-10 15:00 复查")
+    assert pending["pending_action"]["stage"] == "awaiting_confirm"
+    assert assistant_chat.conversations.count() == 0
+    before = len(calls)
+    protected = chat(client, student, "今天天气不错")
+    assert protected["source"] == "local_rule"
+    assert protected["pending_action"]["revision"] == pending["pending_action"]["revision"]
+    assert "确认" in protected["answer"] and "取消" in protected["answer"]
+    assert len(calls) == before and assistant_chat.conversations.count() == 0
+    confirmed = chat(client, student, "确认")
+    assert "已确认" in confirmed["answer"]
+    fresh = client.post(
+        CHAT, headers=student, json={"query": "你好", "conversation_id": cid}
+    ).json()["data"]
+    assert fresh["conversation_id"] != cid and calls[-1][1] == []
