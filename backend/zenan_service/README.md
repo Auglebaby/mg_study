@@ -481,6 +481,9 @@ Invoke-RestMethod http://127.0.0.1:8002/api/zenan/audit/evaluate -Method Post -H
 python -m backend.zenan_service.scripts.seed_demo_lead
 # 再用 preview → confirm 演练，完整命令见 docs/模块功能使用说明/M3-12_写操作安全机制_使用说明.md
 
+# 4b. 信息齐全的潜在客户种子（10 条，每条 22 个标准字段；幂等，可重复运行补齐）
+python -m backend.zenan_service.scripts.seed_complete_potentials
+
 # 5. M1-03 规则同步 + 画像评估（真实库需配好 .env）
 python -m backend.zenan_service.scripts.sync_profile_rules
 Invoke-RestMethod "http://127.0.0.1:8002/api/zenan/profile/rules?status=1"
