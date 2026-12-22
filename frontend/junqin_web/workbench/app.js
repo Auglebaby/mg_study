@@ -3,7 +3,7 @@ import { api } from './api.js?v=20261221-withdraw-v1'
 import { start } from './auth.js'
 import { resetSession, sessionSignal } from './storage.js'
 import { el } from './ui.js'
-import { today, assistant, manage, leads, org, integration } from './modules.js?v=20261222-natural-chat-v1'
+import { today, assistant, manage, leads, org, integration } from './modules.js?v=20261222-audit-ledger-v6'
 
 const icons = {
   lifecycle: 'M4 3h16v18H4zM8 3v18M11 8h6m-6 4h6',
@@ -56,7 +56,7 @@ async function junjieDaily(root, ctx) {
 async function junjieAudit(root, ctx) {
   root.replaceChildren(el('p', 'muted', '正在加载审计日志…'))
   try {
-    const { auditConsole } = await import('/api/junjie/ui/integration/audit-console.js?v=20261221-2')
+    const { auditConsole } = await import('/api/junjie/ui/integration/audit-console.js?v=20261222-audit-ledger-v6')
     if (ctx.signal.aborted) return
     root.replaceChildren()
     auditConsole(root, ctx)

@@ -15,7 +15,7 @@ describe('企业助手自然对话前端契约', () => {
   })
 
   it('浏览器入口和俊杰工作台加载同一版自然对话脚本', () => {
-    const version = '20261222-natural-chat-v1'
+    const version = '20261222-audit-ledger-v6'
     const html = read('../../junqin_web/workbench/index.html')
     const app = read('../../junqin_web/workbench/app.js')
     expect(html).toContain(`./app.js?v=${version}`)
