@@ -298,7 +298,12 @@ export function dailyReports(root, ctx) {
       control.dataset.tab = key
       tabBar.append(control)
     }
-    if (state.scope?.can_manage) tabBar.append(h('span', 'jdi-tab-note', `${state.scope.is_admin ? '管理员全公司范围' : '负责人仅本人明确负责的启用部门'} · 仅后端授权后可读`))
+    if (state.scope?.can_manage) {
+      const demo = (() => { try { return localStorage.getItem('junjie.workbench.fullDemo') === '1' } catch { return false } })()
+      tabBar.append(h('span', 'jdi-tab-note', demo
+        ? `${state.scope.is_admin ? '管理员全公司范围' : '负责人负责的启用部门'} · 全量演示的模拟数据，仅在当前页面内存中浏览`
+        : `${state.scope.is_admin ? '管理员全公司范围' : '负责人仅本人明确负责的启用部门'} · 仅后端授权后可读`))
+    }
     else if (state.scopeError) tabBar.append(button('重试读取管理范围', loadScope, 'daily-scope-retry', 'jd-link-btn'))
     else tabBar.append(h('span', 'jdi-tab-note', '个人台账只统计本人；未被指定为部门负责人时无管理日报'))
   }
@@ -1088,6 +1093,7 @@ export function dailyReports(root, ctx) {
   }
 
   function render() {
+    const demo = (() => { try { return localStorage.getItem('junjie.workbench.fullDemo') === '1' } catch { return false } })()
     if (insightCleanup) {
       try { insightCleanup() } catch { /* 视图清理失败不阻断本人日报 */ }
       insightCleanup = null
@@ -1122,13 +1128,13 @@ export function dailyReports(root, ctx) {
 
     const header = h('section', 'jd-daily-top',
       h('div', 'jd-daily-title',
-        h('p', 'jd-kicker', '我的真实工作记录'),
+        h('p', 'jd-kicker', demo ? '全量演示 · 模拟工作记录' : '我的真实工作记录'),
         h('h2', '', '员工日报'),
         h('p', '', '一份日报，一个框。把今天的工作、问题与打算写在一起，也可口述转成文字；可选让 AI 整理结构或分析这份日报。')),
       h('div', 'jd-daily-controls',
         h('label', 'jd-date-label', '日报日期', dateInput),
         h('p', 'jd-muted', '可选今天或过去日期补写；不能填写未来日期。'),
-        h('p', 'jd-privacy', '仅本人可见且只能读写自己的日报')))
+        h('p', 'jd-privacy', demo ? '演示身份 · 数据仅在本页内存中更新' : '仅本人可见且只能读写自己的日报')))
 
     const editor = h('section', 'jd-card jd-editor')
     const loading = state.record === undefined && !state.loadError
@@ -1157,7 +1163,9 @@ export function dailyReports(root, ctx) {
         if (!navigator.mediaDevices?.getUserMedia || !(globalThis.AudioContext || globalThis.webkitAudioContext)) voice.disabled = true
         aiButtons = { voice, organize, analyze }
         form.append(h('div', 'jd-compose-tools', h('span', 'jd-tools-label', '可选辅助'), voice, organize, analyze),
-          h('p', 'jd-ai-privacy', '录音由本机模型实时逐段转写并追加到同一个框，不保存音频；停止后会重新补全尾句，随后可直接手改。AI 整理只给待确认建议，不改写原文、不自动保存或提交；采用为结构化草稿必须由你点击确认。AI 分析仅供核对，不会替你做决定。'))
+          h('p', 'jd-ai-privacy', demo
+            ? '全量演示：语音、整理与分析均使用浏览器内的模拟结果，不录音、不调用真实模型。AI 整理建议不会改写原文，采用与提交均由演示管理员确认；AI 分析仅供核对，所有回执都不写入真实系统。'
+            : '录音由本机模型实时逐段转写并追加到同一个框，不保存音频；停止后会重新补全尾句，随后可直接手改。AI 整理只给待确认建议，不改写原文、不自动保存或提交；采用为结构化草稿必须由你点击确认。AI 分析仅供核对，不会替你做决定。'))
       } else {
         const analyze = button('AI 分析这份日报', analyzeReport, 'daily-ai-analyze', 'jd-ai-tool is-analysis')
         aiButtons = { analyze }
@@ -1189,7 +1197,9 @@ export function dailyReports(root, ctx) {
       }
       editor.append(form)
     }
-    editor.append(h('p', 'jd-footnote', '只需填写原文。手工输入与语音转写使用同一个框；转写/分析需后台已启用对应服务，若不可用仍可直接输入和保存原文。AI 产出的建议与分析均未保存，须本人明确决定；不会自动提交、生成汇总报告、发送通知或形成正式评价。'))
+    editor.append(h('p', 'jd-footnote', demo
+      ? '全量演示：这里是一份预填的模拟日报。AI 建议与分析不会覆盖原文，采用、保存、提交与撤回仅模拟对应流程，不生成真实报告、通知或正式评价。'
+      : '只需填写原文。手工输入与语音转写使用同一个框；转写/分析需后台已启用对应服务，若不可用仍可直接输入和保存原文。AI 产出的建议与分析均未保存，须本人明确决定；不会自动提交、生成汇总报告、发送通知或形成正式评价。'))
 
     const side = h('aside', 'jd-card jd-side', h('div', 'jd-card-head', h('h2', '', '我的日报记录'), h('span', 'jd-muted', '仅自己可见')))
     historyBody = h('div', 'jd-history-body')

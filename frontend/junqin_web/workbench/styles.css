@@ -128,6 +128,24 @@ main { padding-block: 2.75rem max(4rem, env(safe-area-inset-bottom)) }
   .demo-login strong { font-size: 14px }
 }
 .entrance:has(.demo-login) { margin-top: 1rem }
+.full-demo-login { margin-bottom: 1.25rem }
+.full-demo-login > button {
+  width: 100%; gap: 5px; padding: 14px 16px; background: #fff4df;
+  border: 1px solid #9c5c19; border-left: 5px solid #9c5c19; color: #593810;
+}
+.full-demo-login > button:enabled:hover { background: #8b4d13; border-color: #8b4d13; color: #fff }
+.full-demo-login strong { font-size: 17px }
+.full-demo-login small { color: inherit; font-size: 13px; opacity: .9 }
+.demo-ribbon {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .6rem .9rem;
+  margin-bottom: 1.5rem; padding: .8rem 1rem; border: 1px solid #c99656;
+  border-left: 5px solid #955817; border-radius: 6px; background: #fff4df; color: #593810;
+  line-height: 1.6;
+}
+.demo-ribbon strong { flex: none; padding: .1rem .5rem; border-radius: 4px; background: #8b4d13; color: #fff; font-size: .8125rem; letter-spacing: .04em }
+.demo-ribbon span { flex: 1 1 20rem; min-width: 0; font-size: .875rem }
+.demo-ribbon button { flex: none; min-height: 36px; padding: .35rem .75rem; border-color: #8b4d13; background: #fffaf0; color: #593810; font-size: .875rem }
+.demo-ribbon button:hover { background: #8b4d13; color: #fff }
 .login a, .jump { color: var(--ink); font-weight: 600 }
 .login a:hover, .jump:hover { color: var(--brick) }
 

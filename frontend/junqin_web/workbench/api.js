@@ -1,5 +1,6 @@
 import { mask } from './ui.js'
 import { sessionSignal, sessionToken } from './storage.js'
+import { demoApi, isFullDemo } from './demo-api.mjs?v=20261223-full-demo-v6'
 
 function failure(path, method, status, payload) {
   const write = method !== 'GET'
@@ -29,6 +30,14 @@ export async function api(path, {
       (method === 'GET' && body !== undefined) || url.username || url.password ||
       url.origin !== location.origin || !/^\/api\/(junqin|wenhao|zenan|junjie|qimei)\//.test(url.pathname)) {
     throw new Error('接口地址无效。')
+  }
+  // Full-demo requests are served by the local fixture module only. They never
+  // receive a session header or fall back to a real backend when data is missing.
+  if (isFullDemo()) {
+    signal?.throwIfAborted()
+    const data = await demoApi(url.pathname + url.search, { body, method })
+    signal?.throwIfAborted()
+    return data
   }
   const headers = { Accept: 'application/json' }
   if (token) headers['X-Session-Token'] = token

@@ -52,6 +52,41 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * A local narrative for full-demo mode. It reads only the random dashboard
+ * evaluation already shown on screen; it never calls a model or represents
+ * the result as a real AI audit output.
+ */
+export function demoDashboardSummary(data: DashboardEvaluation): SummaryResponse {
+  const values = data.metrics.filter((metric) => metric.value != null && metric.value !== '')
+  const shown = values.slice(0, 4).map((metric) => `${metric.label} ${metric.value}${metric.unit ? ` ${metric.unit}` : ''}`)
+  const lead = shown.join('，')
+  const focus = data.dashboard.report_type === 'customer_ops'
+    ? '建议优先跟进高意向客户，并持续观察线索转化周期。'
+    : data.dashboard.report_type === 'complaint_weekly'
+      ? '建议优先复盘超时未决工单，明确责任人与预计完成时间。'
+      : data.dashboard.report_type === 'psych_weekly'
+        ? '建议对高风险未闭环预警及时安排关怀访谈；本结果不构成临床诊断。'
+        : '建议关注迟交和风险事项的责任人、跟进时限与闭环进展。'
+  const summary = [
+    `【演示模拟解读】本页“${data.dashboard.title}”共展示 ${data.metrics.length} 项指标。`,
+    `摘要：根据当前页面随机生成的演示数据，${lead || '暂无可用指标'}。`,
+    `亮点：${values.slice(0, 2).map((metric) => `${metric.label} 的表现值得关注`).join('；') || '可切换观察日或换一批数据查看变化'}。`,
+    `风险或关注：某些指标的周期波动仍需结合业务背景判断，不能仅凭单一数值下结论。`,
+    `建议：${focus}`,
+    `说明：以上文字由浏览器按演示指标自动拼接，未调用 Dify、DeepSeek 或其他真实模型，不写入数据库。`,
+  ].join('\n')
+  return {
+    available: true,
+    summary,
+    dashboard_id: data.dashboard.id,
+    report_date: data.report_date,
+    period: data.period,
+    triggered_at: new Date().toISOString(),
+    demo: true,
+  }
+}
+
 interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT'
   sessionToken?: string | null
@@ -145,12 +180,17 @@ export const api = {
     isDemoMode()
       ? Promise.reject(new ApiError('答辩演示模式不保存看板，请切换到真实数据后再操作。', 409, 409))
       : request<DashboardRow>(`/m5-08/dashboards/${dashboardId}`, { method: 'PUT', sessionToken, body: dashboardPayload(config) }),
-  summarizeDashboard: (sessionToken: string, dashboardId: number, reportDate: string) =>
-    isDemoMode()
-      ? Promise.reject(new ApiError('答辩演示模式不调用真实 AI 或外部模型。', 409, 409))
-      : request<SummaryResponse>(`/m5-08/dashboards/${dashboardId}/summary`, {
+  summarizeDashboard: (sessionToken: string, dashboardId: number, reportDate: string) => {
+    if (isDemoMode()) {
+      const data = demoDashboardData(dashboardId, reportDate)
+      return data
+        ? Promise.resolve(demoDashboardSummary(data))
+        : Promise.reject(new ApiError('演示看板不存在', 404, 404))
+    }
+    return request<SummaryResponse>(`/m5-08/dashboards/${dashboardId}/summary`, {
           method: 'POST',
           sessionToken,
           body: { report_date: reportDate },
-        }),
+        })
+  },
 }

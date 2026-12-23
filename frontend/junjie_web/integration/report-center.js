@@ -442,7 +442,8 @@ export function reportCenter(root, ctx = {}) {
   ensureStyle();
   const abortController = new AbortController();
   const signal = abortController.signal;
-  const demoMode = isDemoMode();
+  const fullDemo = (() => { try { return localStorage.getItem('junjie.workbench.fullDemo') === '1' } catch { return false } })();
+  const demoMode = isDemoMode() || fullDemo;
   const demoStore = demoMode ? createDemoReportStore() : null;
   const canManage = canManageReports(ctx?.role, demoMode);
   const request = (path, options) => (demoStore ? requestLocal(demoStore, path, options) : requestRemote(path, options));
@@ -1626,12 +1627,12 @@ export function reportCenter(root, ctx = {}) {
   const demoBanner = demoMode ? node(
     'div',
     { class: 'jj-demo-banner', role: 'status', dataset: { section: 'demo-banner' } },
-    node('div', { class: 'jj-demo-copy' }, node('strong', {}, '答辩演示模式'), node('span', {}, DEMO_NOTICE)),
+    node('div', { class: 'jj-demo-copy' }, node('strong', {}, fullDemo ? '全量演示模式 · 随机模拟数据' : '答辩演示模式'), node('span', {}, fullDemo ? DEMO_NOTICE + ' 全量演示期间固定使用本地模拟，退出全量演示后恢复真实模式。' : DEMO_NOTICE)),
     node(
       'div',
       { class: 'jj-demo-actions' },
       button('换一批', { class: 'jj-btn jj-btn-small', dataset: { action: 'demo-reshuffle' }, onclick: () => { resetDemoSeed(); window.location.reload(); } }),
-      button('切换到真实数据', { class: 'jj-btn jj-btn-small', dataset: { action: 'demo-off' }, onclick: () => switchDemoMode(false) }),
+      fullDemo ? null : button('切换到真实数据', { class: 'jj-btn jj-btn-small', dataset: { action: 'demo-off' }, onclick: () => switchDemoMode(false) }),
     ),
   ) : null;
   const readOnlyNotice = !demoMode && !canManage ? node(

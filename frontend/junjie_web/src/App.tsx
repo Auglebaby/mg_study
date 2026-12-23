@@ -26,7 +26,7 @@ import {
   REPORT_META,
   REPORT_ORDER,
 } from './utils'
-import { isDemoMode, resetDemoSeed, setDemoMode } from '../integration/demo-data.js'
+import { isDemoMode, isWorkbenchFullDemo, resetDemoSeed, setDemoMode } from '../integration/demo-data.js'
 
 interface SeriesEntry {
   points: SeriesPoint[]
@@ -98,6 +98,7 @@ export default function App() {
   const [bootError, setBootError] = useState<string | null>(null)
   const [bootAttempt, setBootAttempt] = useState(0)
   const [demoMode] = useState(() => isDemoMode())
+  const [fullDemo] = useState(() => isWorkbenchFullDemo())
   // 会话令牌只保存在当前标签页，不写入 localStorage，也不由前端自报 user_id。
   const [sessionToken, setSessionToken] = useState<string | null>(() => readSessionToken())
   const [viewer, setViewer] = useState<Viewer | null>(null)
@@ -355,11 +356,11 @@ export default function App() {
   }
 
   const handleAskAi = async () => {
-    if (!sessionToken || selectedId == null || !reportDate || aiState?.phase === 'loading') return
+    if ((!demoMode && !sessionToken) || selectedId == null || !reportDate || aiState?.phase === 'loading') return
     const sequence = ++aiSequence.current
     setAiState({ phase: 'loading' })
     try {
-      const result = await api.summarizeDashboard(sessionToken, selectedId, reportDate)
+      const result = await api.summarizeDashboard(sessionToken ?? '', selectedId, reportDate)
       if (aiSequence.current === sequence) setAiState({ phase: 'success', data: result })
     } catch (error) {
       if (aiSequence.current !== sequence) return
@@ -525,10 +526,10 @@ export default function App() {
           <div className="breadcrumb"><span>智能报告</span><Icon name="chevronRight" size={13} /><span>M5-08</span><Icon name="chevronRight" size={13} /><strong>洞察看板</strong></div>
           <div className="topbar-right">
             {demoMode ? (
-              <div className="demo-controls" role="status" aria-label="当前为答辩演示模式">
-                <span className="demo-status"><i />答辩演示 · 随机数据</span>
+              <div className="demo-controls" role="status" aria-label={fullDemo ? '当前为全量演示模式' : '当前为答辩演示模式'}>
+                <span className="demo-status"><i />{fullDemo ? '全量演示 · 随机数据' : '答辩演示 · 随机数据'}</span>
                 <button type="button" onClick={reshuffleDemo}>换一批</button>
-                <button type="button" onClick={() => switchDemoMode(false)}>切换到真实数据</button>
+                {!fullDemo && <button type="button" onClick={() => switchDemoMode(false)}>切换到真实数据</button>}
               </div>
             ) : (
               <>
@@ -561,16 +562,16 @@ export default function App() {
                   <div className="hero-meta">
                     {selectedRow && <span className="hero-cadence"><i />{activeMeta?.full} · {activeMeta?.cadence}观察</span>}
                     {evaluation && <span>最近取数 {refreshedAtLabel(evaluation.refreshed_at)}</span>}
-                    {demoMode && <span className="demo-chip">答辩演示 · 随机数据</span>}
+                    {demoMode && <span className="demo-chip">{fullDemo ? '全量演示 · 随机数据' : '答辩演示 · 随机数据'}</span>}
                     {!isAdmin && <span className="readonly-badge"><Icon name="lock" size={13} />只读视图</span>}
                   </div>
                 </div>
-                {!demoMode && canManageDashboard && <div className="hero-actions">
+                {canManageDashboard && <div className="hero-actions">
                   <button type="button" className="btn btn-ai" onClick={handleAskAi} disabled={!evaluation || evalLoading || aiBusy || !reportDate}>
                     {aiBusy ? <Icon name="spinner" size={17} /> : <Icon name="sparkles" size={17} />}
-                    {aiBusy ? '正在生成解读…' : 'AI 解读本页'}
+                    {aiBusy ? (demoMode ? '正在生成模拟解读…' : '正在生成解读…') : (demoMode ? 'AI 模拟解读本页' : 'AI 解读本页')}
                   </button>
-                  {isAdmin && selectedRow && (
+                  {!demoMode && isAdmin && selectedRow && (
                     <button
                       type="button"
                       className="btn btn-outline"
@@ -580,7 +581,7 @@ export default function App() {
                       <Icon name="edit" size={16} />编辑看板
                     </button>
                   )}
-                  {isAdmin && boot.registry.metrics.length > 0 && (
+                  {!demoMode && isAdmin && boot.registry.metrics.length > 0 && (
                     <button
                       type="button"
                       className="btn btn-outline"
@@ -655,7 +656,7 @@ export default function App() {
                 <section className={`ai-panel ai-${aiState.phase}`} aria-live="polite">
                   <div className="ai-panel-icon"><Icon name={aiState.phase === 'loading' ? 'spinner' : aiState.phase === 'unavailable' ? 'lock' : aiState.phase === 'error' ? 'warning' : 'sparkles'} size={21} /></div>
                   {aiState.phase === 'loading' && (
-                    <div className="ai-panel-body"><span className="eyebrow">AI BRIEFING</span><h3>正在把本页指标交给通用分析工作流…</h3><p>仅发送指标值、口径与观察区间，不发送任何客户或学生个人信息。</p><div className="ai-thinking"><span /><span /><span /></div></div>
+                    <div className="ai-panel-body"><span className="eyebrow">{demoMode ? 'DEMO BRIEFING · SIMULATED' : 'AI BRIEFING'}</span><h3>{demoMode ? '正在根据演示指标生成本地模拟解读…' : '正在把本页指标交给通用分析工作流…'}</h3><p>{demoMode ? '只使用当前页面显示的随机数据，不发送请求、不调用真实模型。' : '仅发送指标值、口径与观察区间，不发送任何客户或学生个人信息。'}</p><div className="ai-thinking"><span /><span /><span /></div></div>
                   )}
                   {aiState.phase === 'unavailable' && (
                     <div className="ai-panel-body">
@@ -670,9 +671,9 @@ export default function App() {
                   )}
                   {aiState.phase === 'success' && (
                     <div className="ai-panel-body ai-result-body">
-                      <div className="ai-result-head"><div><span className="eyebrow">AI BRIEFING · {fullDateLabel(aiState.data.report_date)}</span><h3>本期智能解读</h3></div><span className="ai-model-meta">{aiState.data.workflow_run_id ? `Run ${aiState.data.workflow_run_id.slice(0, 8)}…` : '分析工作流'}{typeof aiState.data.total_tokens === 'number' ? ` · ${aiState.data.total_tokens} tokens` : ''}</span></div>
+                      <div className="ai-result-head"><div><span className="eyebrow">{aiState.data.demo ? 'DEMO BRIEFING · SIMULATED' : 'AI BRIEFING'} · {fullDateLabel(aiState.data.report_date)}</span><h3>{aiState.data.demo ? '本期模拟解读' : '本期智能解读'}</h3></div><span className="ai-model-meta">{aiState.data.demo ? '全量演示 · 未调用真实模型' : <>{aiState.data.workflow_run_id ? `Run ${aiState.data.workflow_run_id.slice(0, 8)}…` : '分析工作流'}{typeof aiState.data.total_tokens === 'number' ? ` · ${aiState.data.total_tokens} tokens` : ''}</>}</span></div>
                       <pre className="ai-summary-text">{prettySummary(aiState.data.summary)}</pre>
-                      <small className="ai-disclaimer">{aiState.data.number_guard?.passed ? '数字已由后端按指标原值校验；' : ''}AI 仅基于本页 SQL 指标做归纳与解释，不重新计算数字；结论请结合指标口径判断。</small>
+                      <small className="ai-disclaimer">{aiState.data.demo ? '演示回复：由浏览器依据当前随机指标自动拼接，仅用于展示交互，不代表真实 AI 输出、真实经营情况或正式报告；演示模式不写数据库。' : <>{aiState.data.number_guard?.passed ? '数字已由后端按指标原值校验；' : ''}AI 仅基于本页 SQL 指标做归纳与解释，不重新计算数字；结论请结合指标口径判断。</>}</small>
                     </div>
                   )}
                   {aiState.phase !== 'loading' && <button type="button" className="icon-btn ai-close" onClick={() => setAiState(null)} aria-label="关闭 AI 解读面板"><Icon name="close" size={17} /></button>}

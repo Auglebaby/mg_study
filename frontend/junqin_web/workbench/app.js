@@ -1,9 +1,10 @@
-import { qimeiHub } from './qimei-hub.js'
-import { api } from './api.js?v=20261221-withdraw-v1'
+import { qimeiHub } from './qimei-hub.js?v=20261223-full-demo-v6'
+import { api } from './api.js?v=20261223-full-demo-v6'
 import { start } from './auth.js'
 import { resetSession, sessionSignal } from './storage.js'
-import { el } from './ui.js'
-import { today, assistant, manage, leads, org, integration } from './modules.js?v=20261222-audit-ledger-v6'
+import { button, el } from './ui.js'
+import { today, assistant, manage, leads, org, integration } from './modules.js?v=20261223-full-demo-v6'
+import { DEMO_PROFILE, isFullDemo } from './demo-api.mjs?v=20261223-full-demo-v6'
 
 const icons = {
   lifecycle: 'M4 3h16v18H4zM8 3v18M11 8h6m-6 4h6',
@@ -22,7 +23,7 @@ const icons = {
 async function junjieReports(root, ctx) {
   root.replaceChildren(el('p', 'muted', '正在加载俊杰报告与看板…'))
   try {
-    const { reportCenter } = await import('/api/junjie/ui/integration/report-center.js?v=20261221-closure-v2')
+    const { reportCenter } = await import('/api/junjie/ui/integration/report-center.js?v=20261223-full-demo-v6')
     if (ctx.signal.aborted) return
     root.replaceChildren()
     reportCenter(root, ctx)
@@ -39,7 +40,7 @@ async function junjieReports(root, ctx) {
 async function junjieDaily(root, ctx) {
   root.replaceChildren(el('p', 'muted', '正在加载员工日报…'))
   try {
-    const { dailyReports } = await import('/api/junjie/ui/integration/daily-report.js?v=20261221-withdraw-v1')
+    const { dailyReports } = await import('/api/junjie/ui/integration/daily-report.js?v=20261223-full-demo-v6')
     if (ctx.signal.aborted) return
     root.replaceChildren()
     dailyReports(root, ctx)
@@ -85,6 +86,7 @@ function navLink(key, label, active, action) {
 
 function enter(profile) {
   const session = sessionSignal()
+  const demo = isFullDemo()
   const can = action => profile.capabilities.includes(action)
   const has = code => profile.visible_modules.includes(code)
   const pages = [
@@ -111,6 +113,9 @@ function enter(profile) {
   ].filter(Boolean)
   const chat = { turns: [], conversation: null }
   const main = document.querySelector('main')
+  const banner = demo ? el('div', 'demo-ribbon', el('strong', '', '全量演示模式'), el('span', '', '当前页面的全部数据、AI 回复与办理回执均为浏览器内的模拟结果，不会查询业务数据库、调用真实模型或提交业务操作。'), button('退出演示', () => {
+    import('./auth.js').then(({ leaveFullDemo }) => leaveFullDemo())
+  })) : null
   let current
 
   function route() {
@@ -140,7 +145,9 @@ function enter(profile) {
     }
     const root = el('div', 'stack')
     panel.append(root)
-    main.replaceChildren(el('div', 'desk', nav, panel))
+    // One visible, persistent notice makes the simulated scope unambiguous on every page.
+    if (banner) { if (banner.parentNode) banner.remove(); main.replaceChildren(banner, el('div', 'desk', nav, panel)) }
+    else main.replaceChildren(el('div', 'desk', nav, panel))
     document.title = label + ' · 镁学工作台'
     heading.focus({ preventScroll: true })
     window.scrollTo(0, 0)

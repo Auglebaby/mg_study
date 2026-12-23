@@ -28,7 +28,8 @@ const initials = (name) => Array.from(text(String(name || '').replace(/（演示
 
 export function orgCenter(root, ctx = {}) {
   ensureOrgStyle()
-  const state = { loading: true, error: null, directory: null, demo: isOrgDemoMode(), selectedId: null, search: '', query: '', qaLoading: false, qaError: null, qa: null }
+  const fullDemo = (() => { try { return localStorage.getItem('junjie.workbench.fullDemo') === '1' } catch { return false } })()
+  const state = { loading: true, error: null, directory: null, demo: isOrgDemoMode() || fullDemo, selectedId: null, search: '', query: '', qaLoading: false, qaError: null, qa: null }
   let alive = true
 
   async function load() {
@@ -49,6 +50,7 @@ export function orgCenter(root, ctx = {}) {
   }
 
   function toggleDemo() {
+    if (fullDemo) return
     state.demo = !state.demo; setOrgDemoMode(state.demo)
     state.search = ''; state.selectedId = null; state.qa = null; state.qaError = null
     load()
@@ -146,7 +148,7 @@ export function orgCenter(root, ctx = {}) {
     const box = h('section', 'jor-qa')
     const input = h('input', ''); input.type = 'text'; input.value = state.query; input.placeholder = '例如：教务与学生服务部的负责人是谁？'; input.maxLength = 500; input.setAttribute('aria-label', '向组织目录提问')
     input.addEventListener('input', (e) => { state.query = e.target.value })
-    const submit = h('button', 'jor-btn jor-btn-primary', state.qaLoading ? '查询中…' : '查询真实目录'); submit.type = 'submit'; submit.disabled = state.qaLoading
+    const submit = h('button', 'jor-btn jor-btn-primary', state.qaLoading ? '查询中…' : (state.demo ? '查询模拟目录' : '查询真实目录')); submit.type = 'submit'; submit.disabled = state.qaLoading
     const form = h('form', 'jor-qa-form', input, submit); form.addEventListener('submit', askOrg)
     box.append(h('div', 'jor-section-head', h('div', '', h('p', 'jor-kicker', '组织问答'), h('h3', '', '直接问组织结构')), h('span', 'jor-muted', state.demo ? '演示问答只匹配内置模拟组织' : '按真实启用部门与负责人确定性查询，不调用通用 AI')), form)
     if (state.qaError) box.append(h('div', 'jor-alert', state.qaError))
@@ -161,15 +163,15 @@ export function orgCenter(root, ctx = {}) {
   function paint() {
     if (!alive) return
     const shell = h('section', 'jor')
-    const hero = h('header', 'jor-hero', h('div', '', h('p', 'jor-kicker', state.demo ? 'ORGANIZATION · DEMO DIRECTORY' : 'ORGANIZATION · LIVE DIRECTORY'), h('h2', '', '组织与负责人'), h('p', '', state.demo ? '正在查看内置模拟组织；所有姓名、部门与联系方式均为演示数据。' : '用一张清晰的档案看懂团队：负责人、部门职责、组织关系与脱敏工作联系信息。')),
-      h('div', 'jor-hero-actions', button(state.demo ? '退出演示 · 查看真实组织' : '演示组织 · 模拟数据', `jor-btn jor-btn-${state.demo ? 'light' : 'ghost'}`, toggleDemo), button('刷新', 'jor-btn jor-btn-light', load)))
+    const hero = h('header', 'jor-hero', h('div', '', h('p', 'jor-kicker', state.demo ? 'ORGANIZATION · DEMO DIRECTORY' : 'ORGANIZATION · LIVE DIRECTORY'), h('h2', '', '组织与负责人'), h('p', '', state.demo ? (fullDemo ? '正在查看全量演示的内置模拟组织；所有姓名、部门与联系方式均为演示数据，不读取真实员工记录。' : '正在查看内置模拟组织；所有姓名、部门与联系方式均为演示数据。') : '用一张清晰的档案看懂团队：负责人、部门职责、组织关系与脱敏工作联系信息。')),
+      h('div', 'jor-hero-actions', ...(fullDemo ? [] : [button(state.demo ? '退出演示 · 查看真实组织' : '演示组织 · 模拟数据', `jor-btn jor-btn-${state.demo ? 'light' : 'ghost'}`, toggleDemo)]), button(fullDemo ? '刷新模拟数据' : '刷新', 'jor-btn jor-btn-light', load)))
     shell.append(hero)
-    if (state.demo) shell.append(h('div', 'jor-demo-banner', h('strong', '', '演示标识'), h('span', '', '当前组织树、成员与问答均为内置模拟数据，不读取真实员工记录，也不写数据库。其他功能不受此开关影响。')))
+    if (state.demo) shell.append(h('div', 'jor-demo-banner', h('strong', '', fullDemo ? '全量演示标识' : '演示标识'), h('span', '', fullDemo ? '全量演示已开启：组织树、成员与问答均为浏览器内置模拟数据，不读取真实员工记录，也不写数据库。退出全量演示后恢复真实模式。' : '当前组织树、成员与问答均为内置模拟数据，不读取真实员工记录，也不写数据库。其他功能不受此开关影响。')))
     if (state.loading) { shell.append(h('div', 'jor-state', '正在读取组织目录…')); root.replaceChildren(shell); return }
     if (state.error) { shell.append(h('div', 'jor-state', h('strong', '', '组织目录暂不可用'), h('p', '', state.error), button('重新读取', 'jor-btn jor-btn-primary', load))); root.replaceChildren(shell); return }
     const d = state.directory
     const stats = d.stats || {}
-    shell.append(h('div', 'jor-stats', [[stats.department_count ?? d.departments.length, '启用部门', '组织树中的真实或模拟部门'], [stats.employee_count ?? 0, '登记成员', '正常内部员工记录'], [stats.leader_count ?? d.leaders?.length ?? 0, '负责人', '被明确指定为部门负责人'], [stats.configured_manager_slots ?? 0, '已配置负责人部门', '每个部门分别认定，不自动继承']].map(([value, label, note]) => h('div', 'jor-stat', h('span', '', label), h('strong', '', value), h('small', '', note)))))
+    shell.append(h('div', 'jor-stats', [[stats.department_count ?? d.departments.length, '启用部门', state.demo ? '模拟组织中的启用部门' : '组织树中的真实部门'], [stats.employee_count ?? 0, '登记成员', state.demo ? '模拟组织中的演示成员' : '正常内部员工记录'], [stats.leader_count ?? d.leaders?.length ?? 0, '负责人', state.demo ? '模拟指定的部门负责人' : '被明确指定为部门负责人'], [stats.configured_manager_slots ?? 0, '已配置负责人部门', '每个部门分别认定，不自动继承']].map(([value, label, note]) => h('div', 'jor-stat', h('span', '', label), h('strong', '', value), h('small', '', note)))))
     shell.append(renderQA())
     const search = h('input', 'jor-search'); search.type = 'search'; search.value = state.search; search.placeholder = '搜索部门、负责人、成员或岗位'; search.setAttribute('aria-label', '搜索组织目录')
     search.addEventListener('input', (e) => { state.search = e.target.value; paint(); requestAnimationFrame(() => { const again = root.querySelector('.jor-search'); if (again) { again.focus(); again.setSelectionRange(again.value.length, again.value.length) } }) })

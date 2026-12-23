@@ -32,7 +32,18 @@ export function isDemoMode() {
   if (typeof window === 'undefined') return false;
   try {
     // 真实数据是默认值；只有用户明确在当前标签页点开演示模式才生成随机数据。
-    return window.sessionStorage.getItem(DEMO_MODE_KEY) === '1';
+    return window.sessionStorage.getItem(DEMO_MODE_KEY) === '1'
+      || window.localStorage.getItem('junjie.workbench.fullDemo') === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** 工作台的全量演示固定使用本地模拟；只有用户显式退出后才恢复真实模式。 */
+export function isWorkbenchFullDemo() {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem('junjie.workbench.fullDemo') === '1';
   } catch {
     return false;
   }

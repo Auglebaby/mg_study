@@ -156,4 +156,6 @@ export interface SummaryResponse {
     passed: boolean
     basis: string
   }
+  /** True only for a narrative generated locally from simulated dashboard values. */
+  demo?: boolean
 }

@@ -6,7 +6,8 @@ import {
 import { ensureAssistantStyle } from '/api/junjie/ui/integration/assistant-center.js'
 import { routeAssistantIntent } from '/api/junjie/ui/integration/assistant-router.js?v=20261221-closure-v2'
 import { answerDemoOrg, isOrgDemoMode } from '/api/junjie/ui/integration/org-demo-data.js'
-import { orgCenter } from '/api/junjie/ui/integration/org-center.js'
+import { orgCenter } from '/api/junjie/ui/integration/org-center.js?v=20261223-full-demo-v6'
+import { isFullDemo } from './demo-api.mjs?v=20261223-full-demo-v6'
 export { manage } from './manage.js'
 
 const todoLabels = {
@@ -405,7 +406,9 @@ export function assistant(root, ctx) {
     input.value = question
     form.requestSubmit()
   }))
-  const routeHelp = el('p', 'assistant-route-help', '一个输入框自动识别并标注来源：组织架构 → 真实组织目录；新人入职、公司假期制度等知识问答 → 《公司新人指南》；寒暄、通用说明和请假办理等 → 企业助手（办理仍走原权限与确认流程）。AI 暂不可用时会明确标注本地说明。短期上下文仅保存在本机服务内存，最多最近 3 轮、30 分钟过期，发送前脱敏，不长期保存；完成其他办理或清空会话会开启新上下文。请勿输入密码、密钥、验证码或他人隐私。')
+  const routeHelp = el('p', 'assistant-route-help', isFullDemo()
+    ? '全量演示：模拟识别问题，组织、制度、自然对话与办理均返回浏览器内置结果；不查真实组织库、不检索真实文件、不调用真实模型，也不会创建真实交接单或发送通知。对话与回执仅保存在本页内存，刷新或退出演示即清空。请勿输入密码、密钥、验证码或真实他人隐私。'
+    : '一个输入框自动识别并标注来源：组织架构 → 真实组织目录；新人入职、公司假期制度等知识问答 → 《公司新人指南》；寒暄、通用说明和请假办理等 → 企业助手（办理仍走原权限与确认流程）。AI 暂不可用时会明确标注本地说明。短期上下文仅保存在本机服务内存，最多最近 3 轮、30 分钟过期，发送前脱敏，不长期保存；完成其他办理或清空会话会开启新上下文。请勿输入密码、密钥、验证码或他人隐私。')
   form.append(el('div', 'spread chat-tools', prompts, clear), routeHelp, history, field('向企业助手提问', input), el('div', 'spread', notice, send))
   const handoffArea = el('section', 'stack assistant-handoffs')
   root.append(form, handoffArea)
@@ -495,15 +498,22 @@ export function assistant(root, ctx) {
   }
   function render() {
     history.replaceChildren()
-    history.append(el('div', 'auto-route-note', '统一提问 · 逐轮自动选路。当前没有手动切换模式；每轮只调用一个来源，结果徽标会说明实际处理者。'))
+    history.append(el('div', 'auto-route-note', isFullDemo()
+      ? '全量演示 · 每轮使用本地模拟结果；来源徽标仅用于展示产品交互，不代表真实知识库、组织或模型调用。'
+      : '统一提问 · 逐轮自动选路。当前没有手动切换模式；每轮只调用一个来源，结果徽标会说明实际处理者。'))
     for (const turn of chat.turns) {
-      const [badgeText, badgeClass] = SOURCE_LABELS[turn.source] || ['企业助手 · 其他来源', 'source local']
+      let [badgeText, badgeClass] = SOURCE_LABELS[turn.source] || ['企业助手 · 其他来源', 'source local']
+      if (isFullDemo()) {
+        if (turn.source === 'onboarding_guide') badgeText = '模拟新人指引 · 非真实制度文件'
+        else if (turn.source === 'dify_assistant' || turn.source === 'dify' || turn.source === 'local_fallback') badgeText = '模拟企业助手 · 未调用真实模型'
+      }
       const reply = el('div', `reply reply-${turn.source || 'general'}`, el('span', badgeClass, badgeText), el('p', '', turn.answer))
       if (turn.source === 'onboarding_guide') {
         const citations = Array.isArray(turn.citations) ? turn.citations : []
         const box = el('div', 'guide-citations', el('strong', '', '引用来源'))
         box.append(citations.length ? el('ul', '', ...citations.map(item => el('li', '', mask(item))))
           : el('p', '', '本次回答未提供引用来源。'))
+        if (isFullDemo()) box.append(el('p', 'muted', '以上条文、标题与引用均为浏览器内置演示资料，不代表公司真实制度。'))
         reply.append(box)
         if (turn.need_human_handoff === true) {
           const handoff = el('div', 'guide-handoff'); handoff.setAttribute('role', 'note')
@@ -511,7 +521,7 @@ export function assistant(root, ctx) {
           if (turn.handoff_ticket) {
             const t = turn.handoff_ticket
             const sent = t.notification_status === 'sent'
-            handoff.append(el('p', 'handoff-ticket', `人工交接单 #${t.id} · ${handoffStatus[t.status] || t.status || '待处理'}；${sent ? '站内通知已确认送达。' : '站内通知尚未确认送达，可在下方列表重试。'}`))
+            handoff.append(el('p', 'handoff-ticket', isFullDemo() ? `模拟交接单 #${t.id} · ${handoffStatus[t.status] || t.status || '待处理'}；仅在本页演示，未发送真实站内通知。` : `人工交接单 #${t.id} · ${handoffStatus[t.status] || t.status || '待处理'}；${sent ? '站内通知已确认送达。' : '站内通知尚未确认送达，可在下方列表重试。'}`))
           } else if (turn.handoff_offer?.available === true) {
             const confirm = Object.assign(el('button', '', '确认转人工'), { type: 'button' })
             confirm.dataset.action = 'onboarding-confirm-handoff'
@@ -523,7 +533,7 @@ export function assistant(root, ctx) {
               render()
               const area = history.querySelector('[data-handoff-edit]'); if (area) area.focus()
             })
-            handoff.append(confirm, el('p', 'muted', '仅点击并确认后才会创建交接记录；AI 不会自动转人工或通知他人。'))
+            handoff.append(confirm, el('p', 'muted', isFullDemo() ? '仅点击并确认后才会在当前页面模拟创建交接记录；不通知真实人员。' : '仅点击并确认后才会创建交接记录；AI 不会自动转人工或通知他人。'))
             if (turn.handoffEditing) {
               const area = Object.assign(el('textarea', 'handoff-edit'), { rows: 4, maxLength: 2000, value: turn.handoffDraft || '', disabled: !!turn.handoffBusy })
               area.dataset.handoffEdit = '1'
@@ -546,7 +556,9 @@ export function assistant(root, ctx) {
                   turn.handoff_ticket = ticket
                   turn.handoffEditing = false
                   turn.handoffBusy = false
-                  notice.textContent = ticket.notification_status === 'sent' ? '人工交接单已创建，站内通知已确认送达。' : '人工交接单已创建，但站内通知尚未确认送达；可在下方列表重试。'
+                  notice.textContent = isFullDemo()
+                    ? '【演示】人工交接单已模拟创建，仅在本页可见，未发送真实站内通知。'
+                    : (ticket.notification_status === 'sent' ? '人工交接单已创建，站内通知已确认送达。' : '人工交接单已创建，但站内通知尚未确认送达；可在下方列表重试。')
                   await refreshHandoffs()
                   render()
                 } catch (error) {
@@ -621,7 +633,7 @@ export function assistant(root, ctx) {
     const target = route.target
     for (const control of form.elements) control.disabled = true
     paintPrompts()
-    notice.textContent = target === 'onboarding' ? '正在查阅已发布的新人入职指引…' : target === 'org' ? (isOrgDemoMode() ? '正在查询演示组织（非真实数据）…' : '正在查询真实组织目录…') : '正在等待通用助手回复…'
+    notice.textContent = target === 'onboarding' ? (isFullDemo() ? '正在读取模拟新人指引（非真实资料）…' : '正在查阅已发布的新人入职指引…') : target === 'org' ? (isOrgDemoMode() ? '正在查询演示组织（非真实数据）…' : '正在查询真实组织目录…') : (isFullDemo() ? '正在生成模拟助手回复（未调用真实模型）…' : '正在等待通用助手回复…')
     try {
       if (target === 'onboarding') {
         const raw = await ctx.api(ONBOARDING_CHAT_PATH, { body: { query }, signal: ctx.signal })
