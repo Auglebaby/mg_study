@@ -90,6 +90,39 @@ def workflow(key, uid, inputs):
     return {}
 
 
+def assistant_workflow(key, uid, query, history, assistant_scope):
+    """调用独立的企业对话工作流。只返回输出字符串，不让上游异常文本进入会话。"""
+    if not key:
+        return None
+    try:
+        response = httpx.post(
+            f"{settings.dify_base_url.rstrip('/')}/v1/workflows/run",
+            headers={"Authorization": f"Bearer {key}"},
+            json={
+                "inputs": {
+                    "query": query,
+                    "history_json": history,
+                    "assistant_scope": assistant_scope,
+                },
+                "user": f"uid_{uid}",
+                "response_mode": "blocking",
+            },
+            timeout=settings.assistant_timeout_seconds,
+            verify=settings.dify_verify_tls,
+            trust_env=False,
+        )
+        response.raise_for_status()
+        data = response.json()
+        result = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(result, dict) or result.get("status") != "succeeded":
+            return None
+        outputs = result.get("outputs")
+        raw = outputs.get("assistant_result") if isinstance(outputs, dict) else None
+        return raw if isinstance(raw, str) else None
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+        return None
+
+
 def summarize(content, uid):
     text = " ".join(clean(content).split())
     result = workflow(settings.dify_summary_api_key, uid, {"content": text})

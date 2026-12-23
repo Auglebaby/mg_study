@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     dify_butler_api_key: str = Field(default="", repr=False)
     dify_summary_api_key: str = Field(default="", repr=False)
     dify_audit_api_key: str = Field(default="", repr=False)
+    dify_assistant_api_key: str = Field(default="", repr=False)
+    dify_verify_tls: bool = True
+    assistant_timeout_seconds: float = Field(default=20, gt=0, le=45)
     dify_timeout: float = Field(default=4, gt=0)
     audit_mock_use_dify: bool = False
     integration_dependency_mode: Literal["LOCAL_MOCK", "REMOTE_HTTP"] = "LOCAL_MOCK"

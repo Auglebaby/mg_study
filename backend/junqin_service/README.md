@@ -25,7 +25,7 @@ python -m venv .venv
 - 35 张团队表加 5 张本地表，其中 `student_activation_code` 保存一次性绑定码及学籍关联信息。独立重放两份增量 SQL 会保留业务进度、密码和通道配置。测试使用随机创建的 `jq_test_*` 临时库，结束后移除。按团队规范单独验收增量时，另有根目录 `sql/junqin_ddl.sql` 与 `sql/junqin_seed.sql`，各功能模块 0–9 章节操作说明见 [模块功能使用说明目录](../../docs/模块功能使用说明/)。
 - 快捷身份为张明宇 `stu_zhangmingyu`、陈顾问 `sales_chen`、林班主任 `teacher_lin`、张经理 `manager_zhang`、系统管理员 `admin`。另可用 `stu_lixinyi`、`stu_wanghaoyu` 登录。验证码 5 分钟内一次有效，业务请求使用 `X-Session-Token`。
 - `GET /api/junqin/auth/options` 仅公开演示开关。`POST /api/junqin/auth/verify-context` 供[共享客户端](../shared/README.md)校验身份与动作。学生摘要仅含最近更新的申请阶段和未来七天未完成的个人及通用截止事项数。`include_profile=false` 可跳过摘要查询。
-- 本地助手按登录会话暂存后续查询主题，回复「继续」查询下一项，回复「取消」清除本地队列和聊天预览。队列存于单进程内存，重启后清空。
+- 企业助手按轮次选路：明确的查询、审批、确认/取消/继续和收集中业务槽位仍走原有权限与办理链路；无业务动作的普通输入进入独立的自然对话工作流。自然对话短期上下文仅在当前进程内存按登录令牌摘要隔离，最多最近 3 个已完成轮次、30 分钟过期、最多 1024 个会话，发送前脱敏，不写入数据库或长期画像；清空会话、旧业务分支、重启或过期后不复用旧记忆。AI 不可用、未配置、超时或输出不合规时明确返回 `local_fallback`，不展示半截输出，也不据此执行任何写操作。详见 [M3-08 企业助手自然对话与短期上下文使用说明](../../docs/模块功能使用说明/M3-08_企业助手自然对话与短期上下文_使用说明.md)。
 - `GET /health` 检查本服务，网关同路径聚合六个上游。业务路径为 `/api/junqin/*`，JSON 返回 `{code,message,data}`，成功码 0，输入或状态错误 4001，鉴权或审计驳回 4003，服务异常 5000。微信验签和回执按平台协议返回纯文本，OAuth 成功后重定向。
 
 ## 答辩演示顺序
@@ -43,7 +43,7 @@ python -m venv .venv
 - `MOCK_BASE_SERVICES=true` 时打印 `[MOCK]`，本地规则审计写入 `ai_audit_log`，通知写入 `notification_log`，扫库维护 `todo_item`。微信、短信和邮件通过适配器投递。未设置该变量时兼容旧开关 `INTEGRATION_DEPENDENCY_MODE`。
 - `MOCK_BASE_SERVICES=false` 时调用 `junjie:8005/api/junjie/audit/check`，要求独立模型批准并提供日志编号。未获批准时中止写入。通知在业务提交后由后台线程通过 `wenhao:8004/api/wenhao/notify/send` 投递，携带幂等键。可通过 `AUDIT_URL`、`NOTIFICATION_URL` 指定地址。联调模式不直接写上述三张团队表。
 - `GET /api/junqin/integration/logs` 可查每次同步。外部 CRM、教务、OA 可在连接器表配置 `mode=REMOTE_HTTP` 和 `base_url`。使用 `auth_type=bearer` 时，在本机 `CONNECTOR_TOKENS` 中以 JSON 对象按通道编码提供令牌。默认使用模拟通道。
-- 见 [Dify 导入指南](../../dify/junqin/README.md)。对话和摘要缺少配置时使用本地逻辑。远端调用超时后请先核对记录，避免重复提交。可通过 `AUDIT_MOCK_USE_DIFY` 和 `DIFY_AUDIT_API_KEY` 接入独立审计工作流，输入 `content`，输出 `decision`。
+- 见 [Dify 导入指南](../../dify/junqin/README.md)。对话和摘要缺少配置时使用本地逻辑。远端调用超时后请先核对记录，避免重复提交。自然对话使用独立变量 `DIFY_ASSISTANT_API_KEY`（勿与旧办理密钥混用）、`ASSISTANT_TIMEOUT_SECONDS`（默认 20 秒，限制 0–45）和 `DIFY_VERIFY_TLS`（默认校验 TLS）；凭据仅放本机忽略的环境文件。可通过 `AUDIT_MOCK_USE_DIFY` 和 `DIFY_AUDIT_API_KEY` 接入独立审计工作流，输入 `content`，输出 `decision`。
 - 微信测试号需将 `WECHAT_MODE` 改为 `WECHAT_SANDBOX`，在本机填写 `WECHAT_APP_ID`、`WECHAT_APP_SECRET`、`WECHAT_TOKEN` 和 HTTPS 站点根地址 `WECHAT_PUBLIC_URL`。验签地址为 `/api/junqin/wechat/callback`。从公众号模拟器的账号菜单发起 OAuth，回调为 `/api/junqin/wechat/oauth/callback`。模板消息使用 `WECHAT_TEMPLATE_ID` 及字段 `title`、`content`，无模板时走客服文本。H5 菜单可指向 `/wechat_app/h5/?view=leave`、`?view=feedback` 或 `?view=scores`，通知附加 `&id=记录编号`。本地模拟无需微信配置。
 
 ## 企业微信自建应用与腾讯云 CVM

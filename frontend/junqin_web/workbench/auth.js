@@ -1,4 +1,4 @@
-import { api } from './api.js'
+import { api } from './api.js?v=20261221-single-box-v3'
 import { resetSession, sessionSignal, sessionToken } from './storage.js'
 import { button, el, field, mask } from './ui.js'
 

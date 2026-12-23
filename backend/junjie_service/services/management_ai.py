@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable
+from uuid import uuid4
 
 from config import Settings
 from db import db_cursor
@@ -34,6 +35,8 @@ from services.daily_management import (
 )
 from services.report_permissions import Actor
 from services.report_service import ReportServiceError
+from schemas.audit import AuditCheckRequest
+from services.audit_service import AuditError, check_audit
 
 CODE_UNAVAILABLE = 4004
 CODE_VALIDATION = 4220
@@ -353,6 +356,7 @@ def _build_authority(
         "report_date": day.isoformat(),
         "stats": stats,
         "submitted_employee_count": len(reports),
+        "roster_employee_ids": sorted(int(m["employee_id"]) for m in selected),
         "inputs_sha256": hashlib.sha256(reports_json.encode("utf-8")).hexdigest(),
     }
     return target_name, {"evidence": evidence, "meta": meta}, inputs
@@ -391,7 +395,7 @@ def generate_management_summary(
             {"available": True, "validation_failed": True, "persisted": False},
         ) from exc
     configured_model = (settings.dify_m3_05_model or "").strip()
-    return {
+    result = {
         "source": "m3_05_management_review",
         "summary_report": normalized,
         "ledger_summary": authority["meta"]["stats"],
@@ -410,3 +414,4 @@ def generate_management_summary(
         },
         "notice": "AI 仅归纳本次已授权范围内已提交日报的自述内容；不是心理评估、绩效评级或正式归档，可能有遗漏，以台账和原文为准。",
     }
+    return result

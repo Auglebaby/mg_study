@@ -1,6 +1,6 @@
 // 企业助手里的「新人入职指引」：只托管在俊杰后端的问答结果，不在浏览器直连 Dify。
 export const ONBOARDING_CHAT_PATH = '/api/junjie/assistant/onboarding/chat'
-export const GUIDE_STYLE_VERSION = 'jj-m3-07.v1'
+export const GUIDE_STYLE_VERSION = 'jj-m3-07.v2-handoff'
 
 export const GUIDE_PROMPTS = [
   '新人第一天报到需要准备什么材料？',
@@ -30,11 +30,15 @@ export function validateOnboardingResult(result) {
   }
   if (typeof result.need_human_handoff !== 'boolean') throw new Error('入职指引未返回有效的转人工建议状态。')
   if (typeof result.handoff_summary !== 'string') throw new Error('入职指引未返回有效的转人工摘要。')
+  const offer = result.handoff_offer
+  const offerValid = result.need_human_handoff === true && offer && offer.available === true
+    && offer.requires_confirmation === true && typeof offer.recommended_summary === 'string'
   return {
     answer: result.answer,
     citations: [...new Set(result.citations.map(item => item.trim()))],
     need_human_handoff: result.need_human_handoff,
-    handoff_summary: result.handoff_summary
+    handoff_summary: result.handoff_summary,
+    handoff_offer: offerValid ? { available: true, requires_confirmation: true, recommended_summary: offer.recommended_summary } : null
   }
 }
 

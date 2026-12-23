@@ -169,6 +169,10 @@ export function mountManagement(panel, ctx, { today, scope, onOpenOriginal }) {
   let search = ''
   let selectedTarget = firstTarget()
   let aiStarted = 0
+  let observations = []
+  let historyError = ''
+  let historyLoading = false
+  let historySeq = 0
 
   const headerHost = h('div', 'jdi-manage-head')
   const stats = h('div', 'jdi-stats')
@@ -205,7 +209,7 @@ export function mountManagement(panel, ctx, { today, scope, onOpenOriginal }) {
 
   function paintHeader() {
     const dateInput = h('input'); dateInput.type = 'date'; dateInput.max = today; dateInput.value = selectedDate; dateInput.dataset.action = 'manage-date'
-    dateInput.addEventListener('change', () => { if (aiRunning) return; selectedDate = dateInput.value; clearDetail(); clearAi(); loadLedger() })
+    dateInput.addEventListener('change', () => { if (aiRunning) return; selectedDate = dateInput.value; clearDetail(); clearAi(); loadLedger(); loadObservations() })
     const dept = h('select'); dept.dataset.action = 'manage-department'
     dept.append(new Option('我负责的全部范围', ''))
     for (const d of scope.departments || []) dept.append(new Option(`${d.name}（${d.member_count} 人）`, String(d.id)))
@@ -324,8 +328,72 @@ export function mountManagement(panel, ctx, { today, scope, onOpenOriginal }) {
           h('dt', '', '耗时 / Token'), h('dd', '', `${run.elapsed_time != null ? run.elapsed_time + ' 秒' : '未返回'} / ${run.total_tokens != null ? run.total_tokens : '未返回'}`),
           h('dt', '', '校验 / 持久化'), h('dd', '', `已通过结构与数字依据校验 / ${run.persisted === false ? '未落库，仅当前页面内存' : '未确认'}`)),
         h('p', 'jdi-muted', aiResult.notice || '')))
+      if (aiResult.ai_run?.persisted === true && aiResult.persisted_id) {
+        parts.push(h('p', 'jdi-muted', `已作为非正式管理观察保存，编号 #${aiResult.persisted_id}；仅创建者及管理员可回看，不构成心理评估、绩效或正式归档。`))
+      } else {
+        const save = button(aiRunning ? '正在确认并保存…' : '确认保存本次观察', saveAi, 'ai-observation-save'); save.disabled = aiRunning
+        parts.push(h('div', 'jdi-toolbar', save, h('span', 'jdi-hint', '需再次确认。保存会重新调用工作流并通过独立审计，未获批准则不会写入历史。')))
+      }
     }
+    const historyTitle = h('h4', '', '已保存的管理观察 · 非正式参考')
+    const historyParts = [historyTitle]
+    if (historyError) historyParts.push(h('p', 'jdi-error', historyError))
+    else if (historyLoading && !observations.length) historyParts.push(h('p', 'jdi-muted', '正在读取历史保存项…'))
+    else if (!observations.length) historyParts.push(h('p', 'jdi-muted', '这一天暂无已保存的管理观察。仅展示本账号（管理员为全部）曾保存的项目。'))
+    else for (const item of observations) {
+      const r = item.summary_report || {}
+      historyParts.push(h('details', 'jdi-day', h('summary', '', `#${item.id} · ${item.scope?.name || ''} · ${item.report_date} · ${item.lifecycle_status === 'invalidated' ? '已失效' : '仅非正式参考'}`),
+        h('p', '', r.summary || ''), h('p', 'jdi-muted', `审计记录 #${item.audit_log_id} · 主模型 ${item.primary_model} · 审计模型 ${item.audit_model} · 保存于 ${item.create_time}`),
+        item.lifecycle_status === 'invalidated' && h('p', 'jdi-muted', `失效原因：${item.invalidation_reason || '未记录'}；原快照与审计仍保留。`)))
+    }
+    historyParts.push(h('p', 'jdi-rule', '历史保存项只作管理参考，不会自动生成正式报告、心理判断或绩效结论，也不会自动执行任何写入。'))
+    parts.push(h('div', 'jdi-history', ...historyParts))
     aiHost.replaceChildren(...parts)
+  }
+  async function loadObservations() {
+    const seq = ++historySeq
+    historyLoading = true; historyError = ''
+    try {
+      const data = await ctx.api(`${BASE}/manage/ai-observations?report_date=${encodeURIComponent(selectedDate)}&limit=20`, { signal: controller.signal })
+      if (disposed || seq !== historySeq) return
+      if (!Array.isArray(data?.items)) throw new Error('历史返回格式异常')
+      observations = data.items
+    } catch (error) {
+      if (disposed || seq !== historySeq || controller.signal.aborted) return
+      historyError = stateError(error, '管理观察历史暂时无法读取。')
+    } finally {
+      if (!disposed && seq === historySeq) { historyLoading = false; paintAi() }
+    }
+  }
+  async function saveAi() {
+    if (aiRunning || !aiResult || !selectedTarget) return
+    const info = selectedTargetInfo()
+    const [kind, rawId] = selectedTarget.split(':')
+    const targetId = kind === 'company' ? null : Number(rawId)
+    const sent = await ctx.confirm?.({
+      title: '确认保存这条管理观察？',
+      body: `将为 ${selectedDate}、${info?.label || ''} 重新生成并请求独立审计；只有明确通过才保存到非正式观察历史。这不是正式归档，也不会修改日报或绩效。取消不会发起请求。`,
+      confirmText: '确认保存', dangerous: false
+    }) ?? window.confirm(`将为 ${selectedDate}、${info?.label || ''} 重新生成并请求独立审计；只有明确通过才保存为非正式观察。确认保存？`)
+    if (!sent || disposed) return
+    aiResult = null; aiError = null; aiRunning = true; aiStarted = Date.now(); paintAi()
+    timer = setInterval(() => { if (aiRunning && !disposed) paintAi() }, 1000)
+    aiController = new AbortController()
+    try {
+      const data = await ctx.api(`${BASE}/manage/ai-observations`, {
+        method: 'POST', signal: aiController.signal,
+        body: { report_date: selectedDate, target_type: kind, target_id: targetId }
+      })
+      if (disposed || aiController?.signal.aborted) return
+      if (!data?.summary_report || !data?.ai_run || data.ai_run.persisted !== true || !data.persisted_id) throw new Error('未收到已通过审计并保存的确认。')
+      aiResult = data; aiError = null
+      await loadObservations()
+    } catch (error) {
+      if (disposed || aiController?.signal.aborted) return
+      aiError = stateError(error, '本次没有保存管理观察，台账与原文不受影响；可稍后手动重新生成。')
+    } finally {
+      if (!disposed) { aiRunning = false; if (timer) clearInterval(timer); timer = null; paintAi() }
+    }
   }
   async function generate() {
     if (aiRunning || !selectedTarget) return
@@ -357,6 +425,6 @@ export function mountManagement(panel, ctx, { today, scope, onOpenOriginal }) {
     }
   }
 
-  paintHeader(); paintAi(); loadLedger()
+  paintHeader(); paintAi(); loadLedger(); loadObservations()
   panel._cleanup = () => { disposed = true; controller.abort(); aiController?.abort(); if (timer) { clearInterval(timer); timer = null }; detach() }
 }

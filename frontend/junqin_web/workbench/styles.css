@@ -280,3 +280,45 @@ dialog > .stack > .spread { padding-bottom: .875rem; border-bottom: 1px solid va
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important }
 }
+
+/* M3-07 人工交接：只在请求人、处理人与管理员可见范围内显示；纸色底与既有工作台一致。 */
+.assistant-handoffs {
+  margin-top: 1.25rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--line);
+}
+
+.handoff-card {
+  display: grid;
+  gap: .55rem;
+  padding: .9rem 1rem;
+  border: 1px solid #d8c7a8;
+  border-left: 4px solid var(--brick);
+  border-radius: .35rem;
+  background: var(--sheet);
+}
+
+.handoff-card p { margin: 0; overflow-wrap: anywhere }
+.handoff-card .row { flex-wrap: wrap; gap: .5rem }
+
+.transcript .guide-handoff .handoff-ticket {
+  margin-top: .45rem;
+  color: var(--ink, #173b36);
+  font-weight: 600;
+}
+
+.transcript .guide-handoff .handoff-edit {
+  width: 100%;
+  min-height: 6rem;
+  margin-top: .55rem;
+  padding: .65rem .75rem;
+  border: 1px solid #b79a72;
+  border-radius: .3rem;
+  background: var(--sheet, #fffef9);
+  color: var(--ink, #173b36);
+  font: inherit;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.transcript .guide-handoff .handoff-edit:disabled { opacity: .65; cursor: wait }

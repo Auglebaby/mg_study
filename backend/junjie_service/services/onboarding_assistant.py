@@ -250,9 +250,16 @@ def answer_onboarding_question(
             "入职指引回答未通过校验，本次未展示。请稍后重试或联系人工。",
             {"available": True},
         ) from exc
-    return {
+    result = {
         **normalized,
         "source": "onboarding_guide",
         **meta,
         "notice": "回答来自新人入职指南知识问答，仅供查阅；需要确认或办理请转人工。",
     }
+    if normalized.get("need_human_handoff"):
+        result["handoff_offer"] = {
+            "available": True,
+            "requires_confirmation": True,
+            "recommended_summary": normalized["handoff_summary"],
+        }
+    return result

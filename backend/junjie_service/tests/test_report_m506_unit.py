@@ -503,7 +503,7 @@ class NotificationTests(unittest.TestCase):
         with patch.object(
             nc.urllib.request,
             "urlopen",
-            return_value=FakeHTTPResponse(b'{"code":0,"message":"ok","data":{"id":1}}'),
+            return_value=FakeHTTPResponse(b'{"code":0,"message":"ok","data":{"log_id":1,"send_status":"sent","deliveries":[{"log_id":1,"channel":"system","send_status":"sent","mock":false}]}}'),
         ) as urlopen:
             result = nc.send_notification(
                 settings,
@@ -517,10 +517,11 @@ class NotificationTests(unittest.TestCase):
             )
         self.assertEqual(result["status"], "sent")
         self.assertEqual(result["response"]["code"], 0)
+        self.assertEqual(result["log_id"], 1)
         request = urlopen.call_args.args[0]
         self.assertEqual(request.full_url, "http://127.0.0.1:8004/api/wenhao/notify/send")
         self.assertEqual(request.get_method(), "POST")
-        self.assertEqual(request.headers.get("Authorization"), "Bearer secret-token")
+        self.assertEqual({k.lower(): v for k, v in request.headers.items()}.get("x-service-key"), "secret-token")
         payload = json.loads(request.data.decode("utf-8"))
         self.assertEqual(payload["user_id"], 2)
         self.assertEqual(payload["notification_type"], "report_failed")

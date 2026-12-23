@@ -1,9 +1,9 @@
 import { qimeiHub } from './qimei-hub.js'
-import { api } from './api.js'
+import { api } from './api.js?v=20261221-withdraw-v1'
 import { start } from './auth.js'
 import { resetSession, sessionSignal } from './storage.js'
 import { el } from './ui.js'
-import { today, assistant, manage, leads, org, integration } from './modules.js?v=20261221-policy-v2'
+import { today, assistant, manage, leads, org, integration } from './modules.js?v=20261222-audit-ledger-v6'
 
 const icons = {
   lifecycle: 'M4 3h16v18H4zM8 3v18M11 8h6m-6 4h6',
@@ -22,7 +22,7 @@ const icons = {
 async function junjieReports(root, ctx) {
   root.replaceChildren(el('p', 'muted', '正在加载俊杰报告与看板…'))
   try {
-    const { reportCenter } = await import('/api/junjie/ui/integration/report-center.js')
+    const { reportCenter } = await import('/api/junjie/ui/integration/report-center.js?v=20261221-closure-v2')
     if (ctx.signal.aborted) return
     root.replaceChildren()
     reportCenter(root, ctx)
@@ -39,7 +39,7 @@ async function junjieReports(root, ctx) {
 async function junjieDaily(root, ctx) {
   root.replaceChildren(el('p', 'muted', '正在加载员工日报…'))
   try {
-    const { dailyReports } = await import('/api/junjie/ui/integration/daily-report.js')
+    const { dailyReports } = await import('/api/junjie/ui/integration/daily-report.js?v=20261221-withdraw-v1')
     if (ctx.signal.aborted) return
     root.replaceChildren()
     dailyReports(root, ctx)
@@ -49,6 +49,20 @@ async function junjieDaily(root, ctx) {
     retry.type = 'button'
     retry.addEventListener('click', () => location.reload())
     root.replaceChildren(el('p', 'notice', '员工日报入口暂不可用，请确认俊杰服务已启动后刷新重试。'), retry)
+  }
+}
+
+// M0-04 审计日志：仅管理员菜单可见，真实权限仍由俊杰后端每次校验。
+async function junjieAudit(root, ctx) {
+  root.replaceChildren(el('p', 'muted', '正在加载审计日志…'))
+  try {
+    const { auditConsole } = await import('/api/junjie/ui/integration/audit-console.js?v=20261222-audit-ledger-v6')
+    if (ctx.signal.aborted) return
+    root.replaceChildren()
+    auditConsole(root, ctx)
+  } catch (error) {
+    if (ctx.signal.aborted) return
+    root.replaceChildren(el('p', 'notice', '审计日志入口暂不可用，请确认俊杰服务已启动后重试。'))
   }
 }
 
@@ -86,6 +100,7 @@ function enter(profile) {
     // 已登录的内部员工都可进入报告模块；能看哪些报告、看板与操作由俊杰后端按角色逐次校验。
     // 普通员工的基础模块清单未含 M5，因此这里不再以 M5 作为员工只读入口的前端前置条件。
     ['admin', 'manager', 'team_leader', 'employee'].includes(profile.role_code) && ['reports', '智能报告与看板', junjieReports],
+    profile.role_code === 'admin' && ['audit', '审计日志', junjieAudit],
     can('integration.manage') && ['integration', '集成与对账', integration, 'integration.manage']
   ].filter(Boolean)
   const tabs = [

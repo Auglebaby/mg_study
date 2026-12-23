@@ -22,6 +22,8 @@ from db import ping_database
 from routers.assistant import router as assistant_router
 from routers.audit import router as audit_router
 from routers.daily_management import router as daily_management_router
+from routers.audit_console import router as audit_console_router
+from routers.voice_draft import router as voice_draft_router
 from routers.daily_report import router as daily_report_router
 from routers.org import router as org_router
 from routers.org_directory import router as org_directory_router
@@ -86,6 +88,8 @@ app.include_router(daily_management_router, prefix="/api/junjie")
 app.include_router(daily_report_router, prefix="/api/junjie")
 app.include_router(assistant_router, prefix="/api/junjie")
 app.include_router(org_directory_router, prefix="/api/junjie")
+app.include_router(audit_console_router, prefix="/api/junjie")
+app.include_router(voice_draft_router, prefix="/api/junjie")
 
 # 俊杰前端与工作台扩展作为同源静态资源由本服务托管，不代理或改写其他成员的服务。
 # dist 由 npm run build 生成；测试或尚未构建时 check_dir=False，避免影响后端启动。

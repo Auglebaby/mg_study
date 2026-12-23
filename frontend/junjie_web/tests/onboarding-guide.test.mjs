@@ -39,8 +39,18 @@ describe('新人入职指引的意图路由、展示白名单与错误说明', (
       answer: '第一周先完成入职登记。',
       citations: ['公司新人指南.docx'],
       need_human_handoff: true,
-      handoff_summary: '请向人力确认材料。'
+      handoff_summary: '请向人力确认材料。',
+      handoff_offer: null
     })
+    expect(validateOnboardingResult({
+      answer: '需要人工确认。', citations: ['公司新人指南.docx'], need_human_handoff: true,
+      handoff_summary: '请向人力确认材料。',
+      handoff_offer: { available: true, requires_confirmation: true, recommended_summary: '请人工确认材料。', token: 'ignored', assigned_to: 'ignored' }
+    }).handoff_offer).toEqual({ available: true, requires_confirmation: true, recommended_summary: '请人工确认材料。' })
+    expect(validateOnboardingResult({
+      answer: '普通回答。', citations: [], need_human_handoff: false, handoff_summary: '',
+      handoff_offer: { available: true, requires_confirmation: true, recommended_summary: '不应出现' }
+    }).handoff_offer).toBeNull()
     expect(validateOnboardingResult({
       answer: '回答', citations: [], need_human_handoff: false, handoff_summary: ''
     }).citations).toEqual([])
