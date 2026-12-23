@@ -83,6 +83,20 @@ class ReportPreviewRequest(BaseModel):
     template_config: TemplateConfig | None = Field(default=None)
 
 
+class AIReportDraftRequest(BaseModel):
+    """四份通用报告的 AI 草稿请求；身份、口径和上游配置均由服务端决定。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    report_type: Literal[
+        "customer_ops",
+        "daily_summary",
+        "weekly_summary",
+        "complaint_weekly",
+    ]
+    report_date: date = Field(..., description="报告观察日（YYYY-MM-DD）")
+
+
 class DailyReportSaveRequest(BaseModel):
     """员工本人日报的草稿/确认提交载荷；身份与状态只由服务端决定。"""
 

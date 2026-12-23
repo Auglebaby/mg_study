@@ -63,6 +63,15 @@ class Settings:
     dify_m5_08_api_url: str = ""
     dify_m5_08_api_key: str = ""
     dify_m5_08_timeout_seconds: float = 45.0
+    # 四份通用报告的 AI 草稿：只调用各自已发布的专项工作流，结果经校验后
+    # 仅存为非正式草稿，不接入现有自动生成/确认/调度管线。
+    dify_m5_base_url: str = ""
+    dify_m5_01_api_key: str = ""
+    dify_m5_02_api_key: str = ""
+    dify_m5_03_api_key: str = ""
+    dify_m5_05_api_key: str = ""
+    dify_m5_timeout_seconds: float = 90.0
+    dify_m5_insecure_tls: bool = False
     # M3-07 新人入职指引：只读知识问答，凭据仅在服务端；未配置时明确拒绝。
     dify_m3_07_base_url: str = ""
     dify_m3_07_api_key: str = ""
@@ -136,6 +145,13 @@ def load_settings() -> Settings:
         dify_m5_08_api_url=os.getenv("DIFY_M5_08_API_URL", "").strip(),
         dify_m5_08_api_key=os.getenv("DIFY_M5_08_API_KEY", "").strip(),
         dify_m5_08_timeout_seconds=_env_float("DIFY_M5_08_TIMEOUT_SECONDS", 45.0),
+        dify_m5_base_url=os.getenv("DIFY_M5_BASE_URL", "").strip(),
+        dify_m5_01_api_key=os.getenv("DIFY_M5_01_API_KEY", "").strip(),
+        dify_m5_02_api_key=os.getenv("DIFY_M5_02_API_KEY", "").strip(),
+        dify_m5_03_api_key=os.getenv("DIFY_M5_03_API_KEY", "").strip(),
+        dify_m5_05_api_key=os.getenv("DIFY_M5_05_API_KEY", "").strip(),
+        dify_m5_timeout_seconds=_env_float("DIFY_M5_TIMEOUT_SECONDS", 90.0),
+        dify_m5_insecure_tls=_env_bool("DIFY_M5_INSECURE_TLS", False),
         dify_m3_07_base_url=os.getenv("DIFY_M3_07_BASE_URL", "").strip(),
         dify_m3_07_api_key=os.getenv("DIFY_M3_07_API_KEY", "").strip(),
         dify_m3_07_timeout_seconds=_env_float("DIFY_M3_07_TIMEOUT_SECONDS", 60.0),

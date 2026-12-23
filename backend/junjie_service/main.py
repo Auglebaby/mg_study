@@ -26,6 +26,7 @@ from routers.daily_report import router as daily_report_router
 from routers.org import router as org_router
 from routers.org_directory import router as org_directory_router
 from routers.report import router as report_router
+from routers.report_ai import router as report_ai_router
 from routers.report_ext import router as report_ext_router
 from services.report_service import ReportServiceError
 from services.report_scheduler import (
@@ -78,6 +79,7 @@ app = FastAPI(
 app.include_router(org_router, prefix="/api/junjie")
 app.include_router(audit_router, prefix="/api/junjie")
 app.include_router(report_router, prefix="/api/junjie")
+app.include_router(report_ai_router, prefix="/api/junjie")
 app.include_router(report_ext_router, prefix="/api/junjie")
 # 个人台账的静态路径 /me/ledger 必须先于 /me/{report_date} 注册，避免被动态日期段吞掉。
 app.include_router(daily_management_router, prefix="/api/junjie")
