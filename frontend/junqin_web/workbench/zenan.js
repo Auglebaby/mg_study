@@ -707,6 +707,32 @@ async function openConfirm(actionId, params, reason) {
   showConfirmModal()
 }
 
+async function openIntakeReport(subjectType, subjectId) {
+  say('录入已确认，正在生成研判报告…')
+  render()
+  try {
+    const report = await ctx.api('/api/zenan/reports/generate', { body: {
+      subject_type: subjectType, subject_id: Number(subjectId),
+      polish: true, operator_id: Number(ctx.userId),
+    } })
+    draft.reports.detail = report
+    draft.studentReports = null
+    draft.studentTab = 'report'
+    draft.reportsLoaded = false
+    say('录入已确认，研判报告 #' + report.report_id + ' 已生成。')
+    await refreshStudentReports().catch(() => {})
+    render()
+    openDialog('研判报告 #' + report.report_id, reportDetailBlock(), async () => {
+      draft.reports.detail = null
+      closeDialog()
+      render()
+    }, { wide: true })
+  } catch (error) {
+    say('录入已确认，但研判报告生成失败：' + safeMessage(error), true)
+    render()
+  }
+}
+
 async function confirmDecision(approve) {
   const current = draft.confirm
   if (!current) return
@@ -725,6 +751,7 @@ async function confirmDecision(approve) {
     return
   }
   draft.confirmBusy = true
+  let intakeReport = null
   try {
     const outcome = await ctx.api('/api/zenan/write-ops/confirm', { body: {
       request_id: p.request_id, confirm_token: p.confirm_token,
@@ -744,8 +771,9 @@ async function confirmDecision(approve) {
       say('已确认执行' + (data.request_id ? `（请求 ${data.request_id}）` : '') + '。')
       if (current.actionId === 'student.intake.confirm' && result.subject_type && result.subject_id) {
         draft.subject = { subject_type: result.subject_type, subject_id: Number(result.subject_id) }
-        draft.studentTab = 'overview'
+        draft.studentTab = 'report'
         draft.chat = { log: [], input: '', busy: false, suggestions: [] }
+        intakeReport = { subjectType: result.subject_type, subjectId: Number(result.subject_id) }
       }
     }
   } catch (error) {
@@ -765,6 +793,9 @@ async function confirmDecision(approve) {
       await refreshPoolDetail(draft.poolDetail.potential_id).catch(() => {})
     }
     render()
+    if (intakeReport) {
+      await openIntakeReport(intakeReport.subjectType, intakeReport.subjectId)
+    }
   }
 }
 
