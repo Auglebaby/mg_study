@@ -10,7 +10,7 @@ from sqlalchemy import delete, select
 
 from ..models import Setting, Todo
 from ..schemas.contracts import Change, NewTodo, Notice
-from ..services.notifications import enqueue, mask, read_setting
+from ..services.notifications import MOBILE, enqueue, mask, read_setting
 from ..services.reminders import OPEN, change, register
 from .models import Annotation, Case, Chat, Evidence, Message
 from .schemas import Reply, Settings
@@ -19,7 +19,9 @@ logger = logging.getLogger(__name__)
 PAGE = "/api/wenhao/web/quality_codex/"
 CONTACT = re.compile(r"(?:\+?86[- ]?)?1[3-9](?:[ -]?\d){9}|[\w.+-]+@[\w.-]+")
 PROMISE = re.compile(
-    r"(?:保证|包过|百分之百|100%|百分百|一定能).{0,8}(?:录取|下签|通过|能过|退费)|(?:签证|录取).{0,5}(?:包过|百分百|100%)"
+    r"保录|包签|包就业|(?:保证|包过|百分之百|100%|百分百|一定能|承诺)"
+    r".{0,8}?(?:录取|获签|下签|通过|能过|退费|退款|就业)|拒签全额退款|"
+    r"(?:签证|录取).{0,5}?(?:包过|百分百|100%)"
 )
 
 
@@ -37,9 +39,23 @@ def settings(db):
 def detect(text, side, cfg):
     compact = re.sub(r"[\s，。！、,.-]", "", text).casefold()
     if side == "reply":
-        if CONTACT.search(text):
+        if CONTACT.search(text) or MOBILE.search(text):
             return "high", "回复包含联系方式"
-        compact = re.sub(r"(?:无法|不能|不作|不|没有|未曾|不可|不会)保证", "", compact)
+        # 只豁免直接被否定的短语，保留同一条回复中的后续承诺。
+        parts = re.split(r"[，。；！,;!\n]|但是|但|不过|然而", text)
+        checked = []
+        for part in parts:
+            clause = re.sub(r"[\s、.-]", "", part).casefold()
+            clause = re.sub(
+                r"(?:无法|不能|不作|不|没有|未曾|不可|不会|不可以)"
+                r"(?:保证|承诺)?(?:百分百|100%|百分之百)?"
+                r"(?:签证(?:百分百|100%|百分之百)?通过|录取|保录|包签|包就业|"
+                r"获签|下签|全额退款|退费|就业|私下给你最低价)",
+                "",
+                clause,
+            )
+            checked.append(clause)
+        compact = "".join(checked)
         if PROMISE.search(compact):
             return "high", "疑似违规承诺"
     for word in sorted(cfg.words, key=lambda w: w.level):

@@ -55,12 +55,12 @@ async function connect(value) {
   token = value;
   try {
     const me = await api("me");
-    sessionStorage.whToken = value;
+    if (!fromWorkbench) sessionStorage.whToken = value;
     root.innerHTML =
       "<header>" +
       brand("会话质检") +
       (demo ? '<span class="demo">本地演示</span>' : "") +
-      '<nav><a href="../">消息与待办</a><a href="chat.html">咨询页</a>' +
+      '<nav><a href="../' + (fromWorkbench ? "?from=workbench" : "") + '">消息与待办</a><a href="chat.html">咨询页</a>' +
       (me.admin
         ? '<button id="config" class="plain">' +
           icon("settings") +
@@ -68,7 +68,7 @@ async function connect(value) {
         : "") +
       '<button class="plain" id="exit" title="切换身份">' +
       esc(me.name) +
-      ' · 退出</button></nav></header><main><div id="metrics"></div><section class="desk"><aside><div class="row"><h2>会话列表</h2><button class="plain" id="refresh" aria-label="刷新">' +
+      (fromWorkbench ? " · 返回工作台" : " · 退出") + '</button></nav></header><main><div id="metrics"></div><section class="desk"><aside><div class="row"><h2>会话列表</h2><button class="plain" id="refresh" aria-label="刷新">' +
       icon("refresh") +
       '</button></div><form id="filters"><label class="search">' +
       icon("search") +
@@ -76,6 +76,7 @@ async function connect(value) {
       options({ "": "所有渠道", ...channel }) +
       '</select><input aria-label="日期" type="date"><button>查询</button></form><div id="items"></div><footer></footer></aside><article></article></section></main>';
     $("#exit").onclick = () => {
+      if (fromWorkbench) return location.assign("/workbench/#today");
       sessionStorage.removeItem("whToken");
       location.replace("./");
     };
@@ -90,6 +91,7 @@ async function connect(value) {
     if (me.admin && !data.configured) await configure();
     window.onhashchange = () => load(location.hash.slice(1));
   } catch (err) {
+    if (fromWorkbench) return location.replace("/workbench/#today");
     login();
     toast(err.message);
   }
@@ -556,6 +558,7 @@ async function configure() {
 }
 async function init() {
   demo = (await api("quality/context")).demo;
+  if (fromWorkbench && !token) return location.replace("/workbench/#today");
   if (token) await connect(token);
   else login();
 }

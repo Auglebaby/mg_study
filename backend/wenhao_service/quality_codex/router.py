@@ -6,12 +6,11 @@ from typing import Literal
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from shared.auth_client import verify_context
 from sqlalchemy import case as when
 from sqlalchemy import func, or_, select
 
-from shared.auth_client import verify_context
-
-from ..assistant import reception
+from ..assistant import knowledge, reception
 from ..main import admin, can_manage, ok, trusted, user
 from ..models import Setting, now
 from . import service
@@ -228,7 +227,12 @@ def router(store):
             return ok(detail(db, *get(db, sid, allowed), False))
 
     @api.post("/chat-sessions/{sid}/messages")
-    def send(sid: str, req: Send, allowed=visitor_auth):
+    def send(
+        sid: str,
+        req: Send,
+        allowed=visitor_auth,
+        portal_faq_id: int | None = Query(None, ge=1, le=2**63 - 1),
+    ):
         with store.write() as db:
             chat, c = get(db, sid, allowed)
             cfg = settings(db)
@@ -243,6 +247,22 @@ def router(store):
                 )
             ):
                 return ok({"message_id": ev.message_id})
+            if (
+                suite
+                and portal_faq_id is not None
+                and not reception.requests_agent(req.content)
+            ):
+                answer = knowledge.portal_answer(store, db, portal_faq_id, req.content)
+                if answer:
+                    reply = Reply(
+                        event_id=f"agent_{ev.message_id:08d}",
+                        source="faq",
+                        content=answer,
+                        operator_id=cfg.reviewer,
+                        citation=f"官网常见问题 #{portal_faq_id}",
+                    )
+                    record(db, chat, c, reply, cfg, now())
+                    return ok({"message_id": ev.message_id})
             if demo and not suite:
                 reply = demo_reply(req)
                 record(db, chat, c, reply, cfg, now(), service.audit(reply, sid))
@@ -328,6 +348,8 @@ def router(store):
             chat, c = get(db, sid, allowed)
             if chat.status == "active":
                 raise HTTPException(409, "请先结束会话")
+            if c.stars:
+                raise HTTPException(409, "会话已评价")
             if not confirm:
                 return ok(
                     {

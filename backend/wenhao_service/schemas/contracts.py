@@ -136,6 +136,7 @@ class NewTodo(Target):
 
 
 class Change(Input):
+    preview_version: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     status: Literal["pending", "in_progress", "done", "cancelled"]
     assignee_id: PositiveInt | None = None
     confirmed: bool = False

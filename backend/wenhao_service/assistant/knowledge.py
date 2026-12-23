@@ -137,6 +137,67 @@ def version_of(db, id):
     )
 
 
+DESTINATION = re.compile(
+    r"德国|新加坡|英国|加拿大|日本|中国|美国|澳大利亚|澳洲|韩国|马来西亚|法国|新西兰|泰国|瑞士|意大利|爱尔兰|荷兰|西班牙"
+)
+
+
+def compatible(question, evidence):
+    """Require literal support for facts that fuzzy matching can easily invert."""
+    if any(country not in evidence for country in DESTINATION.findall(question)):
+        return False
+    for topic in (
+        "退款|退费",
+        "退学",
+        "劣势|缺点|弊端|坏处",
+        "报名时间|报名截止|截止日期",
+    ):
+        if re.search(topic, question) and not re.search(topic, evidence):
+            return False
+    return not ("续签" in evidence and "签证" in question and "续签" not in question)
+
+
+def portal_answer(store, db, faq_id, question):
+    """Only echo an exact, enabled public FAQ. Never trust an answer from the browser."""
+    row = None
+    if getattr(store, "demo", False):
+        entry = getattr(store, "portal_faqs", {}).get(faq_id)
+        if not entry or entry["question"] != question:
+            return None
+        answer = entry["answer"]
+    else:
+        # Match the portal's first published question, excluding unreviewed AI entries.
+        row = db.get(Faq, faq_id)
+        if (
+            not row
+            or row.status != 1
+            or row.source_type != "manual"
+            or "常见问题变体" in row.question
+            or row.question != question
+        ):
+            return None
+
+        def stem(text):
+            return re.sub(r"\s+", "", text).rstrip("。．.！？!?，,、；;：:…")
+
+        key = stem(question)
+        earlier = select(Faq.question).where(
+            Faq.id < faq_id, Faq.status == 1, ~Faq.question.contains("常见问题变体")
+        )
+        if not key or any(stem(text) == key for text in db.scalars(earlier)):
+            return None
+        answer = row.answer
+    if (
+        not answer
+        or len(answer) > 4000
+        or re.search(r"账户号码|银行账号|\d{12,}", answer)
+    ):
+        return None
+    if row is not None:
+        row.hit_count += 1
+    return clean(answer)
+
+
 def match(db, query):
     q = norm(query)
     if not q or len(q) > 160:
@@ -149,6 +210,8 @@ def match(db, query):
             select(Revision.id).where(Revision.faq_id == Faq.id).exists(),
         )
     ):
+        if not compatible(q, norm(row.question + row.answer)):
+            continue
         best = 0
         for text in [row.question, *(row.keywords or [])]:
             target = norm(text)
@@ -284,9 +347,7 @@ def retrieve(query):
         for title, body in snippets(text)
     )
     for name, title, body in candidates:
-        if name not in docs or any(
-            country in query and country not in name for country in ("德国", "新加坡")
-        ):
+        if name not in docs or not compatible(query, name + title + body[:650]):
             continue
         row, text = docs[name]
         if title == "知识库原文" and norm(body) not in norm(text):
