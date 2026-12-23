@@ -1,8 +1,10 @@
 """增值转化与老带新推荐（M4-07）路由。"""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from pathlib import Path
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from db import get_db
@@ -107,28 +109,57 @@ def create_lead(
 
 @router.get("/leads")
 def list_leads(
+    request: Request,
     student_id: int | None = None,
     status: str | None = None,
     user: AuthUser = Depends(require_non_guardian),
     db: Session = Depends(get_db),
 ):
     items = upsell_service.list_leads(db, user, student_id=student_id, status=status)
+    if user.is_student:
+        from services import inquiry_progress
+        inquiry_progress.enrich(items, request.headers.get("X-Session-Token", "").strip())
+        for row in items:
+            row.pop("zenan_lead_id", None)
+            row.pop("push_response", None)
     return ok(
         {
             "items": items,
             "total": len(items),
             "status_labels": upsell_service.LEAD_STATUS_LABELS,
+            **({"operator_id": user.id, "operator_role": user.role_code} if user.is_staff else {}),
         }
     )
 
 
 @router.post("/leads/{lead_id}/push")
 def push_lead(
-    lead_id: int,
+    lead_id: int, request: Request,
     user: AuthUser = Depends(require_upsell_staff),
     db: Session = Depends(get_db),
 ):
-    return ok(upsell_service.manual_push_lead(db, user, lead_id))
+    return ok(upsell_service.manual_push_lead(
+        db, user, lead_id, session=request.headers.get("X-Session-Token", "").strip()))
+
+
+class ConfirmLeadRequest(BaseModel):
+    retain_demo_follow_up_for: int | None = Field(default=None, strict=True, gt=0)
+    request_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
+@router.post("/leads/{lead_id}/push/confirm")
+def confirm_lead(lead_id: int, body: ConfirmLeadRequest, request: Request,
+                 user: AuthUser = Depends(require_upsell_staff), db: Session = Depends(get_db)):
+    return ok(upsell_service.manual_push_lead(
+        db, user, lead_id, request_id=body.request_id, retain_demo_follow_up_for=body.retain_demo_follow_up_for,
+        session=request.headers.get("X-Session-Token", "").strip()))
+
+
+@router.get("/crm", response_class=HTMLResponse, include_in_schema=False)
+def crm_page():
+    return HTMLResponse(Path(__file__).with_name("crm.html").read_text(encoding="utf-8"),
+                        headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY",
+                                 "Referrer-Policy": "no-referrer"})
 
 
 @router.get("/referrals")

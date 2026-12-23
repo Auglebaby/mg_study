@@ -1,8 +1,10 @@
 import { confirmation } from './confirmation.js'
+import { splitScoreReminder, runScoreReminder, reminderOnly } from './combined-tasks.js'
 import { api } from './api.js'
 import { createVoice, locales } from './voice.js'
 import { labels } from './butler-labels.js'
-import { display, element as el, renderCards, renderMarkdown } from './butler-content.js'
+import { onStudentLanguage, setStudentLanguage, studentLanguage, studentText } from './student-language.js'
+import { display, element as el, renderCards, renderMarkdown, replyText } from './butler-content.js'
 
 const paths = {
   menu: 'M3 5h18M3 12h13M3 19h18', close: 'M5 5l14 14M5 19 19 5',
@@ -66,30 +68,84 @@ const transactions = '/api/junqin/portal/chat'
 const specialized = '/api/qimei/chat/messages'
 const naturalChat = '/api/junqin/portal/butler/chat'
 const studentIntents = [
+  /有哪些项目|有什么项目|项目列表|项目清单|项目目录|我的申请|申请状态|申请结果|申请院校|报考|服务团队|个人档案|我的档案|我的待办|今日待办|站内通知|我的任务|转接记录|求助状态|人工客服|我的记忆|长期记忆|我的偏好|我的目标|邀请记录|同学邀请|邀请码|邀请状态|账单|费用明细|我的费用|收费明细|缴费|服务合同|我的合同/,
+  /(?:查|看|搜索|浏览|列出|显示).{0,14}(?:申请|待办|合同|费用|通知|顾问|邀请|转接|记忆|偏好|时间|时间表|档案|成绩|求助|项目|课程|政策|海外生活|语言班)/,
+  /我(?:现在|平时|最近|一直)?(?:最|比较|很|更|不太|不再|不)?(?:喜欢|爱)/,
+  /记住|记得|不要保存|别保存|(?:我|我们)(?:刚|上[一1]?[条句轮次个]|之前|以前).{0,12}(?:什么|啥|哪句|哪些|再说一遍)|(?:刚才|刚刚|上[一1]?[条句轮次])我.{0,10}(?:什么|啥|哪句)|(?:复述|重复|回顾|回忆).{0,6}我(?:刚|上)|我们聊过/,
+  /顾问|跟进老师|申请老师|主顾问|新老师|交接|对接人|换了?老师|申请.{0,10}(?:谁|哪位|负责人|接手|跟进)|(?:谁|哪位|哪个老师).{0,12}(?:申请|对接我|跟进我)|(?:大学|学院).{0,10}(?:负责|跟进|谁)/,
   /学业|截止|ddl|考试|考务|准考证|论文|答辩|提醒/i,
   /申请进度|进度|网申|文书|offer|录取|签证|材料审核/i,
   /心情|压力|焦虑|难过|难受|郁闷|失眠|睡不着|孤独|想家|情绪|崩溃|想哭|抑郁|心累|很累|好累|自伤|自杀|不想活|轻生/,
   /就医|医院|医保|看病|租房|地铁|公交|交通|使馆|领事|紧急电话|报警|急救|海外生活|同学社区|社区/,
   /转介绍|老带新|优惠码|增值|续费|转人工|找老师|联系班主任|联系顾问/,
-  /几点|现在时间|汇率|换算|计算器|^\s*[\d.+\-*/()\s=]{3,}$|查.{0,4}天气|天气预报/,
-  /(?:北京|上海|广州|深圳|香港|伦敦|柏林|慕尼黑|新加坡|东京|纽约|悉尼|多伦多|巴黎|首尔).{0,6}天气/
+  /留学圈|帖子|发帖|发个帖|贴吧|退费|退款|退钱|退单|退课|退学费|退培训费|退报名费|不想学了|不学了/,
+  /几点|几号|星期几|周几|现在时间|汇率|换算|计算器|摄氏度|华氏度|多少(?:公斤|千克|英里|公里|厘米|米|斤|磅)/
 ]
+
+function asksForTool(content) {
+  const compact = content.normalize('NFKC').replace(/\s+/g, '')
+  const weather = /天气|气温|温度|下雨|降雨|冷不冷|热不热|带伞|雨伞|穿什么|刮风|下雪|降温|降水|晴天|几度|多云/
+  if (weather.test(compact) && !/(?:随便聊|闲聊|天气(?:真好|很好|不错|真不错|好好))/.test(compact)) return true
+  if (/^(?:再|然后|接着)(?:乘以?|除以|加上?|减去?)[+-]?\d+(?:\.\d+)?[。=!]?$/.test(compact)) return true
+  const expr = compact.replace(/^(?:请问|请)?(?:我想|我要)?(?:帮我|给我)?(?:查一下|查看|查询|看看|查查|查|看)?(?:计算一下|计算|算一下|算一算|算算|算|求一下|求值)?[:，,]?/, '')
+    .replace(/[?。!]+$/, '').replace(/(?:结果是多少|等于多少|是多少|得多少|等于几|是几|多少|等于|=)$/, '')
+  if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(expr)) return false
+  return /^[\d零〇一二两三四五六七八九十百千.()+*/%×÷xX加上减去乘除以的-]+$/.test(expr)
+    && /[\d零〇一二两三四五六七八九十百千)][+*/%×÷xX加减乘除的-]/.test(expr)
+}
+
+// 教务服务用“查询…记录”区分读取和填写，只有完整的本人查询短句可归一化。
+export function transactionLookup(content) {
+  const match=/^(?:请问|请|麻烦)?(?:我想|我要)?(?:帮我|给我)?(?:查看|查询|查一下|查下|查一查|查查|看看|看一下|看下|看|查)(?:一下)?(?:我的|本人)?(请假|反馈|工单|投诉|成绩|分数|绩点)(?:申请记录|记录|列表|情况|状态|进度|进展|结果)?[。！!？?呢吗]*$/.exec(content.trim())
+  if(!match)return null
+  if(match[1]==='请假')return '查询我的请假记录'
+  if(['反馈','投诉','工单'].includes(match[1]))return '查询我的工单记录'
+  return '查询我的成绩'
+}
 
 export function chatPath(content, state = {}) {
   const transaction = /请假|病假|事假|销假|请.{1,5}天假|工单|反馈|投诉|提交建议|成绩|查.{0,5}(?:分数|绩点)|我的绩点/
+  if (requiresCare(content)) return specialized
+  if (/(?:别人|同学|室友|舍友|朋友|他人).{0,6}(?:成绩|分数|绩点|请假记录|投诉记录|工单记录)/.test(content)) return specialized
+  if (!state.pending && transactionLookup(content)) return transactions
+  if (!state.pending && reminderOnly(content)) return specialized
+  const last = state.rows?.at(-1)
+  if (!state.pending && (/^(?:确认设置|确认取消|提前.{1,12}|改成提前.{1,12})[。！! ]*$/.test(content.trim())
+    || (last?.intent === 'custom_reminder' && /^(?:确认|放弃|取消|算了|不用了|改成|明早|明天|后天|上午|下午|晚上|\d{1,2}[:：点])/.test(content))
+    || (/^(?:请|帮我|麻烦|明早|明天|后天|上午|下午|晚上|\s|[0-9一二三四五六七八九十点分:：])*提醒我.{0,30}(?:查|看).{0,6}成绩/.test(content)
+      && !splitScoreReminder(content)))) return specialized
+  if (!state.pending && last?.data?.preview && /^(?:取消|放弃|确认(?:提交|更新)?(?:投诉|档案)\s*#?\d+)[。！! ]*$/.test(content.trim())) return specialized
+  if (!state.pending && !/投诉|请假|工单|反馈/.test(content)
+    && /(?:更新|补全|填写|完善|修改|录入)(?:我的|本人)?档案|(?:保存|记录)到档案|^确认(?:更新)?档案\s*#?\d+/.test(content)) return specialized
   if (state.pending || (content === '继续' && state.followups?.length) || transaction.test(content)) return transactions
-  return studentIntents.some(intent => intent.test(content)) ? specialized : naturalChat
+  if (/活动|讲座|说明会|宣讲|分享会|公开课|开放日|沙龙|研讨会|交流会|招生会/.test(content)
+    || (last?.intent === 'event_query' && /第.{1,2}[场个项条]|这场|那场|余位|名额|满了|还有位|还有票|在哪|哪里举办|地点|地址|几号|几点|什么时候|报名|报个名|参加|候补/.test(content))) return specialized
+  if (/crm|升学咨询|咨询(?:意向|登记|进度|跟进|记录)|(?:硕士|博士|硕博|读研|留学)咨询|升学意向|我的意向|登记的咨询/i.test(content)
+    || (last?.intent === 'inquiry_progress' && /上次|最近|最新|跟进|什么时候|有更新|有消息|联系我|详细|进展|再查|下一步|需要我做什么|有回复/.test(content))) return specialized
+  if (last?.intent === 'consultant_query' && content.length <= 48 &&
+      /谁|哪位|接手|接单|接收|收到|确认了|联系他|联系她|交接|负责|跟进|大学|学院|学校|现在呢|目前呢|等多久|换到|接了|再查一下/.test(content)) return specialized
+  if (last?.intent === 'business_support' && last.data?.submitted === false
+    && /^(?:是的?|确定|确认|对的?|需要|请联系顾问|确认转接|继续办理|不用了?|算了|不退了|只是问问|因为.{1,30})[啊呀吧！!。]*$/.test(content.trim())) return specialized
+  // 学生助手能直接回应完整的短句。带业务内容的问候继续由原有规则判断。
+  if (/^(?:你好+|您好|嗨+|哈[喽啰罗]|在吗|在不在|有人吗|早安|早上好|上午好|中午好|下午好|晚上好|晚安|hello|hi|hey|谢谢+你?|多谢|再见|拜拜|bye|thanks?|(?:我想|想|陪我|随便)?(?:聊聊|聊聊天|聊天))[呀啊哦呢哈吗吧啦]*[。，,！!？?~～]*$/i.test(content.trim())) return specialized
+  return state.config?.model_session_only || publicStudyQuestion(content) || asksForTool(content)
+    || studentIntents.some(intent => intent.test(content)) ? specialized : naturalChat
 }
+
+const requiresCare = text => /自杀|轻生|自残|自伤|伤害自己|不想活|想死|救命|紧急求助|生命危险|急救|报警|焦虑|崩溃|抑郁/.test(text)
+// 与 qimei 的公开学习问法保持一致，业务数据和个人记忆不作为外发上下文。
+export const publicStudyQuestion = text => /^(如何提高学习效率|如何背单词|如何做笔记|什么是光合作用|德国申请需要准备什么材料)[ 。！？?]*$/.test(text.trim())
 
 function isCare(message) {
   return [message, message?.data].some(item => item && (
     /psych|emotion|care|handover|emergency|crisis|high.risk/i.test(item.intent) ||
-    item.notice || item.high_risk || item.is_high_risk || item.risk?.high_risk ||
+    item.notice || item.risk?.triggered || item.high_risk || item.is_high_risk || item.risk?.high_risk ||
     /high|critical|urgent|severe|高/i.test(item.risk?.level || item.risk_level || item.risk)
   ))
 }
 
 export function shouldFallbackToButler(data) {
+  if (data?.data?.tool || /^(agent_|forum_query|event_query|project_query|business_support)/.test(data?.intent || '')) return false
   return !isCare(data) && /没有可核实的当期资料|暂时没有可核实的答案|请提供一个明确城市/.test(data?.reply)
 }
 
@@ -98,13 +154,17 @@ export function butlerRequest(content, language, state) {
   const rows = state.rows.slice(-12)
   for (let i = 1; i < rows.length; i++) {
     const [question, response] = [rows[i - 1], rows[i]]
-    if (question.role !== 'user' || response.role !== 'assistant' || response.privateCare || isCare(response)) continue
+    if (question.role !== 'user' || response.role !== 'assistant' || response.privateCare || isCare(response)
+      || response.example || response.transaction || response.data?.preview || response.intent?.startsWith('memory_')
+      || ['event_query', 'project_query', 'inquiry_progress', 'consultant_query', 'record_privacy', 'profile_info', 'feedback_submit',
+          'progress_query', 'academic_query', 'fees_query', 'support_status', 'business_support',
+          'portal_query', 'referral', 'exam_apply', 'custom_reminder'].includes(response.intent)) continue
     client_history.push({ query: display(question.content).slice(0, 800), answer: display(response.reply).slice(0, 800) })
   }
   return { query: content, language, conversation_id: state.butlerConversation || '', client_history }
 }
 
-export function renderButler({ root, token, signal, back, expire, conversation: state, pages }) {
+export function renderButler({ root, token, signal, back, expire, conversation: state, pages, floating=false, openEventSignup }) {
   let config = state.config || { language: 'zh', options: [], ui: { welcome: '你好！想从哪里开始？', placeholder: '想聊点什么？' } }
   let t = labels(config.language)
   let popular = [], sessions = [], historyStatus = 'loading'
@@ -127,7 +187,7 @@ export function renderButler({ root, token, signal, back, expire, conversation: 
   feed.setAttribute('role', 'log')
   search.type = 'search'
   input.maxLength = 2000
-  input.rows = 2
+  input.rows = floating ? 1 : 2
   input.value = state.draft
   function label(key, tag = 'span') {
     const item = el(tag, '', t[key])
@@ -179,7 +239,18 @@ export function renderButler({ root, token, signal, back, expire, conversation: 
   const picker = el('select')
   const overview = el('a', '', '← 返回总览')
   overview.href = '#student/overview'
-  top.append(menu, icon('book'), label('brand', 'strong'), overview, picker, control('home', back))
+  if (floating) {
+    const full=el('a','','全屏')
+    full.href='#student/butler'
+    const close=el('button','','关闭')
+    close.type='button'
+    close.setAttribute('aria-label','关闭管家对话')
+    close.onclick=back
+    top.append(icon('book'),label('brand','strong'),full,close)
+  } else {
+    top.append(menu)
+    top.append(icon('book'), label('brand', 'strong'), overview, picker, control('home', back))
+  }
   const latest = control('latest', bottom, 'latest')
   latest.className = 'bt-latest'
   latest.hidden = true
@@ -194,6 +265,7 @@ export function renderButler({ root, token, signal, back, expire, conversation: 
   app.append(side, shade, main, dialog)
   root.replaceChildren(app)
   const voice = createVoice({ language: config.language, signal, onChange: showSpeech })
+  if(floating) root.addEventListener('close',()=>voice.cancel(),{signal})
   document.getElementById('companion')?.addEventListener('click', voice.stop, { signal })
   signal.addEventListener('abort', () => {
     state.draft = input.value
@@ -202,7 +274,7 @@ export function renderButler({ root, token, signal, back, expire, conversation: 
 
   function updateInput() {
     input.style.height = 'auto'
-    input.style.height = input.scrollHeight + 'px'
+    if (input.scrollHeight) input.style.height = input.scrollHeight + 'px'
     input.readOnly = sending || reading || busyVoice(voice.state)
     submit.disabled = input.readOnly || switching || !input.value.trim() || input.value.length > input.maxLength
     mic.disabled = input.readOnly || switching
@@ -282,7 +354,8 @@ export function renderButler({ root, token, signal, back, expire, conversation: 
   }
 
   function drawChips() {
-    const qs = questions(config.ui, popular, config.language)
+    const qs = floating && config.language==='zh' ? ['我的申请进度','最近的学业节点','如何做笔记']
+      : questions(config.ui, popular, config.language)
     chips.replaceChildren(...qs.map((q, i) => {
       const btn = el('button')
       const index = config.language === 'zh' ? topic(q) : config.ui.suggestions?.indexOf(q)
@@ -300,11 +373,21 @@ export function renderButler({ root, token, signal, back, expire, conversation: 
     if (!options.length) select.add(new Option('中文', 'zh'))
     select.value = config.language
     select.setAttribute('aria-label', config.ui.language_label || '语言')
-    select.onchange = () => changeLanguage(select.value)
+    select.onchange = () => changeLanguage(select.value, true)
     select.disabled = switching || !options.length
   }
   function translate() {
     app.lang = locales[config.language]
+    const ui = text => studentText(text,config.language)
+    overview.textContent = '← '+ui('返回总览')
+    if (floating) {
+      top.querySelector('a').textContent = ui('全屏')
+      const close = top.querySelector('button')
+      close.textContent = ui('关闭')
+      close.setAttribute('aria-label',ui('关闭管家对话'))
+      root.setAttribute('aria-label',ui('AI 留学管家'))
+    }
+
     for (const item of app.querySelectorAll('[data-label]')) item.textContent = t[item.dataset.label]
     for (const item of app.querySelectorAll('[data-hint]')) {
       item.title = t[item.dataset.hint]
@@ -313,7 +396,7 @@ export function renderButler({ root, token, signal, back, expire, conversation: 
     populate(picker)
     search.placeholder = t.search
     search.setAttribute('aria-label', t.search)
-    input.placeholder = config.ui.placeholder
+    input.placeholder = floating && config.language==='zh' ? '输入问题，和管家聊聊…' : config.ui.placeholder
     mic.title = t.mic + ' · ' + t.disclosure
     input.setAttribute('aria-label', config.ui.placeholder)
     const text = config.ui.welcome.replace(/[,、]?\s*\{name\}(さん|님)?/, '')
@@ -322,13 +405,15 @@ export function renderButler({ root, token, signal, back, expire, conversation: 
     const campus = el('img')
     campus.src = './campus.svg'
     campus.alt = ''
-    welcome.replaceChildren(campus, el('h1', '', title), label('intro', 'p'))
+    welcome.replaceChildren(campus, el('h1', '', floating?ui('今天想聊点什么？'):title),
+      floating?el('p','',ui('查申请、看日程，或聊聊你的留学生活。')):label('intro', 'p'))
     drawChips()
     listHistory()
     updateInput()
   }
-  async function changeLanguage(code) {
-    if (switching) return
+  let pendingLanguage
+  async function changeLanguage(code, fromPicker = false) {
+    if (switching) { pendingLanguage = code; return }
     switching = true
     voice.setLanguage(config.language)
     speech.replaceChildren()
@@ -338,17 +423,24 @@ export function renderButler({ root, token, signal, back, expire, conversation: 
     updateInput()
     try {
       const next = await request('language' + (code ? '?language=' + code : ''))
+      if (signal.aborted || pendingLanguage) return
       if (!Object.hasOwn(locales, next.language) || !Array.isArray(next.options) ||
           !next.ui?.welcome || !next.ui.placeholder || !Array.isArray(next.ui.suggestions)) throw new Error()
       state.config = config = next
+      if (fromPicker) setStudentLanguage(config.language)
       t = labels(config.language)
       voice.setLanguage(config.language)
       speech.replaceChildren()
     } catch {
-      languageError.replaceChildren(label('offline'), control('retry', () => changeLanguage(code)))
+      languageError.replaceChildren(label('offline'), control('retry', () => changeLanguage(code, fromPicker)))
     } finally {
       switching = false
       if (!signal.aborted) {
+        if (pendingLanguage) {
+          const queued = pendingLanguage
+          pendingLanguage = undefined
+          return changeLanguage(queued)
+        }
         translate()
         if (dialog.open && dialog.querySelector('select')) settings()
       }
@@ -455,7 +547,7 @@ export function renderButler({ root, token, signal, back, expire, conversation: 
     const byline = el('div', 'bt-byline')
     byline.append(icon('book'), label('brand', 'strong'))
     // 有些回复末尾带齐镁页面路径，改用下方受控动作。
-    const text = display(row.reply).replace(/(?:🔗\s*对应页面：)?\/qimei\/\?view=\w+/g, '').trim()
+    const text = replyText(row)
     body.append(byline)
     if (row.pending?.stage === 'awaiting_confirm') {
       const card = el('section', 'bt-card')
@@ -467,7 +559,7 @@ export function renderButler({ root, token, signal, back, expire, conversation: 
       card.append(fields, el('small', '', display(row.pending.confirm_hint)))
       body.append(card)
     } else body.append(renderMarkdown(text))
-    if (!row.transaction) renderCards(body, row, { pages, label, control, fill, t: () => t })
+    if (!row.transaction) renderCards(body, row, { pages, label, control, fill, t: () => t, onEventSignup })
     if (row.pending && row.pending === state.pending) {
       const controls = confirmation(row.pending, text => {
         if (sending || input.readOnly) return
@@ -522,6 +614,55 @@ export function renderButler({ root, token, signal, back, expire, conversation: 
     feed.append(body)
   }
 
+  async function queryTransaction(query, requestSignal = signal) {
+    const data = await api(transactions, { token, signal: requestSignal, body: {
+      query: state.pending ? query : (transactionLookup(query) ?? query),
+      conversation_id: state.conversation, pending_action: state.pending
+    } })
+    if (!data?.answer) throw new Error()
+    feed.querySelector('.chat-confirm')?.remove()
+    state.pending = data.pending_action
+    state.conversation = data.conversation_id
+    state.followups = data.followups
+    return data.answer
+  }
+
+  // 旧消息上的按钮也必须按原编号重查，防止余位和开场状态变化。
+  let booking = false
+  async function onEventSignup(id) {
+    if (!openEventSignup || booking || signal.aborted || !Number.isSafeInteger(id) || id <= 0) return
+    const sessionId = state.id
+    booking = true
+    status.replaceChildren()
+    try {
+      const event = await api('/api/lvqing/events/' + id, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(8000)])
+      })
+      if (signal.aborted || sessionId !== state.id || (floating && !root.open)) return
+      if (event?.id !== id || !event.event_name) throw new Error()
+      const time = value => Date.parse(value.replace(' ', 'T') + '+08:00')
+      const now = Date.now()
+      if (!(event.status === 'ongoing' || (event.status === 'upcoming' && time(event.start_time) >= now))
+          || (event.end_time && !(time(event.end_time) > now))) {
+        status.textContent = '该场已截止或已取消，请重新查看活动。'
+        return
+      }
+      openEventSignup(event)
+    } catch {
+      if (!signal.aborted && sessionId === state.id) status.textContent = '暂时无法核对场次，请稍后重试。未提交报名。'
+    } finally {
+      booking = false
+    }
+  }
+
+  async function studentMessage(content) {
+    const answer = await request('messages', { body: { content, language: config.language, session_id: state.id ?? null } })
+    if (typeof answer?.reply !== 'string' || (answer.session_id != null && !validId(answer.session_id))) throw new Error()
+    state.id = answer.session_id ?? state.id
+    if(!floating) loadSessions()
+    return answer
+  }
+
   async function send() {
     if (submit.disabled || sending || input.readOnly) return
     const content = input.value.trim()
@@ -541,34 +682,27 @@ export function renderButler({ root, token, signal, back, expire, conversation: 
     follow()
     try {
       const path = chatPath(content, state)
-      if (path === transactions) {
-        const data = await api(path, { token, signal, body: {
-          query: content, conversation_id: state.conversation, pending_action: state.pending
-        } })
-        if (!data?.answer) throw new Error()
-        feed.querySelector('.chat-confirm')?.remove()
-        state.pending = data.pending_action
-        state.conversation = data.conversation_id
-        state.followups = data.followups
-        const row = { role: 'assistant', transaction: true, reply: display(data.answer), pending: state.pending }
-        state.rows.push(question, row)
-        appendRow(row)
-        input.value = ''
-        return
-      }
+      const plan = path === transactions && !state.pending && splitScoreReminder(content)
       let row
-      if (path === specialized) {
-        const answer = await request('messages', { body: { content, language: config.language, session_id: state.id ?? null } })
-        if (typeof answer?.reply !== 'string' || (answer.session_id != null && !validId(answer.session_id))) throw new Error()
-        state.id = answer.session_id ?? state.id
-        loadSessions()
-        if (!shouldFallbackToButler(answer)) {
+      if (plan) {
+        row = await runScoreReminder(plan, q => queryTransaction(q,
+          AbortSignal.any([signal, AbortSignal.timeout(12000)])), studentMessage)
+        if (signal.aborted) return
+      }
+      if (!row && path === transactions) {
+        const answer = await queryTransaction(content)
+        row = { role: 'assistant', transaction: true, reply: display(answer), pending: state.pending }
+      }
+      if (!row && path === specialized) {
+        const answer = await studentMessage(requiresCare(content) ? content : reminderOnly(content) || content)
+        if (config.model_session_only || !state.config || !shouldFallbackToButler(answer)) {
           const { message_id, intent, reply, data, actions, suggestions, resources, notice } = answer
           row = { role: 'assistant', question: question.content, privateCare: isCare(answer),
             message_id, intent, reply, data, actions, suggestions, resources, notice }
         }
       }
       if (!row) {
+        if (!state.config || config.model_session_only) throw new Error()
         const result = await api(naturalChat, { token, signal, body: butlerRequest(content, config.language, state) })
         if (!display(result?.answer)) throw new Error()
         state.butlerConversation = result.conversation_id || ''
@@ -576,6 +710,12 @@ export function renderButler({ root, token, signal, back, expire, conversation: 
       }
       appendRow(row)
       state.rows.push(question, row)
+      const selected = row.data?.signup_event_id
+      const events = row.data?.events
+      if (row.intent === 'event_query' && !row.privateCare && selected && Array.isArray(events)
+          && events.length === 1 && events[0]?.id === selected && events[0].registration_open === true) {
+        void onEventSignup(selected)
+      }
       input.value = ''
     } catch (error) {
       if (signal.aborted) return
@@ -718,8 +858,14 @@ export function renderButler({ root, token, signal, back, expire, conversation: 
 
   translate()
   drawRows()
-  if (!state.config) changeLanguage()
-  request('popular-questions').then(({ items }) => {
+  onStudentLanguage(signal, code => {
+    if (code !== config.language || (switching && floating)) changeLanguage(code)
+  })
+  const preferred = studentLanguage()
+  if (!state.config || (preferred && preferred !== config.language)) {
+    changeLanguage(preferred || undefined)
+  }
+  if(!floating) request('popular-questions').then(({ items }) => {
     if (Array.isArray(items)) {
       popular = items
       drawChips()

@@ -1212,6 +1212,7 @@ def recommend_forum_posts(
     *,
     country: str | None = None,
     limit: int = 4,
+    keyword: str | None = None,
 ) -> list[dict[str, Any]]:
     """推荐与学生所在国家/地区相关的公开帖子（排除自己的帖子）。"""
     try:
@@ -1227,6 +1228,9 @@ def recommend_forum_posts(
     )
     if target:
         base = base.where(StudentLifeForumPost.country == target)
+    if keyword:
+        base = base.where(or_(StudentLifeForumPost.title.contains(keyword, autoescape=True),
+                              StudentLifeForumPost.content.contains(keyword, autoescape=True)))
     rows = db.scalars(base.order_by(StudentLifeForumPost.id.desc()).limit(limit)).all()
     result = []
     for p in rows:

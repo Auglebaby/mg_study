@@ -1,3 +1,4 @@
+import { recordView, reminderText } from './student-record.js'
 import {safeText} from './storage.js'
 
 export const scopes = {progress:'申请进度', documents:'文书', tasks:'任务', materials:'材料', applications:'申请院校',
@@ -87,6 +88,7 @@ const labels = {
   contains:'包含', excludes:'不含', extra_charge_rules:'额外收费规则', refund_terms:'退款条款', decision:'确认结果',
   start_date:'开始日期', end_date:'结束日期', item_name:'收费项目', charge_type:'费用类型', amount:'金额',
   trigger_condition:'收费条件', notified_before_charge:'已事前告知', survey_type:'评价对象', contracts:'合同', charges:'费用',
+  progress_label:'跟进进度', progress_time:'进度更新时间', progress_history:'以往进度',
   consent:'同意推荐', contact_preference:'联系偏好', policy:'说明', interest_type:'意向', intended_country:'意向地区',
   referral_code:'邀请码', rules:'规则', reward_status:'奖励状态', copy:'推荐说明', missing:'待补充', major:'专业',
   message:'处理结果', action:'操作', plan_summary:'方案摘要', question:'提问', answer:'回复'
@@ -129,6 +131,7 @@ export function details(row, extra = {}, depth = 0) {
   const dl = el('dl', '', 'hub-fields')
   if (!row || depth > 5) return dl
   for (const [key, v] of Object.entries(row)) {
+    if (row.progress_label && key === 'status') continue
     const label = extra[key] || labels[key]
     if (typeof label !== 'string' || v == null || v === '' || (Array.isArray(v) && !v.length)) continue
     const dd = el('dd')
@@ -153,6 +156,8 @@ export function details(row, extra = {}, depth = 0) {
             else dd.append(el('div',item))
           }
         } catch { dd.append(el('div',part)) }
+      } else if (key==='title' && typeof part==='string' && part.startsWith('阶段更新')) {
+        dd.append(el('div',part.replace(/(→\s*)([a-z_]+)$/,(all,arrow,stage)=>arrow+display(stage))))
       } else dd.append(el('div', row[key+'_label'] || part))
     }
     if (dd.childElementCount) dl.append(el('dt',label),dd)
@@ -213,6 +218,7 @@ function editor(form, spec, row) {
   const readers = []
   const names = {}
   function add([key, caption, type = 'text', required = false, initial = row[key]]) {
+    if (type === 'days' && key === 'remind_days') caption = '提前天数'
     names[key] = caption
     const label = el('label', caption + (required ? '（必填）' : ''))
     const choice = typeof type === 'object'
@@ -224,7 +230,12 @@ function editor(form, spec, row) {
       if (type === 'hour') { input.min = 0; input.max = 23 }
       if (type === 'rating') { input.min = 1; input.max = 5 }
       if (type === 'money') { input.min = 0; input.step = '0.01' }
-      if (type === 'days') input.pattern = '[0-9]+(,[0-9]+)*'
+      if (type === 'days') {
+        input.pattern = '[0-9]+([,，] *[0-9]+)*'
+        input.title = '请填写 0 至 60 的整数，用逗号分隔'
+        input.oninput = () => input.setCustomValidity(
+          input.value.split(/[,，]/).some(n => Number(n)>60) ? '提前天数最多为 60 天' : '')
+      }
     }
     input.name = key
     input.required = required
@@ -240,12 +251,18 @@ function editor(form, spec, row) {
       label.append(input)
     }
     form.append(label)
+    if (type === 'days' && key === 'remind_days') {
+      const help=el('small','用逗号分隔，0 表示当天，最多提前 60 天。','sr-help')
+      help.id='sr-days-note'
+      input.setAttribute('aria-describedby',help.id)
+      form.append(help)
+    }
     readers.push((body, preview) => {
       let value = input.value.trim()
       if (type === 'checkbox') value = input.checked && !input.disabled
       else if (!value) return
       else if (input.type === 'number') value = Number(value)
-      else if (type === 'days') value = value.split(',').map(Number)
+      else if (type === 'days') value = value.split(/[,，]/).map(Number)
       else if (type === 'list') value = value.split(/[，,]/).map(s => s.trim()).filter(Boolean)
       body[key] = value
       preview[key] = choice ? type[value] : value
@@ -276,6 +293,82 @@ function editor(form, spec, row) {
   }
 }
 
+function recordIcon(key) {
+  const paths = {
+    doc:'M6 3h9l4 4v14H5V3h1M9 11h6M9 15h4M14 3v5h5',
+    bell:'M5 10a7 7 0 0 1 14 0c0 5 1 5 2 7H3c1-2 2-2 2-7M10 20q2 2 4 0M12 2v1',
+    clock:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2',
+    check:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M7 12l3 3 7-7',
+    close:'M6 6l12 12M18 6 6 18'
+  }
+  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg')
+  svg.setAttribute('viewBox','0 0 24 24')
+  svg.setAttribute('aria-hidden','true')
+  const path = document.createElementNS(svg.namespaceURI,'path')
+  path.setAttribute('d',paths[key])
+  svg.append(path)
+  return svg
+}
+
+function recordBody(data, category, extra) {
+  const panel=el('div','','sr-content')
+  const model=recordView(data, category, {...labels,...extra}, display)
+  const {calendar, highlights, metric, title, status}=model
+  if (title || status) {
+    const heading=el('div','','sr-title')
+    heading.append(el('h3',title || category))
+    if (status) {
+      const badge=el('span',status,'sr-state')
+      if (/未|待|逾期|驳回/.test(display(status))) badge.classList.add('sr-attention')
+      heading.append(badge)
+    }
+    panel.append(heading)
+  }
+  if (calendar) {
+    const when=el('div','','sr-calendar')
+    const stamp=el('div','','sr-stamp')
+    stamp.setAttribute('aria-hidden','true')
+    stamp.append(el('span',calendar.month),el('strong',calendar.day))
+    const time=el('div','','sr-moment')
+    time.append(el('small',calendar.label),el('strong',calendar.clock),
+      el('span',calendar.date+'  '+calendar.weekday))
+    when.append(stamp,time)
+    if (calendar.hint) when.append(el('b',calendar.hint))
+    panel.append(when)
+  }
+  if (metric) {
+    const figure=el('div','','sr-metric')
+    figure.append(el('small',metric.label),el('strong',metric.value))
+    panel.append(figure)
+  }
+  for (const {icon,label,text} of highlights) {
+    const group=el('div','','sr-feature')
+    const info=el('div')
+    info.append(el('strong',label),el('div',text))
+    group.append(recordIcon(icon),info)
+    panel.append(group)
+  }
+  const list=details(model.fields,extra)
+  if (list.childElementCount) panel.append(list)
+  for (const {label,items} of model.groups) {
+    const fold=el('details','','sr-more sr-related')
+    const parts=items.map(item=>details(item,extra)).filter(dl=>dl.childElementCount)
+    if (!parts.length) continue
+    fold.append(el('summary',label+'（'+parts.length+'）'),...parts)
+    panel.append(fold)
+  }
+  const meta=details(model.meta,extra)
+  if (meta.childElementCount) {
+    if (!title && !list.childElementCount && !calendar && !highlights.length && !model.groups.length) panel.append(meta)
+    else {
+      const fold=el('details','','sr-more')
+      fold.append(el('summary','记录信息'),meta)
+      panel.append(fold)
+    }
+  }
+  return panel
+}
+
 function inspector(root, trigger, title, row, actions, ctx, refresh, more) {
   const dialog = el('dialog', '', 'hub-drawer')
   dialog.setAttribute('aria-modal', 'true')
@@ -283,20 +376,32 @@ function inspector(root, trigger, title, row, actions, ctx, refresh, more) {
   const header = el('div', '', 'hub-head')
   const close = button('关闭', () => dialog.close())
   header.append(el('h2', title), close)
+  const styled = Boolean(root.closest('.student-home'))
+  if (styled) {
+    dialog.classList.add('sr-dialog')
+    close.setAttribute('aria-label','关闭')
+    close.replaceChildren(recordIcon('close'))
+  }
   const content = el('div')
   const controls = el('div', '', 'hub-tools')
   const task = el('div')
   dialog.append(header, content, controls, task)
   let changed = false
   function render(data, options) {
-    content.replaceChildren(details(data, ctx.labels))
+    content.replaceChildren(styled ? recordBody(data,title,ctx.labels) : details(data, ctx.labels))
     controls.replaceChildren()
     for (const spec of options.filter(Boolean)) {
-      controls.append(button(spec.label, () => start(spec, data)))
+      const operation=button(spec.label, () => start(spec, data))
+      if (styled && spec.label === '标记完成') operation.classList.add('hub-primary')
+      controls.append(operation)
     }
   }
   function start(spec, data) {
     controls.hidden = true
+    if (styled && !more) {
+      content.hidden = true
+      dialog.scrollTop = 0
+    }
     const form = el('form')
     form.append(el('h3', spec.label))
     const read = editor(form, spec, data)
@@ -304,10 +409,15 @@ function inspector(root, trigger, title, row, actions, ctx, refresh, more) {
     const cancel = button('取消', () => {
       task.replaceChildren()
       controls.hidden = false
+      content.hidden = false
       if (!controls.childElementCount) dialog.close()
       else controls.firstChild.focus()
     })
     form.append(next, cancel)
+    if (styled && Object.keys(data).length) {
+      const subject=heading(data,title)
+      if (subject && subject !== title) form.firstChild.after(el('p',subject,'sr-subject'))
+    }
     task.replaceChildren(form)
     form.onsubmit = event => {
       event.preventDefault()
@@ -345,6 +455,11 @@ function inspector(root, trigger, title, row, actions, ctx, refresh, more) {
         box.append(el('p','当前学生 · ' + ctx.studentName))
       }
       if (Object.keys(data).length) box.append(el('p', heading(data,title)))
+      if (Array.isArray(preview.remind_days)) {
+        labels.remind_days='提醒安排'
+        preview.remind_days=reminderText(true,preview.remind_days)
+        if (preview.enabled === false) labels.remind_days='已设天数（停用）'
+      }
       box.append(details(preview, labels), send, back)
       form.hidden = true
       task.append(box)
@@ -399,7 +514,7 @@ export function hub(root, ctx) {
     header.append(el('h3', title))
     const list = el('div')
     block.append(header, list)
-    root.append(block)
+    if(!ctx.layout) root.append(block)
     let query = ''
     let requestId = 0
     if (options.query) {
@@ -444,6 +559,7 @@ export function hub(root, ctx) {
             row.stage_label || row.stage || row.authorization_status || row.state || row.category_label || row.create_time || '查看'
           const b = line(name, hint, trigger => inspect(trigger, title, row,
             ops(options.actions?.(row) || []), options.more))
+          ctx.decorate?.(b,row,title,index)
           ;(index < 5 ? list : rest).append(b)
         })
         if (rows.length > 5) list.append(rest)
@@ -456,7 +572,8 @@ export function hub(root, ctx) {
     for (const item of ops(options.add || [])) {
       header.append(button(item.label, e => inspect(e.currentTarget, item.label, {}, [item])))
     }
-    load()
+    if(ctx.layout) ctx.layout.mount(block,title,load)
+    else load()
   }
   return { section, inspect }
 }

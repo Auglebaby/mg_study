@@ -72,6 +72,7 @@ class Settings:
     audit_dify_model: str = "deepseek-v4-flash"
     audit_dify_timeout_seconds: float = 45.0
     audit_dify_insecure_tls: bool = False
+    audit_dify_ca_file: str = ""
 
     @property
     def notification_url(self) -> str:
@@ -131,5 +132,6 @@ def load_settings() -> Settings:
         audit_dify_review_path=os.getenv("AUDIT_DIFY_REVIEW_PATH", "/workflows/run").strip(),
         audit_dify_model=os.getenv("AUDIT_DIFY_MODEL", "deepseek-v4-flash").strip(),
         audit_dify_timeout_seconds=_env_float("AUDIT_DIFY_TIMEOUT_SECONDS", 45.0),
+        audit_dify_ca_file=os.getenv("AUDIT_DIFY_CA_FILE", "").strip(),
         audit_dify_insecure_tls=_env_bool("AUDIT_DIFY_INSECURE_TLS", False),
     )

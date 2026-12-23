@@ -226,6 +226,7 @@ def language_payload(student: Any = None, requested: str | None = None) -> dict[
     return {
         "language": code,
         "reply_language": "zh", "offline_intent_languages": ["zh","en","de","ja"],
+        "model_session_only": settings.model_session_only,
         "language_name": meta.get("name", code),
         "language_native": meta.get("native", code),
         "country": getattr(student, "abroad_country", None) if student is not None else None,

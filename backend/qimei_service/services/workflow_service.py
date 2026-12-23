@@ -1,7 +1,7 @@
-"""Dify 通用工作流集成：M4-03 投诉摘要 / EX-02 数字档案信息抽取。
+"""Dify 通用工作流集成：M0-08 通知 / M4-03 投诉摘要 / EX-02 数字档案信息抽取。
 
 只调用 Dify 对外发布的工作流服务接口；不修改对方工作流与业务数据。
-任何工作流失败都退回本地安全降级，不阻塞学生对话。
+通知失败只记录结果，禁止用第二条发送路径补发。
 """
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import ssl
+from decimal import Decimal
 from typing import Any
 from urllib import error as urlerror
 from urllib import request as urlrequest
@@ -52,7 +53,8 @@ def _ssl_context() -> ssl.SSLContext | None:
     return ssl._create_unverified_context()
 
 
-def _run_workflow(base_url: str, api_key: str, inputs: dict[str, Any], *, user: str, timeout: float) -> dict[str, Any]:
+def _run_workflow(base_url: str, api_key: str, inputs: dict[str, Any], *,
+                  user: str, timeout: float, require_status: bool = False) -> dict[str, Any]:
     url = workflow_url(base_url)
     if not url or not api_key:
         raise WorkflowError("工作流未配置")
@@ -83,12 +85,28 @@ def _run_workflow(base_url: str, api_key: str, inputs: dict[str, Any], *, user: 
     if not isinstance(data, dict):
         raise WorkflowError("Dify 返回缺少 data")
     status = str(data.get("status") or "")
-    if status and status != "succeeded":
+    if (require_status or status) and status != "succeeded":
         raise WorkflowError(f"Dify 工作流状态 {status}")
     outputs = data.get("outputs")
     if not isinstance(outputs, dict):
         raise WorkflowError("Dify 返回缺少 outputs")
     return outputs
+
+
+def send_notification(payload: dict[str, Any]) -> dict[str, Any]:
+    """M0-08 的 status 和 result_json 必须一致，渠道明细由通知客户端复核。"""
+    outputs = _run_workflow(
+        settings.m008_base_url, settings.m008_api_key,
+        {"payload_json": json.dumps(payload, ensure_ascii=False)},
+        user="qimei-notifications", timeout=settings.m008_timeout, require_status=True,
+    )
+    status = outputs.get("status")
+    result = json.loads(outputs.get("result_json") or "{}")
+    if (status not in ("sent", "pending", "failed", "accepted", "not_accepted", "partial")
+            or not isinstance(result, dict) or status != result.get("send_status")
+            or not result.get("deliveries")):
+        raise WorkflowError("M0-08 通知回执无效")
+    return result
 
 
 def _mask_contacts(text: str) -> str:
@@ -168,12 +186,15 @@ def extract_profile_fields(text: str, *, user: str) -> dict[str, Any] | None:
 def _evidence_ok(item: dict[str, Any], content: str) -> bool:
     confidence = item.get("confidence")
     try:
-        if confidence is None or float(confidence) < settings.ex02_min_confidence:
+        if isinstance(confidence, bool) or not settings.ex02_min_confidence <= float(confidence) <= 1:
             return False
     except (TypeError, ValueError):
         return False
     quotes = []
-    for ev in item.get("evidence") or []:
+    evidence = item.get("evidence")
+    if not isinstance(evidence, list):
+        return False
+    for ev in evidence:
         if isinstance(ev, dict):
             quote = str(ev.get("quote") or "").strip()
         elif isinstance(ev, str):
@@ -183,12 +204,35 @@ def _evidence_ok(item: dict[str, Any], content: str) -> bool:
         if quote:
             quotes.append(quote)
     # 必须能在学生原话中逐字核实；模型编造的证据不采用
-    return any(quote in content for quote in quotes)
+    raw = _raw_text(item).strip()
+    if not raw:
+        return False
+    value = item.get("value")
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, dict):
+        values = [str(part) for pair in value.items() for part in pair]
+    else:
+        values = [_field_text(item)]
+    def matches(part, quote):
+        part = part.strip()
+        if re.fullmatch(r"\d+(?:\.\d+)?", part):
+            return bool(re.search(r"(?<![\d.])" + re.escape(part) + r"(?!\d|\.\d)", quote))
+        return bool(part) and part.casefold() in quote.casefold()
+
+    return any(quote in content and all(matches(part, quote) for part in [raw, *values])
+               for quote in quotes)
 
 
 def _field_text(item: Any) -> str:
     if isinstance(item, dict):
         value = item.get("value")
+        # EX-02 可能将原文 7.0 序列化成数字 7。仅在十进制值完全相等时沿用原文。
+        raw = str(item.get("raw_value") or "").strip()
+        if (re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6})?", raw)
+                and re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6})?", str(value))
+                and Decimal(raw) == Decimal(str(value))):
+            return raw
         if value in (None, "", []):
             value = item.get("raw_value")
         if isinstance(value, (dict, list)):

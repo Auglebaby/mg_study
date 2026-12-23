@@ -388,7 +388,13 @@ function ringLayout(body, size, count) {
   return { points, radius, outer, full: false }
 }
 
+export function clampDock(left, top, width, height, size, bottomInset = 0) {
+  const fit = (n, span) => Math.max(10, Math.min(n, span-size-10))
+  return {left:fit(left,width), top:fit(top,height-bottomInset)}
+}
+
 function createDock(root, actions, { signal, role }, drawer) {
+  let openStudentChat
   const dock = element(root, 'div', 'owl-dock')
   const owl = button(dock, '', null, 'owl-trigger')
   owl.id = 'owl'
@@ -421,8 +427,11 @@ function createDock(root, actions, { signal, role }, drawer) {
     const { clientWidth, clientHeight } = document.documentElement
     const width = clientWidth - owl.offsetWidth
     const height = clientHeight - owl.offsetHeight
-    left = clamp(left ?? width - (clientWidth <= 640 ? 56 : 74), width)
-    top = clamp(top ?? height - (clientWidth <= 640 ? 70 : 74), height)
+    const bottomInset = openStudentChat ? document.querySelector('.sd-mobile')?.offsetHeight || 0 : 0
+    const x = left ?? width - (openStudentChat ? 16 : clientWidth <= 640 ? 56 : 74)
+    const dockGap = bottomInset ? Math.min(84, clientHeight * .1) : 22
+    const y = top ?? height - (openStudentChat ? bottomInset + dockGap : clientWidth <= 640 ? 70 : 74)
+    ;({left, top} = clampDock(x,y,clientWidth,clientHeight,owl.offsetWidth,bottomInset))
     dock.style.left = left + 'px'
     dock.style.top = top + 'px'
     dock.dataset.side = left < width / 2 ? 'left' : 'right'
@@ -499,7 +508,7 @@ function createDock(root, actions, { signal, role }, drawer) {
     })
   }
   function resize() {
-    if (document.querySelector('.butler')) return
+    if (document.querySelector('#center > .butler')) return
     const point = place(position?.left, position?.top)
     if (position) {
       position = point
@@ -523,7 +532,8 @@ function createDock(root, actions, { signal, role }, drawer) {
   const cooldown = 5 * 60 * 1000
   async function offerCare() {
     const wait = Number(readLocal('careAt') || 0) + cooldown - Date.now()
-    if (wait > 0 || document.hidden || document.querySelector('dialog[open]') || drag || !menu.inert) {
+    if (wait > 0 || document.hidden || document.querySelector('dialog[open]') || drag || !menu.inert ||
+        getComputedStyle(dock).visibility === 'hidden') {
       careTimer = setTimeout(offerCare, Math.max(wait, 15000))
       return
     }
@@ -565,6 +575,7 @@ function createDock(root, actions, { signal, role }, drawer) {
   }
   function ask(query, intent) {
     closeMenu()
+    if (openStudentChat && !query) return openStudentChat()
     return drawer.ask(query, intent)
   }
   for (const [index, action] of actions.entries()) {
@@ -572,6 +583,7 @@ function createDock(root, actions, { signal, role }, drawer) {
     slot.style.setProperty('--delay', index * 42 + 'ms')
     const item = button(slot, '', () => {
       closeMenu()
+      if (openStudentChat && action[0]==='general_chat') return openStudentChat()
       drawer.choose(action)
     })
     item.dataset.intent = action[0]
@@ -601,6 +613,11 @@ function createDock(root, actions, { signal, role }, drawer) {
     if (!dock.contains(event.relatedTarget)) expand(false)
   }
   dock.onkeydown = event => {
+    if (event.key === 'ArrowDown' && event.target === owl) {
+      event.preventDefault()
+      expand(true)
+      menu.querySelector('button')?.focus()
+    }
     if (event.key === 'Escape') {
       closeMenu()
       owl.focus()
@@ -614,7 +631,7 @@ function createDock(root, actions, { signal, role }, drawer) {
     // Suppress native link/image dragging when crossing the masthead.
     event.preventDefault()
     moved = false
-    if (document.querySelector('.butler')) return
+    if (document.querySelector('#center > .butler')) return
     const { left, top } = dock.getBoundingClientRect()
     drag = { x: event.clientX, y: event.clientY, left, top }
     owl.setPointerCapture(event.pointerId)
@@ -645,8 +662,24 @@ function createDock(root, actions, { signal, role }, drawer) {
   }
   owl.onclick = event => {
     if (moved && event.detail) return
+    if (openStudentChat) return ask()
     expand(event.pointerType === 'mouse' || menu.inert)
     react('happy')
+  }
+  owl.addEventListener('open-shortcuts',()=>expand(true),{signal})
+  function bindStudentChat(open, viewSignal) {
+    openStudentChat = open
+    owl.setAttribute('aria-label','AI 留学管家，点击对话，向下键打开快捷菜单')
+    owl.setAttribute('aria-haspopup','dialog')
+    closeMenu()
+    resize()
+    viewSignal.addEventListener('abort',()=>{
+      openStudentChat = undefined
+      owl.setAttribute('aria-label','镁学助手，展开快捷菜单')
+      owl.removeAttribute('aria-haspopup')
+      closeMenu()
+      resize()
+    },{once:true})
   }
   function destroy() {
     clearTimeout(careTimer)
@@ -654,7 +687,7 @@ function createDock(root, actions, { signal, role }, drawer) {
     clearTimeout(hideTimer)
     mascot.destroy()
   }
-  return { ask, destroy }
+  return { ask, destroy, bindStudentChat }
 }
 
 export function createCompanion(handlers) {
@@ -668,6 +701,9 @@ export function createCompanion(handlers) {
     },
     ask(query, intent) {
       return dock?.ask(query, intent)
+    },
+    bindStudentChat(open, signal) {
+      dock?.bindStudentChat(open,signal)
     },
     reset() {
       dock?.destroy()

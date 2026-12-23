@@ -149,7 +149,7 @@ test('错误只带状态和简短业务提示，过滤敏感字段', async t => 
 })
 
 import { timeGroup, questions, needsReplacement } from '../butler.js'
-import { actionRoute, renderCards, renderMarkdown, element, display } from '../butler-content.js'
+import { actionRoute, renderCards, renderMarkdown, element, display, replyText } from '../butler-content.js'
 import { labels } from '../butler-labels.js'
 
 // 最小 DOM 只支持显式创建节点与追加文本，禁止退回 HTML 字符串拼接。
@@ -196,8 +196,8 @@ test('HTML、事件属性及非 HTTP 链接无法产生可执行节点', () => {
   assert.equal(md.find('p')[0].onerror, undefined)
 })
 
-test('动作仅允许五个站内台账，未知和跨域地址不跳转', () => {
-  for (const page of ['leave','feedback','scores','academic','progress']) {
+test('动作仅允许指定站内台账，未知和跨域地址不跳转', () => {
+  for (const page of ['leave','feedback','scores','academic','progress','fees','overview','applications']) {
     assert.equal(actionRoute('/qimei/?view=' + page), '#student/' + page)
   }
   for (const url of ['javascript:x','/qimei/?view=life','/qimei/?view=upsell','/qimei/?view=ops',
@@ -214,7 +214,8 @@ test('卡片按字段和权限展示，关怀不泄露标签或评分', () => {
     forum_recommendations: [{ title: '社区' }] }, actions: [{url:'/qimei/?view=leave'}] }, ctx)
   assert.equal(parent.find('a').length, 1)
   assert.equal(parent.find('a')[0].href, '#student/progress')
-  for (const word of ['学院', '考试', '0', '护照', '文书', '社区']) assert.ok(parent.textContent.includes(word))
+  for (const word of ['学院', '考试', '0', '护照', '文书']) assert.ok(parent.textContent.includes(word))
+  assert.ok(!parent.textContent.includes('社区'))
   const care = element('div')
   renderCards(care, { intent: 'emotion_chat', risk: { level: 'high' }, suggestions: ['休息'],
     data: { emotion_tag: '负面', emotion_score: 89, fees: ['隐藏'], resources: [{ desc: '倾听', score: 66 }] } }, ctx)
@@ -306,7 +307,7 @@ test('只接续专项模板回复，保护关怀与高危响应', () => {
 test('自然对话只使用最近六轮可见问答和自己的会话编号', () => {
   const rows = Array.from({ length: 8 }, (_, i) => [
     { role: 'user', content: 'q' + i },
-    { role: 'assistant', reply: 'a' + i, intent: i === 5 ? 'psych_support' : 'academic_query' }
+    { role: 'assistant', reply: 'a' + i, intent: i === 5 ? 'psych_support' : 'knowledge_query' }
   ]).flat()
   const request = butlerRequest('hello', 'en', { rows, id: 1, conversation: 'other', butlerConversation: 'current' })
   assert.equal(request.language, 'en')
@@ -314,4 +315,141 @@ test('自然对话只使用最近六轮可见问答和自己的会话编号', ()
   assert.equal(request.conversation_id, 'current')
   assert.deepEqual(request.client_history.map(t => t.answer), ['a2', 'a3', 'a4', 'a6', 'a7'])
   assert.equal(butlerRequest('hi', 'en', { rows: [] }).conversation_id, '')
+})
+
+
+test('统一学生端在 M4 下显示留学圈，推荐可以直达指定帖子', () => {
+  for (const route of ['#student/forum', '#student/forum/12']) {
+    assert.equal(studentPage(route)[0], 'forum')
+    assert.equal(studentPage(route, [['overview']], [])[0], 'overview')
+  }
+  for (const route of ['#student/forum/-1', '#student/forum/abc', '#student/forum/1?x=1']) {
+    assert.equal(studentPage(route)[0], 'overview')
+  }
+  assert.equal(actionRoute('/qimei/?view=forum'), '#student/forum')
+})
+
+test('算术、天气、换算及帖子送往学生工具接口', () => {
+  for (const text of ['三加五','1+2等于多少','算一下100的20%','１２乘３是多少？','2x3=?','（２×６）','再乘以2',
+    '天气怎么样','深圳今天几度','洛杉矶明天的天气','深圳明天要带伞吗','伦敦下雨吗','今天几号','10公里等于多少英里',
+    '我要退费','退款','推荐德国留学圈的帖子','请帮我发帖']) {
+    assert.equal(chatPath(text), '/api/qimei/chat/messages', text)
+  }
+  for (const text of ['学号023','2026-12-20','你好，今天天气不错，随便聊聊吧','认识朋友的办法']) {
+    assert.equal(chatPath(text), '/api/junqin/portal/butler/chat', text)
+  }
+  assert.equal(chatPath('我想自杀，帮我查成绩'), '/api/qimei/chat/messages')
+  assert.equal(chatPath('请假两天'), '/api/junqin/portal/chat')
+  assert.equal(chatPath('确认执行', {pending:{stage:'awaiting_confirm'}}), '/api/junqin/portal/chat')
+})
+
+test('工具已经作答或正等待城市时不改发自然聊天', () => {
+  assert.equal(shouldFallbackToButler({intent:'agent_weather',data:{tool:'weather'},reply:'请提供一个明确城市'}),false)
+  assert.equal(shouldFallbackToButler({risk:{triggered:true},reply:'暂时没有可核实的答案'}),false)
+})
+
+test('建议和正文去重，保留不同时间与条件', () => {
+  const parent = element('div')
+  renderCards(parent, {intent:'emotion_chat',reply:'建议如下\n· 每天散步 10 分钟。\n保持规律作息！',
+    suggestions:['每天散步10分钟','保持规律作息。','每天散步30分钟。','每天散步 30 分钟！'],
+    resources:[{name:'校内支持',desc:'可预约'}]}, {pages:[],label:key=>element('b','',key)})
+  assert.equal(parent.textContent, 'care每天散步30分钟。校内支持 · 可预约')
+})
+
+test('同一回复中重复的整段或建议只显示一次，保留算式、步骤和回执', () => {
+  const original='建议如下\n1. 每天练习 10 分钟。\n2. 每天练习10分钟！\n3. 每天练习30分钟。'
+  assert.equal(replyText({reply:original+'\n\n'+original}), '建议如下\n1. 每天练习 10 分钟。\n3. 每天练习30分钟。')
+  for (const reply of ['2*3\n23','1.5小时\n2.5小时','第一步\n第二步\n第一步']) assert.equal(replyText({reply}), reply)
+  assert.equal(replyText({reply:'确认\n确认',transaction:true}),'确认\n确认')
+  assert.equal(replyText({reply:'\x60\x60\x60\nabc\nabc\n\x60\x60\x60'}),'\x60\x60\x60\nabc\nabc\n\x60\x60\x60')
+})
+
+test('推荐仅显示有权限、公开、有效的标题，重复或私密内容不出现', () => {
+  const ctx={pages:['forum'],label:(key,tag)=>element(tag||'span','',key)}
+  const post={title:'交通指南',visibility:'public',id:3}
+  const msg={intent:'forum_query', data:{forum_recommendations:[post,post,
+    {title:'日记',visibility:'private',id:4},{title:'删除',visibility:'public',status:'deleted',id:5}]}}
+  const parent=element('div')
+  renderCards(parent,msg,ctx)
+  assert.deepEqual(parent.find('a').map(a=>a.href),['#student/forum/3'])
+  assert.equal(parent.textContent,'forum交通指南')
+  const denied=element('div')
+  renderCards(denied,msg,{...ctx,pages:[]})
+  assert.equal(denied.textContent,'')
+})
+
+test('留学圈只允许指定内容资料和本人回复编辑的接口契约', async t => {
+  globalThis.location={origin:'https://example.test'}
+  t.mock.method(globalThis,'fetch',async()=>Response.json({code:0,data:{ok:true}}))
+  const call=(sub,method)=>api('/api/qimei/life/forum/'+sub,{method})
+  await call('private/contact/post/1/profile','GET')
+  await call('private/contact/reply/2/profile','GET')
+  await call('replies/3','PUT')
+  await assert.rejects(call('private/contact/user/3/profile','GET'))
+  await assert.rejects(call('private/contact/post/3/profile','POST'))
+})
+
+test('活动问题及本轮追问只查学生业务接口，不把实时余位转给通用模型', () => {
+  const state = { config: { model_session_only: false }, rows: [] }
+  for (const text of ['最近有什么活动', '最近有什么讲座？', '广州有哪些说明会']) {
+    assert.equal(chatPath(text, state), '/api/qimei/chat/messages')
+  }
+  state.rows.push({ role: 'user', content: '有什么活动' },
+    { role: 'assistant', intent: 'event_query', reply: '活动余位' })
+  for (const text of ['第二场还有名额吗', '在哪里举办', '我想参加第二场', '怎么报名？']) {
+    assert.equal(chatPath(text, state), '/api/qimei/chat/messages')
+  }
+  assert.deepEqual(butlerRequest('其他问题', 'zh', state).client_history, [])
+  assert.equal(chatPath('请假去参加讲座', state), '/api/junqin/portal/chat')
+  assert.equal(chatPath('怎么报名？', {}), '/api/junqin/portal/butler/chat')
+})
+
+test('官网目录走公开查询，不使用回包中的任意链接', () => {
+  for (const text of ['查看留学项目', '查看德国的留学项目', '有哪些项目', '项目列表']) {
+    assert.equal(chatPath(text, { config: { model_session_only: false } }), '/api/qimei/chat/messages')
+  }
+  const parent = element('div')
+  renderCards(parent, { intent: 'project_query', data: { url: 'https://invalid.example' } },
+    { pages: [], label: key => element('span', '', key) })
+  assert.deepEqual(parent.find('a').map(link => link.href), ['#projects'])
+})
+
+test('自然偏好和后续回忆都交给同一个学生会话', () => {
+  for (const q of ['我喜欢喝咖啡','我喜欢什么','我喜欢喝什么？','我现在喜欢喝红茶']) {
+    assert.equal(chatPath(q,{config:{model_session_only:false}}),'/api/qimei/chat/messages',q)
+  }
+})
+
+test('学生报名仅打开明确选中的场次，过期及无效编号无报名按钮', () => {
+  const chosen=[]
+  const data={events:[{id:11,registration_open:true},{id:20,is_full:true,registration_open:true},
+    {id:31,registration_open:false},{id:-1,registration_open:true}]}
+  const root=element('div')
+  renderCards(root,{intent:'event_query',data},{pages:[],onEventSignup:id=>chosen.push(id)})
+  assert.deepEqual(chosen,[])
+  const buttons=root.find('button')
+  assert.equal(buttons.length,2)
+  assert.match(buttons[0].textContent,/报名/)
+  assert.match(buttons[1].textContent,/候补/)
+  buttons[1].onclick()
+  assert.deepEqual(chosen,[20])
+  const prior={config:{model_session_only:false},rows:[{role:'assistant',intent:'event_query'}]}
+  for(const q of ['我要报名','帮我报名','我想参加','帮我报个名','第二场']) {
+    assert.equal(chatPath(q,prior),'/api/qimei/chat/messages',q)
+  }
+})
+
+test('活动入口固定为本站活动页，不自动提交报名', () => {
+  const parent = element('div')
+  renderCards(parent, { intent: 'event_query', data: { events: [], url: 'https://invalid.example' } },
+    { pages: [], label: (key, tag) => element(tag || 'span', '', key) })
+  assert.deepEqual(parent.find('a').map(link => link.href), ['#events'])
+})
+
+test('升学咨询查询及追问走学生接口，业务回复不进入通用模型历史', () => {
+  const content = '查一下我的升学咨询进度'
+  const rows = [{role:'user',content},{role:'assistant',intent:'inquiry_progress',reply:'PRIVATE'}]
+  assert.equal(chatPath(content), '/api/qimei/chat/messages')
+  assert.equal(chatPath('老师联系我了吗？',{rows}), '/api/qimei/chat/messages')
+  assert.deepEqual(butlerRequest('hello','zh',{rows}).client_history,[])
 })

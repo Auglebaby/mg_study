@@ -6,6 +6,7 @@ import hmac
 import json
 import logging
 import re
+import ssl
 from dataclasses import dataclass
 from typing import Any, Callable, Iterator
 from uuid import uuid4
@@ -137,7 +138,8 @@ def call_audit_workflow(settings: Settings, inputs: dict[str, str]) -> dict[str,
     body = {"inputs": inputs, "response_mode": "blocking", "user": "junjie-m0-04-service"}
     with httpx.Client(
         timeout=settings.audit_dify_timeout_seconds,
-        verify=not settings.audit_dify_insecure_tls,
+        verify=(ssl.create_default_context(cafile=settings.audit_dify_ca_file)
+                if settings.audit_dify_ca_file else not settings.audit_dify_insecure_tls),
         follow_redirects=False,
     ) as client:
         response = client.post(url, headers=headers, json=body)

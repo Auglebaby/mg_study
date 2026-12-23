@@ -19,7 +19,7 @@ const translations = {
     done: '识别完成，可编辑', no_speech: '未检测到声音', denied: '麦克风权限被拒绝', unsupported: '此浏览器不支持语音输入',
     loading: '加载中', error: '请求失败，请重试', failed: '发送失败，草稿已保留，请重试', retry: '重试',
     life: '我想进一步了解海外生活', upsell: '我想进一步了解升学规划',
-    materials: '材料状态', document: '文书预览', fees: '费用明细', care: '给你的建议', forum: '同学社区', schedule: '待办与考试',
+    materials: '材料状态', document: '文书预览', fees: '费用明细', care: '给你的建议', forum: '留学圈', schedule: '待办与考试',
     offline: '语言配置暂时不可用。'
   },
   en: {

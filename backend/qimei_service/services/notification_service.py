@@ -218,6 +218,7 @@ def _dispatch(db, event, current):
         event.status = "obsolete"
     else:
         receipt = notify_send(db, user_id=event.user_id, notification_type=event.kind,
+                              occurrence=event.event_key,
                               related_id=event.source_id, track_acceptance=True, **message)
         event.outbox_id = receipt["outbox_id"]
         log_id = receipt["log_id"]

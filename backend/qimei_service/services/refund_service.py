@@ -121,7 +121,38 @@ def _receipt(db, row):
     return "simulation" if last.is_mock else last.status
 
 
-def dispatch(db, student, risk, operator_id, *, status_only=False):
+def request_evidence(student, message, confirmed):
+    """只允许传递固定表达，其他内容仅保留本地消息引用和意图。"""
+    if not message or message.role != "user" or message.student_id != student.id or not message.id:
+        return None
+    text = message.content.strip()
+    request = {"intent": "refund", "source": "student_chat", "message_id": message.id,
+               "student_id": message.student_id, "role": message.role,
+               "matched": "refund_prompt_confirmation" if confirmed else "direct_refund_intent"}
+    if re.fullmatch(r"(?:我(?:要|想|需要)|请帮我|帮我)?(?:申请|办理)?退(?:费|款|钱)[。！!]*", text):
+        request["request_phrase"] = text
+    return request
+
+
+def audit_evidence(student, operator_id, request, table, fields, *, staff=None, before=None, row_id=None):
+    """区分本人诉求、二次确认与资金操作，按实际写入范围提交独立审计。"""
+    scope = {"table": table, "action": "insert" if row_id is None else "update",
+             "max_rows": 1, "student_id": student.id}
+    if row_id is not None:
+        scope["id"] = row_id
+    permission = {"operator_is_student_owner": type(operator_id) is int and operator_id == student.user_id}
+    if staff is not None:
+        permission.update(recipient_is_active_staff=staff, recipient_selected_by="server_student_support_routing")
+    return {
+        "scope": scope, "student_id": student.id, "request": request, "permission_check": permission,
+        "purpose": "登记本人退费咨询并请在岗人员核实，不操作资金、合同、学籍或学生归属。",
+        "confirmation": {"confirmed": request["matched"] == "refund_prompt_confirmation",
+                         "source": request["matched"], "action": "support_followup"},
+        "before": before, "after": {"student_id": student.id, "status": "pending", **fields},
+    }
+
+
+def dispatch(db, student, risk, operator_id, *, status_only=False, request=None):
     from services import psych_service as psych
     # 同一学生的并发请求串行检查进行中的退费预警，通知中心另按转接编号幂等。
     db.scalar(select(StudentInfo.id).where(StudentInfo.id == student.id).with_for_update())
@@ -132,7 +163,8 @@ def dispatch(db, student, risk, operator_id, *, status_only=False):
     if alert is None:
         if status_only:
             return None
-        alert, _ = psych.create_business_alert_if_needed(db, student, risk, operator_id=operator_id)
+        alert, _ = psych.create_business_alert_if_needed(
+            db, student, risk, operator_id=operator_id, refund_request=request)
     row = linked(db, alert)
     if row is None and status_only:
         return None
@@ -140,18 +172,36 @@ def dispatch(db, student, risk, operator_id, *, status_only=False):
         # 旧版本已经送达但没有显式关联编号，避免猜测接收人或再次派发。
         return {"status": alert.status, "dispatch_status": "unknown", "notified": False}
     state = _receipt(db, row) if row else "new"
-    if not status_only and (not row or (row.status == "pending" and state in ("not_accepted", "unassigned"))):
+    # 切换到真实服务后，仅对重新提出的诉求补派。状态查询和历史工单不主动发送。
+    retry = state in ("not_accepted", "unassigned")
+    if not status_only and state == "simulation" and not settings.mock_base_services:
+        # 保留原转接编号。此前存在真实回执（包括送达不明）时不能重复通知。
+        retry = not alert.notified and db.scalar(select(StudentNotifyOutbox.id).where(
+            StudentNotifyOutbox.related_type == "student_human_handover",
+            StudentNotifyOutbox.related_id == row.id,
+            StudentNotifyOutbox.notification_type == "refund_alert",
+            StudentNotifyOutbox.is_mock == 0,
+        ).limit(1)) is None
+    if not status_only and (not row or (row.status == "pending" and retry)):
         target, role = _target(db, student)
         if row is None:
             result = psych.open_handover(db, student, source_type="business_risk", reason=risk["reason"],
                                          detail=f"refund:{alert.id}", operator_id=operator_id,
-                                         notify_user=target, notify_role=role)
+                                         notify_user=target, notify_role=role, refund_request=request)
             row = db.get(StudentHumanHandover, result["handover_id"])
             state = result["dispatch_status"]
         elif target and row.handover_user_id in (None, target.id):
-            audit_write_or_raise(operator_id, "student_human_handover", "StudentHumanHandover",
-                                 {"handover_id": row.id, "action": "retry_notification",
-                                  "handover_user_id": target.id, "source_type": "business_risk"})
+            fields = {"handover_user_id": target.id, "handover_role": role, "source_type": "business_risk"}
+            evidence = {"handover_id": row.id, "action": "retry_notification", **fields}
+            if request:
+                evidence.update(audit_evidence(
+                    student, operator_id, request, "student_human_handover", fields,
+                    staff=psych._staff_recipient(db, target), row_id=row.id,
+                    before={"student_id": student.id, "status": row.status, "handover_role": row.handover_role,
+                            "handover_user_id": row.handover_user_id, "source_type": row.source_type},
+                ))
+                evidence["prior_dispatch_status"] = state
+            audit_write_or_raise(operator_id, "student_human_handover", "StudentHumanHandover", evidence)
             row.handover_user_id, row.handover_role = target.id, role
             db.flush()
             receipt = psych._dispatch_support(db, row)

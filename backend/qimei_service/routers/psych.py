@@ -22,7 +22,7 @@ from models import (
     StudentPsychRecord,
     SysUser,
 )
-from services import chat_service, psych_service
+from services import chat_service, mood_calendar, psych_service
 from services.psych_service import RISK_LABELS
 
 router = APIRouter(prefix="/psych", tags=["psych"])
@@ -61,6 +61,17 @@ class FollowRequest(BaseModel):
 def my_overview(user: AuthUser = Depends(require_student_user), db: Session = Depends(get_db)):
     student = require_own_student(db, user)
     return ok(psych_service.student_psych_overview(db, student.id))
+
+
+@router.get("/me/moods")
+def my_moods(month: str | None = None, user: AuthUser = Depends(require_student_user),
+             db: Session = Depends(get_db)):
+    return ok(mood_calendar.read_month(db, require_own_student(db, user).id, month))
+
+
+@router.put("/me/moods")
+def save_my_mood(body: dict, user: AuthUser = Depends(require_student_user), db: Session = Depends(get_db)):
+    return ok(mood_calendar.save_today(db, require_own_student(db, user).id, body))
 
 
 @router.get("/students")
@@ -179,13 +190,21 @@ def mark_false_positive(
 def statistics(user: AuthUser = Depends(require_teacher), db: Session = Depends(get_db)):
     return ok(psych_service.psych_statistics(db, user))
 
+def _care_view(prefs):
+    from config import settings
+    from services.schedule import local
+    from utils import now
+    return {**prefs, "skipping_today": prefs["skip_date"] == local(now(), prefs["timezone"]).date(),
+            "recall_days": max(1, settings.silence_recall_days), "recall_enabled": settings.scheduler_enabled}
+
+
 @router.get("/care-preferences")
 def care_preferences(user: AuthUser = Depends(require_student_user), db: Session = Depends(get_db)):
     from services.care_preferences import read
-    return ok(read(db,require_own_student(db,user).id))
+    return ok(_care_view(read(db, require_own_student(db, user).id)))
 
 
 @router.put("/care-preferences")
 def update_care_preferences(body: dict, user: AuthUser = Depends(require_student_user), db: Session = Depends(get_db)):
     from services.care_preferences import save
-    return ok(save(db,require_own_student(db,user),body))
+    return ok(_care_view(save(db, require_own_student(db, user), body)))

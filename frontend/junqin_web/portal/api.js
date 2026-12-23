@@ -8,9 +8,9 @@ const studentRoutes = {
     /^doc-ai\/(?:competitiveness|strategies|documents|authenticity)$/,
     /^lifecycle\/(?:overview|deliverables|offers|offer-changes|predeparture|resources)$/,
     /^fees\/(?:services|contracts|charges|satisfaction|overview)$/,
-    /^psych\/(?:me\/overview|care-preferences)$/,
+    /^psych\/(?:me\/overview|me\/moods|care-preferences)$/,
     /^life\/(?:countries|knowledge(?:\/\d+)?|emergency|policies|videos|interests)$/,
-    /^life\/forum\/(?:countries|posts(?:\/\d+)?|private\/(?:settings|blocks|conversations|\d+\/messages|contact\/(?:post|reply)\/\d+))$/,
+    /^life\/forum\/(?:countries|posts(?:\/\d+)?|private\/(?:settings|blocks|conversations|\d+\/messages|contact\/(?:post|reply)\/\d+(?:\/profile)?))$/,
     /^upsell\/(?:consent|recommendations|leads|referrals|referral-program)$/,
     /^guardian\/children(?:\/\d+\/overview)?$/
   ],
@@ -27,7 +27,7 @@ const studentRoutes = {
   ],
   PUT: [
     /^workspace\/(?:profile|email-auths\/\d+)$/, /^academic\/deadlines\/\d+\/(?:status|settings)$/,
-    /^life\/forum\/(?:posts|private\/blocks)\/\d+$/, /^psych\/care-preferences$/, /^upsell\/consent$/
+    /^life\/forum\/(?:posts|replies|private\/blocks)\/\d+$/, /^psych\/(?:me\/moods|care-preferences)$/, /^upsell\/consent$/
   ],
   PATCH: [/^life\/forum\/private\/settings$/],
   DELETE: [/^chat\/memories(?:\/\d+)?$/, /^life\/forum\/(?:posts|replies|private\/blocks)\/\d+$/]

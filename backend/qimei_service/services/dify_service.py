@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 import time
 from dataclasses import dataclass
@@ -15,12 +16,13 @@ from config import settings
 from deps import AuthUser, _load_user, require_own_student
 from exceptions import ApiError
 from models import (
+    StudentChatFlow,
     StudentChatMessage,
     StudentInfo,
     StudentNotifyOutbox,
     SysUser,
 )
-from services import chat_service, complaint_service
+from services import action_guard, assistant_policy, chat_service, complaint_service, workflow_service
 from utils import now, to_iso
 
 
@@ -33,6 +35,7 @@ class _Binding:
     conversation: tuple[str, str] | None = None
     session_id: int | None = None
     busy: bool = False
+    pending: tuple[str, str, str, int] | None = None
 
 
 _bindings: dict[bytes, _Binding] = {}
@@ -245,8 +248,115 @@ def _review_metadata(
     return None
 
 
+def _semantic_text(content):
+    """只向分类器提供短句中的业务线索，不发送原始姓名、数字、联系方式或历史。"""
+    if (len(content) > 160 or assistant_policy.local_only(content)
+            or assistant_policy.third_party_record(content) or assistant_policy.peer_emergency(content)
+            or chat_service._mood_signal(content) or chat_service.agent_tools_service.detect_tool(content)
+            or re.search(r"[0-9@]|他人|别人|同学|室友|朋友|代查|电话|邮箱|姓名|地址|住址|证件|"
+                         r"评分|成绩|考号|微信|病|生气|难受|想哭|压力|失眠|转人工|确认|取消|继续第|同时|顺便", content)):
+        return ""
+    # 仅使用匹配到的固定词汇，保留否定和语序。未命中业务场景时不调用模型。
+    if not re.search(r"材料|原件|表格|提交|交的|交了|交齐|办得|办到|上次|那件事|"
+                     r"出国|留学|申请|服务|顾问|老师|回复|回我|回消息|工作人员", content):
+        return ""
+    words = re.findall(
+        r"之前|上次|那件事|那个|东西|现在|目前|我的|我们|我|本人|已经|还没|别|不|没|无需|"
+        r"一般|通常|需要|准备|提供|必须|什么|哪些|多少|咋样|怎么样|怎样|如何|哪里|哪一步|"
+        r"怎么|为啥|能办|交齐|齐了|交的|交了|交过|交|提交|查|办得|办到|处理|审核|有消息|有进展|进展|进度|"
+        r"材料|原件|表格|纸质|申请|硕士|本科|出国|留学|顾问|老师|服务|工作人员|窗口|"
+        r"等候|太久|太慢|体验|不好|不满|满意|一直|回复|回我|回消息|受够了|联系|"
+        r"吗|了|还|要|得|备|啥|[，。？！]", content)
+    return "".join(words) if len(words) >= 3 else ""
+
+
+def _plan(item, content, *, semantic=False):
+    # 只有本人的明确写入请求才能触发独立抽取。紧急、拒绝记录及敏感证件不送外部工作流。
+    item.pending = None
+    intent = chat_service.classify_intent(content)
+    route = action_guard.action(content, intent)
+    if not route and semantic and intent == "emotion_chat" and (clues := _semantic_text(content)):
+        route = "semantic"
+    if not route:
+        return None
+    ticket = secrets.token_urlsafe(24)
+    item.pending = (ticket, route, content, int(time.time()) + 120)
+    if route == "semantic":
+        return {"route": route, "ticket": ticket, "text": clues}
+    return {"route": route, "ticket": ticket, "text": workflow_service._mask_contacts(content),
+            "fields_hint": workflow_service.PROFILE_FIELDS_HINT if route == "ex02" else ""}
+
+
+def _receive(item, ticket, content, outputs):
+    pending = item.pending
+    if (not pending or not secrets.compare_digest(ticket.encode(), pending[0].encode())
+            or pending[2] != content or int(time.time()) >= pending[3]):
+        raise ApiError("本次预览已过期或与当前会话不符，请重新发起。", code=4001, http_status=409)
+    item.pending = None
+    if pending[1] == "semantic":
+        hint = outputs.get("intent_hint")
+        if hint not in ("progress", "materials", "service", "clarify") or not _semantic_text(content):
+            hint = "clarify"
+        return {"intent_hint": hint}
+    if pending[1] == "m403":
+        text = outputs.get("summary")
+        category = outputs.get("category")
+        if (isinstance(text, str) and text.strip() and isinstance(category, str)
+                and category in workflow_service.COMPLAINT_CATEGORIES):
+            return {"summary": {"summary": workflow_service._clean_summary(text), "category": category}}
+        return {}  # 只允许本地摘要，不再发起第二次工作流请求
+    return {"fields": workflow_service._parse_extraction(outputs.get("extraction_result"))}
+
+
+def _profile_review_evidence(content, reply):
+    """仅附与拟变更值一致的本轮字段片段，不发送原消息或历史。"""
+    from services.language_library import COUNTRY_LANGUAGE
+    if action_guard.action(content, "profile_info") != "ex02":
+        return {}
+    changes = dict(re.findall(r"(目标国家|GPA|语言成绩)由“[^”]*”改为“([^”]*)”", reply))
+    snippets = [action_guard.PROFILE.search(content).group()]
+    country = changes.get("目标国家")
+    if country in COUNTRY_LANGUAGE:
+        match = re.search(r"(?:目标国家|意向国家|目标地区)\s*(?:为|是|改为|[:：])?\s*" + re.escape(country), content)
+        if match:
+            snippets.append(match.group())
+    for match in re.finditer(r"(?P<name>GPA|绩点|雅思|IELTS|托福|TOEFL)\s*(?:为|是|改为|[:：])?\s*"
+                             r"(?P<score>\d{1,3}(?:\.\d{1,2})?)(?![\d.])", content, re.I):
+        key = "GPA" if match["name"].upper() in ("GPA", "绩点") else "语言成绩"
+        if re.search(r"(?<![\d.])" + re.escape(match["score"]) + r"(?![\d.])", changes.get(key, "")):
+            snippets.append(match.group())
+    if len(snippets) == 1:
+        return {}
+    return {"query": "，".join(snippets),
+            "context": "本轮学生原文节选见 user_input。后端已核验本人身份和字段来源，旧值来自本人档案。"
+                       "本轮仅展示待确认差异，尚未提交，学生核对后需另行确认。"}
+
+
+def _response(result, content):
+    intent = result.get("intent")
+    risk = result.get("risk") or {}
+    data = result.get("data") or {}
+    route = "review"
+    if intent == "emergency" or risk.get("triggered") or data.get("resources"):
+        route = "safe"
+    elif (intent in ("knowledge_query", "overseas_life", "policy_query", "upselling", "emotion_chat")
+          and not assistant_policy.local_only(content)
+          and not re.search(r"我的|本人|电话|邮箱|住址|姓名|压力|失眠|睡不|烦躁|难受|焦虑|抑郁|GPA|@\w|\d{6}", content, re.I)
+          and re.search(r"留学政策|政策|签证|交通|租房|入学要求|院校|学费|奖学金|申请材料|招生|visa|tuition|scholarship", content, re.I)):
+        route = "public"
+    response = {"route": route, "reply": result["reply"], "intent": intent, "language": result.get("language"),
+                "query": workflow_service._mask_contacts(content) if route == "public" else "",
+                "submitted": bool(data.get("submitted")), "preview": bool(data.get("preview"))}
+    if route == "review" and intent == "profile_info" and response["preview"] and not response["submitted"]:
+        response.update(_profile_review_evidence(content, result["reply"]))
+    if (route == "review" and intent == "cancel" and content.strip() in ("取消", "取消操作", "放弃")
+            and not response["submitted"] and "已退出当前操作" in result["reply"]):
+        response["query"] = content.strip()
+    return response
+
+
 def send(db: Session, authorization: str, code: str, dify_user: str, conversation_id: str, content: str,
-         language: str | None = None) -> dict:
+         language: str | None = None, *, stage="legacy", ticket="", outputs=None, semantic_fallback=False) -> dict:
     _require_demo()
     expected = "Bearer " + settings.dify_api_key
     if not secrets.compare_digest(authorization.encode(), expected.encode()):
@@ -255,6 +365,10 @@ def send(db: Session, authorization: str, code: str, dify_user: str, conversatio
         raise ApiError("缺少有效的工作流会话信息", code=4001, http_status=400)
     if not content.strip() or len(content.strip()) > 2000:
         raise ApiError("消息长度应为 1 至 2000 字", code=4001, http_status=400)
+    # 门户匿名只读回调先完成服务鉴权，不绑定或读取任何演示学生。
+    if code.startswith("p1."):
+        from services import portal_chatflow
+        return portal_chatflow.callback(code, content, dify_user, conversation_id, stage, ticket, outputs)
     pair = (dify_user, conversation_id)
     key = hashlib.sha256(code.encode()).digest()
     with _lock:
@@ -277,8 +391,26 @@ def send(db: Session, authorization: str, code: str, dify_user: str, conversatio
         student = require_own_student(db, user)
         if student.id != item.student_id:
             raise ApiError("学生身份已变化，请重新绑定", code=4001, http_status=403)
-        result = chat_service.handle_chat(db, user, content=content, session_id=item.session_id, language=language)
+        extra = {}
+        if stage == "dispatch":
+            if semantic_fallback and item.session_id is not None:
+                pending_flow = db.scalar(select(StudentChatFlow.id).where(
+                    StudentChatFlow.student_id == student.id, StudentChatFlow.session_id == item.session_id,
+                    StudentChatFlow.status.in_(("active", "queued"))).limit(1))
+                semantic_fallback = pending_flow is None
+            plan = _plan(item, content, semantic=semantic_fallback)
+            if plan:
+                return plan
+            extra["supplied_workflow"] = {}
+        elif stage == "preview":
+            extra["supplied_workflow"] = _receive(item, ticket, content, outputs or {})
+        else:
+            item.pending = None
+        result = chat_service.handle_chat(db, user, content=content, session_id=item.session_id,
+                                          language=language, **extra)
         item.session_id = result["session_id"]
+        if stage in ("dispatch", "preview"):
+            return _response(result, content)
         response = {"reply": result["reply"]}
         review = _review_metadata(
             db, user, student, result, content=content, conversation_id=conversation_id,

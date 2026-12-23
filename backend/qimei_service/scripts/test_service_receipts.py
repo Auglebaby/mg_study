@@ -1,5 +1,6 @@
 """C1 只使用合成数据、内存数据库和受控回包。"""
 import sys
+import httpx
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -17,7 +18,7 @@ from models import (
     StudentDocument, StudentDocumentConfirmation, StudentInfo, StudentNotifyOutbox,
     StudentUpsellConsent, StudentUpsellLead, StudentPsychAlert, StudentChatSession,
 )
-from services import progress_service, upsell_service, chat_service
+from services import progress_service, upsell_service, chat_service, zenan_crm as crm
 
 
 def ok(**fields):
@@ -26,7 +27,13 @@ def ok(**fields):
 
 APPROVED = ok(audit_status="approved", audit_log_id=7, audit_model="independent")
 SENT = ok(send_status="sent", log_id=8, retry_count=0)
-PUSHED = ok(success=True, lead_id=9)
+PUSHED = ok(request_id="a"*32, operator_id=14, confirmed_by=14, action_id="crm.lead.create",
+            conversation_id="qimei-upsell-1", status="executed", audit_status="approved", audit_log_id=7,
+            target_table="crm_lead", target_id=9, result=dict(created=True, lead_id=9, owner_employee_id=14))
+
+
+def parse_crm(reply):
+    return crm.executed_id(clients._receipt(reply), "a"*32, 1, 14)
 
 
 class ReceiptTest(unittest.TestCase):
@@ -71,7 +78,7 @@ class ReceiptTest(unittest.TestCase):
                     self.audit()
                 self.assertEqual(err.exception.http_status, 503)
                 self.assertNotEqual(self.send()["send_status"], "sent")
-                self.assertFalse(clients.push_lead_to_zenan({})["success"])
+                self.assertRaises(ValueError, parse_crm, reply)
 
     def test_live_clients_reject_mock_or_degraded_receipts(self):
         positive = {**APPROVED["data"], **SENT["data"], **PUSHED["data"]}
@@ -89,12 +96,12 @@ class ReceiptTest(unittest.TestCase):
                     receipt = self.send()
                     self.assertEqual(receipt["send_status"], "unknown")
                     self.assertIsNone(receipt["log_id"])
-                    self.assertFalse(clients.push_lead_to_zenan({})["success"])
+                    self.assertRaises(ValueError, parse_crm, reply)
         self.post.return_value = ok(**positive, mock=False, is_mock=False,
                                     degraded=False, audit_source="zenan_service")
         self.assertEqual(self.audit()["audit_log_id"], 7)
         self.assertEqual(self.send()["send_status"], "sent")
-        self.assertEqual(clients.push_lead_to_zenan({})["zenan_lead_id"], 9)
+        self.assertEqual(parse_crm(self.post.return_value), 9)
 
     def test_partner_policy_denial_is_not_an_outage(self):
         self.post.return_value = {"code": 4003, "data": {"audit_status": "rejected",
@@ -147,7 +154,7 @@ class ReceiptTest(unittest.TestCase):
         receipt = self.send()
         self.assertEqual(receipt["send_status"], "failed")
         self.assertEqual(self.db.get(StudentNotifyOutbox, receipt["outbox_id"]).status, "failed")
-        self.assertFalse(clients.push_lead_to_zenan({})["success"])
+        self.assertRaises(ValueError, parse_crm, ok(success=False, lead_id=8))
 
     def test_required_fields_and_conflicts(self):
         for bad in [None, True, "8", 0, -1, 1.5, 2**63]:
@@ -158,12 +165,12 @@ class ReceiptTest(unittest.TestCase):
                 with self.assertRaises(ApiError):
                     self.audit()
                 self.assertNotEqual(self.send()["send_status"], "sent")
-                self.assertFalse(clients.push_lead_to_zenan({})["success"])
+                self.assertRaises(ValueError, parse_crm, ok(success=True, lead_id=bad))
         for reply in [ok(lead_id=9), ok(success=1, lead_id=9),
                       ok(success=True, status="failed", lead_id=9), ok(success=True, id=9)]:
             self.post.side_effect = None
             self.post.return_value = reply
-            self.assertFalse(clients.push_lead_to_zenan({})["success"])
+            self.assertRaises(ValueError, parse_crm, reply)
 
     def test_transport_and_malformed_responses(self):
         for error in [TimeoutError(), ValueError("bad JSON"), OSError("unavailable")]:
@@ -174,14 +181,15 @@ class ReceiptTest(unittest.TestCase):
             self.assertEqual(receipt["send_status"], "unknown")
             self.assertIsNone(receipt["log_id"])
             self.assertEqual(self.db.get(StudentNotifyOutbox, receipt["outbox_id"]).status, "unknown")
-            self.assertFalse(clients.push_lead_to_zenan({})["success"])
+            with patch.object(crm, "_request", side_effect=httpx.ReadTimeout("timeout")):
+                self.assertEqual(crm.resolve(self.user, "test", 1, "a"*32, "opaque"), {})
 
     def test_success_and_replayed_notification(self):
-        self.post.side_effect = [APPROVED, SENT, PUSHED, SENT, SENT]
+        self.post.side_effect = [APPROVED, SENT, SENT, SENT]
         self.assertEqual(self.audit()["audit_log_id"], 7)
         first = self.send()
         self.assertEqual(first["send_status"], "sent")
-        self.assertEqual(clients.push_lead_to_zenan({})["zenan_lead_id"], 9)
+        self.assertEqual(parse_crm(PUSHED), 9)
         self.assertEqual(self.send()["outbox_id"], first["outbox_id"])
         self.assertNotEqual(self.send(12)["send_status"], "sent")
         self.assertEqual(len(self.db.scalars(select(StudentNotifyOutbox).filter_by(status="sent")).all()), 1)
@@ -216,22 +224,19 @@ class ReceiptTest(unittest.TestCase):
         self.assertEqual(result["status"], "confirmed")
         self.assertEqual(self.db.scalar(select(StudentNotifyOutbox)).status, "failed")
 
-    def test_lead_audit_precedes_dispatch_and_manual_retry(self):
-        self.post.side_effect = [APPROVED, ok(audit_status="rejected")]
+    def test_registration_requires_audit_and_never_confirms_for_student(self):
+        self.post.return_value = ok(audit_status="rejected")
         with self.assertRaises(ApiError):
             upsell_service.create_lead(self.db, self.user, self.student)
         self.db.rollback()
-        self.assertTrue(all("audit" in c.args[0] for c in self.post.call_args_list))
         self.assertIsNone(self.db.scalar(select(StudentUpsellLead)))
-        self.post.side_effect = [APPROVED, APPROVED, ok(success=False)]
-        result = upsell_service.create_lead(self.db, self.user, self.student)
-        self.assertEqual(result["lead"]["status"], "push_failed")
-        lead_id = result["lead"]["id"]
-        self.post.side_effect = [APPROVED, PUSHED]
-        for _ in range(2):
-            result = upsell_service.manual_push_lead(self.db, self.user, lead_id)
-            self.assertEqual(result["lead"]["zenan_lead_id"], 9)
-        self.assertEqual(sum("crm" in c.args[0] for c in self.post.call_args_list), 2)
+        self.post.return_value = APPROVED
+        with patch.object(crm, "_request") as remote:
+            result = upsell_service.create_lead(self.db, self.user, self.student)
+            self.assertEqual(result["lead"]["status"], "pending_push")
+            with self.assertRaises(ApiError):
+                upsell_service.manual_push_lead(self.db, self.user, result["lead"]["id"])
+            remote.assert_not_called()
 
     def test_lead_scope_and_withdrawal_visibility(self):
         from models import SysUser
@@ -256,20 +261,21 @@ class ReceiptTest(unittest.TestCase):
         upsell_service.set_consent(self.db, self.user, self.student, consent=False)
         upsell_service.set_consent(self.db, self.user, self.student, consent=True)
         self.post.reset_mock()
-        result = upsell_service.manual_push_lead(self.db, self.user, lead["id"])
-        self.assertEqual(result["lead"]["status"], "opted_out")
-        self.assertFalse(result["push_result"]["success"])
+        manager = AuthUser(36, "manager", "M", "employee", "manager", "manager")
+        with self.assertRaises(ApiError):
+            upsell_service.manual_push_lead(self.db, manager, lead["id"])
+        self.assertEqual(self.db.get(StudentUpsellLead, lead["id"]).status, "opted_out")
         self.post.assert_not_called()
 
-    def test_same_batch_conflict_and_blocked_replay(self):
-        self.db.add_all([StudentUpsellLead(student_id=1, status="pending_push") for _ in range(2)])
+    def test_consent_only_queues(self):
+        self.db.add_all([StudentUpsellLead(student_id=1, status="pending_consent") for _ in range(2)])
         self.db.commit()
-        self.post.side_effect = [APPROVED, APPROVED, APPROVED, PUSHED, PUSHED]
-        res = upsell_service.set_consent(self.db, self.user, self.student, consent=True)
-        self.assertEqual([row["status"] for row in res["pushed_leads"]], ["pushed", "push_unknown"])
-        replay = upsell_service.manual_push_lead(self.db, self.user, res["pushed_leads"][1]["lead_id"])
-        self.assertFalse(replay["push_result"]["success"])
-        self.assertEqual(self.post.call_count, 5)
+        self.post.return_value = APPROVED
+        with patch.object(crm, "_request") as remote:
+            res = upsell_service.set_consent(self.db, self.user, self.student, consent=True)
+            self.assertEqual(res["pushed_leads"], [])
+            self.assertEqual(self.db.scalars(select(StudentUpsellLead.status)).all(), ["pending_push"]*2)
+            remote.assert_not_called()
 
     def test_notification_failure_never_claims_contact(self):
         self.post.side_effect = [APPROVED, APPROVED, ok(send_status="failed")]

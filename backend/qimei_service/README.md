@@ -66,21 +66,24 @@ frontend/qimei_web/
 
 使用 Python 3.11+、MySQL 8 和独立虚拟环境。先在仓库根目录执行 `python -m pip install -r backend/qimei_service/requirements.txt`。
 
-- 新测试库按顺序导入 `sql/base_sql` → `sql/base_seed` → `sql/qimei_ddl.sql` → `sql/qimei_seed.sql`。DDL 创建 62 张扩展表，末尾向 5 张基线表添加 28 列，只执行一次。仅种子文件可以重复导入。
+- 新测试库按顺序导入 `sql/base_sql` → `sql/base_seed` → `sql/qimei_ddl.sql` → `sql/qimei_seed.sql`。DDL 创建 64 张扩展表，末尾向 5 张基线表添加 28 列，只执行一次。仅种子文件可以重复导入。
 - 已有库先对副本核对 `information_schema.COLUMNS` 和 `migrations.EXTRA_COLUMNS`。只应用缺表的建表语句和缺列的 `ADD COLUMN`，逐项核对类型及默认值。不要整份重放 DDL，`CREATE TABLE IF NOT EXISTS` 也不会为旧表补列。保留原有主键和时间列，不在共享库启动自动迁移。
 - 共享联调在启动前按使用说明第 4 节设置环境变量。网关探测 `GET /health`，预期 HTTP 200、`code=0`、`data.status=ok`。该探针仅表明服务在响应。
 
+本地联调统一从主项目根目录启动网关和六个后端。请勿从其他工作区单独启动 8006。统一启动器使用根目录的本地配置，启动前确认数据库连接已配置并与项目一致，勿提交凭据。Python 需要支持 `datetime.UTC`（3.11 及以上）。
+
 ```powershell
-cd backend\qimei_service
-# 1) 仅在独立演示环境按 .env.example 配置 .env，敏感值不要提交
-# 2) 启动（默认 8006 端口；也支持 QIMEI_PORT 环境变量）
-python -m uvicorn main:app --host 127.0.0.1 --port 8006
+python -B backend/junqin_service/scripts/dev_stack.py status
+python -B backend/junqin_service/scripts/dev_stack.py start --no-cvm --no-mock --gateway-host 127.0.0.1
+python -B backend/junqin_service/scripts/dev_stack.py status
 ```
 
-访问：
-- 网页端：`http://127.0.0.1:8006/qimei/`（若前端单独部署，可加 `?api=http://127.0.0.1:8006` 指定后端地址）
-- 接口文档：`http://127.0.0.1:8006/docs`（接口前缀 `/api/qimei`）
-- 冒烟测试：`python scripts\smoke_test.py`（需服务已启动）
+- 从 `http://127.0.0.1:8000/portal/#student/overview` 登录，核对待办、申请、团队和重要日期，再到 AI 管家询问“换了顾问，谁来跟进申请？”及“已经接手了吗？”。以本人实际分配、交接记录为准，查不到时保留未知状态。
+- 整包状态应包含 7 项 HEALTHY，网关 `/health` 的 6 个上游均正常。出现 unmanaged 时需要核对进程所属目录，启动器会跳过已占用端口。检查 `/api/qimei/chat/messages` 的实际响应，不能只看在线状态。
+- 整包关闭使用 `python -B backend/junqin_service/scripts/dev_stack.py stop`。该命令只管理启动器登记的进程。
+- 工作流导出见 `dify/qimei/M4_student_assistant_v1.yml`。执行 `python -B backend/qimei_service/scripts/check_v1_graph.py` 可离线核验结构。档案更新与工作流投诉需要核对预览后在原会话确认。正常联调不启用个人开发登录，不在启动时自动建表、导入数据或开启定时任务。
+
+以下仅是隔离测试环境的账号说明。整包联调请使用门户统一登录。
 
 演示账号（`QIMEI_DEV_LOGIN=true` 时在登录页一键登录，无需密码；也可 `POST /api/qimei/auth/dev-login {"username": "..."}` 获取 token，字段为 `data.token`）：
 
@@ -116,7 +119,9 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 | `QIMEI_DIFY_DEMO_ENABLED` | `false` | 仅隔离演示可开启 |
 | `MOCK_BASE_SERVICES` | `true` | 跨组服务（审计/LLM/通知/CRM）走本地 Mock 降级，不写别人库表 |
 | `LVQING_BASE_URL` / `WENHAO_BASE_URL` / `JUNJIE_BASE_URL` / `ZENAN_BASE_URL` | 见示例 | 真实联调地址（`MOCK_BASE_SERVICES=false` 且配置后生效） |
-| `ZENAN_LEAD_PUSH_PATH` | `/api/zenan/crm/lead` | 泽南 CRM 线索推送路径（**接口待泽南提供**） |
+| `AUDIT_SERVICE_TOKEN` | 空 | 与 M0-04 服务配对。仅向配置的审计接口发送 `X-Audit-Token`，凭证缺失时拦截写入。 |
+| `QIMEI_WENHAO_NOTIFY_KEY` | 回退到 `WENHAO_NOTIFY_KEY` | 本机通知中心的 `X-Service-Key`。只在指定通知接口使用。 |
+| 自带写操作路径 | /api/zenan/write-ops | 跟随 ZENAN_BASE_URL，旧单步路径已移除 |
 | `QIMEI_DEV_LOGIN` | `true` | 是否开启演示账号免密登录 |
 | `JWT_SECRET` / `JWT_EXPIRE_MINUTES` | 演示值 / 1440 | JWT 签发 |
 | `QIMEI_AUTO_MIGRATE` | `true` | 启动自动迁移 |
@@ -138,6 +143,10 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 ## 5. 六个模块功能与 API（前缀 `/api/qimei`）
 
 ### 5.1 心理关怀（`psych`）
+
+- 学生独立入口 `/portal/#student/care`，`GET /psych/me/moods?month=YYYY-MM` 查本人打卡，`PUT /psych/me/moods` 提交 date、mood、可选 reason。日期使用关怀时区，不接受代填、补签、自由文本。
+- `student_mood_checkin` 以 student_id 与 record_date 为复合主键，独立于风险分析。已纳入 NEW_TABLES。整包默认不自动迁移，首次部署请按授权流程建表。独立执行只建此表的命令见 `docs/模块功能使用说明/M4-02_学生心理关怀与服务导航_使用说明.md`。
+- 关怀设置响应附带 skipping_today、recall_days 和 recall_enabled。最后一项表示本服务调度配置，不能据此断言通知已送达。
 - **对话入口** `POST /chat/messages` 或 `POST /psych/chat`。普通工具问答不新增心理记录，情绪支持与业务诉求分别处理。
 - **危机支持** 使用经核验且在有效期内的当地求助资源，所在地不明先确认。转接派发、通知回执、人工接手与关闭分开记录。
 - **业务风险** 区分流程咨询、否认、转述与本人明确诉求。退费诉求不单独提高心理风险，也不承诺处理结果。
@@ -145,7 +154,7 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 - **7 天沉默召回**：调度器按在读学生最近一次对话时间（无对话时用建档时间）计算。满 7 天首发，此后每满 24 小时且未回复推进一次，第二次问候后通知主顾问主动联系。失联跟进为业务高风险，不改心理评级。学生回复终止本轮。确认联系成功也关闭本轮。
 - **跟进**：当前接收人用 GET /admin/silence-recalls 取本人待办，用 POST /admin/silence-recalls/{event_id}/feedback 提交 {"outcome":"contacted"} 或顾问提交 {"outcome":"unreachable"} 升级。优先主顾问、在职顾问、申请经办人。无顾问直接转负责人，优先同部门在职经理，再按管理角色选取；无人可接时保留待分配。调度任务复用 student_operation_log 和 student_notify_outbox。明确失败至少间隔 24 小时再提交，结果未知暂停，人工核对通知中心记录。演示和真实环境请隔离数据。
 - **常见问题**：学生 GET /chat/popular-questions 查询近 30×24 小时全体学生消息，按公开问法白名单的意图和关键词归类。每条只算一次，同频按白名单顺序。最多返回 3 个固定问法，数据不足不补造，未展示原话或计数。
-- **C1 回执**：真实模式要求整数业务码 0 和对象 data。审计只认 approved 加有效 audit_log_id，拒绝返回 403，不可用返回 503。紧急求助失败时仅返回求助途径，dispatch_status=blocked。通知 sent 要求正整数 log_id 和非负整数 retry_count；failed 为明确失败，unknown 需核实。中心日志号与本地 outbox_id 分开，出站记录随调用方事务提交。CRM 暂按 success=true 且 lead_id 为正整数认定，明确失败为 push_failed，未确认或冲突为 push_unknown。重复提交已推送或待核实线索不会再发。待真实契约联调，Mock 模式仅演示。
+- **C1 回执**：真实模式要求整数业务码 0 和对象 data。审计只认 approved 加有效 audit_log_id，拒绝返回 403，不可用返回 503。紧急求助失败时仅返回求助途径，dispatch_status=blocked。通知 sent 要求正整数 log_id 和非负整数 retry_count；failed 为明确失败，unknown 需核实。中心日志号与本地 outbox_id 分开，出站记录随调用方事务提交。CRM 通过泽南写操作预览、员工确认和独立审计。必须核实原申请、操作人、审计编号及执行结果。失败为 push_failed，未确认或冲突为 push_unknown。重复确认已推送或待核实登记不会再次写入。
 - **离线回归**：服务目录执行 python -B -X utf8 -m unittest discover -s scripts -p "test_*.py"。不需操作共享数据库或外部服务。
 - **工作日定时**：工作日 `07:00` 主动发送早间正能量问候；`07:50` 发送上课打卡提醒（默认 08:00 上课），每生每日去重。
 - **后台情绪记录**：`GET /admin/psych-records`（按时间、学生、情绪标签、程度筛选）、`GET /admin/psych-records/statistics`（分布统计）。
@@ -187,14 +196,14 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 - 学生：
   - `GET/PUT /upsell/consent`（同意/退订接收推荐，退订后线索状态转为 `opted_out` 不再推送）；
   - `GET /upsell/recommendations` 按学历、目标、阶段与地区筛选，返回匹配依据和待核实项。
-  - `POST /upsell/leads`（"感兴趣，联系我"：未同意则先落 `pending_consent` 占位并返回询问；同意后创建线索并尝试推送 CRM）；
+  - `POST /upsell/leads`（"感兴趣，联系我"：未同意则先落 `pending_consent` 占位并返回询问；同意后进入 pending_push 等待员工确认）；
   - `GET /upsell/leads`（本人线索与状态）；
   - `GET/POST /upsell/referrals` 创建或查看本人的邀请。创建使用空对象，受邀人登录后通过 `POST /upsell/referrals/respond` 自行同意或撤回。
 - 教师/顾问/经理：
-  - `GET /upsell/leads` 全量线索（含状态标签）、`POST /upsell/leads/{id}/push` 手动推送 CRM（当前 Mock 返回 `waiting_api`，线索保留本地台账等待泽南接口）、`GET /upsell/students`（推荐人/线索场景的学生下拉）；
+  - 员工用 GET /upsell/leads 查看授权范围内的登记。POST /upsell/leads/{id}/push 只预览或核对旧申请，POST /upsell/leads/{id}/push/confirm 提交本人预览的 request_id。
   - `PUT /upsell/referrals/{id}/status` 校验已有邀请状态，不代替受邀人同意。
 - **激励边界** 保留邀请记录，未启用优惠码、佣金或其他奖励发放。
-- **泽南 CRM 线索接口**：当前 `MOCK_BASE_SERVICES=true` 或无 `ZENAN_BASE_URL` 时返回 `waiting_api`（提示等待接口提供，不写 `crm_lead` 表）；接口待泽南提供后配置环境变量即可真实推送。
+- 员工在统一工作台登录后，同一标签页进入 /api/qimei/upsell/crm。详见 M4-07_升学咨询CRM_使用说明.md。
 
 ### 5.6 高危预警（`risk`）
 - 两类汇总：心理高危（`student_psych_alert`，由对话/心理模块触发）与业务高危（`student_high_risk_alert`）。
@@ -258,6 +267,10 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 
 **跨组依赖**
 
+退费审计分别检查预警与人工转接写入。请求包含本人归属校验结果、消息编号、记录范围、拟写入字段和转接接收人的在岗核验结果。仅白名单内的简短退费语句可随请求发送，其他正文与备注不外发。学生先咨询“可以退费吗？”再在同一会话明确回复“确认转接”，记录为同意人工跟进。直接表达“我要退费”只标记本次诉求，不冒充第二次确认。待复核、拒绝或服务不可用时不通知工作人员。通知送达不代表接单，不提交退款申请。
+
+退费转接切换到真实服务时不会批量补发旧通知。学生重新明确提出退费后，系统仅为仍待接单、仅有模拟回执且未通知的记录重新校验接收人，审计通过后复用原转接编号派单。查询状态不会触发补派。
+
 正式联调前先核实各服务地址和接口，再通过进程环境设置 `MOCK_BASE_SERVICES=false`。将 `QIMEI_AUDIT_SYSTEM_OPERATOR_ID` 设为获批的定时任务专用 sys_user 正整数编号。未配置或非法时拦截需要系统审计的召回、提醒等操作，人工操作仍使用本人编号。禁止填入任意学生、顾问或管理员编号。
 
 正式请求遇到对端模拟或降级回执时，审计阻断写入，通知和 CRM 保留待核实状态，模型按调用约定回退或报错。只有确认对端真实受理并核实最终结果才能完成验收。
@@ -266,8 +279,9 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 |---|---|---|---|
 | 俊钦（审计） | 写操作审计校验 | `POST /api/junjie/audit/check` | 默认 Mock 通过 |
 | 吕清（LLM） | 心理疏导/学业建议/增值话术生成 | `POST /api/lvqing/llm/invoke` | 默认 Mock 规则文案降级 |
-| 文浩（通知） | 班主任/学生站内通知 | `POST /api/wenhao/notify/send` | 默认 Mock 落本地 outbox |
-| 泽南（CRM 线索） | 增值线索推送 `crm_lead` | 待定（预留 `/api/zenan/crm/lead`） | **等待泽南提供 API** |
+| 文浩（通知） | 考试申请登记及负责人转接、文书待学生或监护人确认、知识缺口人工答复 | Dify M0-08 `POST /v1/workflows/run` | 默认 Mock，真实模式只走 Dify，无直发回退 |
+| 文浩（其他通知） | 含定时提醒、心理高危预警 | `POST /api/wenhao/notify/send` | 默认 Mock 落本地 outbox |
+| 泽南（CRM 线索） | crm.lead.create 或 crm.lead.append_inquiry | write-ops/preview → confirm → 按申请号核对 | 新客户建档，已有客户由原负责人或经理确认追加跟进。通过独立审计后由泽南写入 |
 | 吕清（老学习/思政模块） | 共享老带新、咨询/意见反馈 | 见团队接口约定 | 本模块只记录"反馈"意图并回复，不调用其代码；如需真实落库由对方提供接口后接入 |
 
 > 说明：本服务不修改任何其他成员模块文件；跨模块仅通过公共库表只读查询与上述 HTTP 契约协作。
@@ -285,6 +299,17 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 
 ## 8. Dify 工作流（`dify/qimei_assistant.yml`）
 
+### M0-08 通知中心
+
+学生企微接入见 [M4 使用说明](../../docs/模块功能使用说明/M4_学生智能助手企微接入_使用说明.md) 和 [分别交给俊钦、文浩的联调清单](M4_企微跨模块联调清单.md)。
+真实部署前由维护者确认 `student_wecom_turn` 表、消息摘要唯一键和绑定索引已存在。已有库只需核对此表的 CREATE 片段，禁止重放整份 DDL。去重行不复制聊天原文，保留周期由部署方结合渠道重投窗口确认。入口依赖独立 `QIMEI_WECOM_BRIDGE_KEY` 和统一会话。出站 `QIMEI_WECOM_PUSH_ENABLED` 默认关闭。启用后，已绑定且处于 normal 的接收人按白名单走 M0-08 双渠道，通知文案使用简短提示。站内结果驱动原调度逻辑，单独保留 `channel_status` 与 `channel_logs`。高危预警沿用原紧急链路。联调期间关闭共享库自动迁移。
+
+由齐镁后端在业务事件发生时调用已发布的 M0-08。共享应用管理员在该应用的「访问 API」生成应用级密钥，配置到后端私有环境变量 `QIMEI_M008_API_KEY`。同时设置 `QIMEI_M008_BASE_URL`（实例基址或带 /v1 的地址）、`QIMEI_M008_TIMEOUT`（默认 20 秒）。`WENHAO_NOTIFY_KEY` 由工作流回调网关使用。真实联调前先核对其他服务，再关闭 `MOCK_BASE_SERVICES`。
+
+通知类型、业务 ID、接收人及人工答复修订标识组成稳定键。重复调用复用本地出站记录，并发及回滚后重放依靠通知中心的同键去重。结果不明时先核实中心日志，不自动补发。详见 [接入使用说明](../../docs/模块功能使用说明/M4-02-04-05-09_通知中心工作流接入_使用说明.md)。
+
+### 学生助手对话工作流
+
 - 格式：Dify DSL 0.1.5，`advanced-chat`（Chatflow）；导入方式与说明见 `dify/README.md`。
 - 学生登录后使用 `POST /api/qimei/chat/messages`，首轮只传 content，续聊传前一轮返回的 session_id。会话关闭后不能继续发送。历史和反馈要求消息、会话、学生三者一致。
 - Dify 仅用于显式开启的隔离演示。用户输入后，工作流先执行“检索公开知识库”节点：用 `sys.query` 同时检索“粤教服务-业务政策RAG库-v1”和“粤教服务-客服FAQ库-v1”（top_k=4，混合检索+重排），严禁接入“粤教服务-内部制度库-仅员工”。学生通过 `POST /api/qimei/chat/dify/bindings` 获取短时绑定码，工作流用服务密钥调用 `POST /api/qimei/chat/dify/messages`，并可将开始表单的 `language`（auto/zh/en/de/fr/ja/ko/es/it/pt/ru，auto/zh 默认中文）透传后端实现多语言输入与回复。解析后端回复后，由第二个模型节点结合公开知识库检索结果、学生本轮问题和 Dify 最近对话上下文做二次审核（检索结果为空或无关时忽略），再经“清理审核输出”代码节点去掉 `<think>` 推理标记与 HTML 注释后展示最终回复；审核模型默认 `langgenius/deepseek/deepseek` / `deepseek-v4-flash`，可在导入后按工作区模型重选。审核节点不接收绑定码或登录令牌，不写业务数据。不得保存固定学生登录凭证。绑定依赖单进程内存，配置、有效期和限制见同目录的 Dify 说明。
@@ -301,7 +326,7 @@ python -m uvicorn main:app --host 127.0.0.1 --port 8006
 
 ## 10. 已知限制与待办
 
-1. 泽南 CRM 线索接口尚未提供：线索保留本地 `student_upsell_lead` 台账，状态 `waiting_api`，接口提供后配置 `ZENAN_BASE_URL` 与 `MOCK_BASE_SERVICES=false` 即可真实推送。
+1. 真实推送依赖统一身份、M0-04 审计及 M3-12 表结构，Mock 模式不写 CRM。
 2. 真实统一认证网关头模式需按部署网关联调（默认演示登录）；演示库暂无监护人与顾问兜底测试账号，需按 `sys_user` 角色创建。
 3. 真实 LLM/审计/通知地址需在联调环境配置并回归（默认 Mock 降级可完整演示）。
 4. Dify YAML 为 DSL 0.1.5：导入后请在目标 Dify 版本核对环境变量/HTTP 节点/知识检索节点/LLM 节点字段，按实际部署端口修改 `QIMEI_API_BASE`；确认“检索公开知识库”节点已选中公开业务政策库与客服 FAQ 库（不选内部员工制度库）且重排模型在工作区可用，并确认“二次审核模型”节点选择的 provider/模型在工作区可用；模型不可用时工作流不会回退展示未审核回复。

@@ -15,7 +15,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import inspect, or_, select
 from sqlalchemy.orm import Session
 
 from backend.zenan_service.config import Settings
@@ -824,9 +824,11 @@ class LeadService:
                         "match_result": profile.match_result,
                     }
             latest_report = None
-            report_stmt = select(CustomerReport)
-            if lead.customer_profile_id:
-                report_stmt = report_stmt.where(
+            # 仅部署基础 CRM 时可选的研判报告模块可能尚未建表。
+            report_available = not lead.customer_profile_id or inspect(session.connection()).has_table(
+                CustomerReport.__tablename__)
+            if lead.customer_profile_id and report_available:
+                report_stmt = select(CustomerReport).where(
                     CustomerReport.subject_type == "formal",
                     CustomerReport.subject_id == int(lead.customer_profile_id),
                 )
@@ -858,6 +860,7 @@ class LeadService:
                     else None,
                     "profile": profile_summary,
                     "latest_report": latest_report,
+                    "report_available": report_available,
                     "follow_ups": self._follow_ups(session, int(lead.id)),
                     "status_history": self.status_history(session, int(lead.id)),
                 }

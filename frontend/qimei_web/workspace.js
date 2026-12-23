@@ -120,7 +120,7 @@ function wsReadFields(root, fields) {
   });
   return out;
 }
-function wsFormModal(title, fields, onSubmit, submitLabel = '保存') {
+function wsFormModal(title, fields, onSubmit, submitLabel = '保存', setup = null) {
   const html = `<div class="form-grid">${fields.map(wsFieldHtml).join('')}</div>
     <div style="margin-top:14px;display:flex;gap:10px;justify-content:flex-end">
       <button class="btn ghost" id="wsFormCancel" type="button">取消</button>
@@ -130,6 +130,7 @@ function wsFormModal(title, fields, onSubmit, submitLabel = '保存') {
   const closeBtn = body.querySelector('#wsFormCancel');
   if (closeBtn) closeBtn.addEventListener('click', () => closeModal());
   const saveBtn = body.querySelector('#wsFormSave');
+  if (setup) setup(body);
   saveBtn.addEventListener('click', async () => {
     saveBtn.disabled = true;
     try {
@@ -464,7 +465,8 @@ async function wsRenderMaterials(root) {
       { key: 'file_url', label: '文件链接', type: 'url' },
       { key: 'content', label: '内容/说明', type: 'textarea' },
       { key: 'submit_deadline', label: '提交截止', type: 'date' },
-    ], async (data) => { await api('POST', '/workspace/materials', wsStudentBody(data)); }, '提交');
+    ], async (data) => { await api('POST', '/workspace/materials', wsStudentBody(data)); }, '提交',
+    state.sharedToken && isStudent() ? attachWecomMedia : null);
   });
   bind(root, '[data-verify-mat]', 'click', (el) => {
     wsFormModal('材料核验', [
@@ -1271,7 +1273,9 @@ window.tabsForUser = function tabsForUser() {
   const ext = [['workspace', '申请中心'], ['docai', 'AI文书'], ['lifecycle', '全链路'], ['fees', '透明收费']];
   if (isStudent()) {
     return [
-      ['chat', '学生智能助手'], ['psych', '心理关怀'], ['academic', '学业考务'],
+      ['chat', '学生智能助手'], ['memory', '我的记忆'],
+      ...(state.sharedToken ? [['inbox', '消息中心']] : []),
+      ['psych', '心理关怀'], ['academic', '学业考务'],
       ['progress', '进度追踪'], ...ext, ['life', '生活支持'], ['forum', '留学圈'], ['upsell', '增值转化'],
     ];
   }

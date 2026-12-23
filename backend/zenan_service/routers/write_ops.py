@@ -26,6 +26,9 @@ def _svc(request: Request) -> WriteOpsService:
 
 def _bound_request(req, request: Request):
     """以统一登录态覆盖写入预案/确认/取消中的自称操作人和角色。"""
+    if getattr(req, "action_id", None) == "crm.lead.inquiry_progress" and not getattr(request.state, "actor", None):
+        from backend.zenan_service.errors import PermissionDenied
+        raise PermissionDenied("更新学生可见进度需要真实员工登录。")
     operator_id, operator_role = bind_identity(
         getattr(request.state, "actor", None), req.operator_id, req.operator_role, default_role="employee"
     )
