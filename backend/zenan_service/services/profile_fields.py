@@ -240,6 +240,15 @@ def normalize_education(value: Any) -> str | None:
     if text in EDUCATION_LABELS:
         return text
     low = text.lower()
+    # 「本科（大三在读）」「目前读大三」这类写法不完全命中「本科在读」关键词：
+    # 只要含本科/大学/大一二三，并带在读或年级信息，就按本科在读处理，不能落成本科毕业。
+    if (
+        "本科" in text
+        or "大学" in text
+        or "bachelor" in low
+        or re.search(r"大[一二三四1-4]", text)
+    ) and ("在读" in text or "student" in low or re.search(r"大[一二三四1-4]", text)):
+        return "bachelor_student"
     for kw, code in _EDUCATION_KEYWORDS:
         if kw.lower() in low:
             return code
@@ -489,7 +498,22 @@ def normalize_core_demand(value: Any) -> list[str] | None:
 def _string_value(value: Any) -> str | None:
     if value is None:
         return None
-    text = str(value).strip()
+    if isinstance(value, (list, tuple)):
+        # LLM 可能把「专业方向」等回答成数组，按中文顿号拼回字符串，避免落成 Python 列表字面量。
+        text = "、".join(str(item).strip() for item in value if item is not None and str(item).strip())
+    else:
+        text = str(value).strip()
+    return text or None
+
+
+def normalize_intended_major(value: Any) -> str | None:
+    """意向专业允许写多个方向；把逗号/斜杠/「或」统一成顿号，便于规则与 LLM 结果比较。"""
+    text = _string_value(value)
+    if text is None:
+        return None
+    text = re.sub(r"\s*[，,、/／]\s*", "、", text)
+    text = text.replace("或", "、")
+    text = re.sub(r"、+", "、", text).strip("、 ")
     return text or None
 
 
@@ -499,6 +523,11 @@ def normalize_field(field: str, value: Any) -> tuple[Any, str] | None:
         return None
     raw = str(value).strip()
     if field in _STRING_FIELDS:
+        if field == "intended_major":
+            text = normalize_intended_major(value)
+            if text is None:
+                return None
+            return (text, "normalized")
         text = _string_value(value)
         if text is None:
             return None

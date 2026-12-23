@@ -75,18 +75,103 @@ _UNLABELED_PATTERNS: list[tuple[str, re.Pattern[str], float]] = [
     ("email", re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), 0.85),
     ("age", re.compile(r"(\d{1,2})\s*岁"), 0.85),
     ("age", re.compile(r"((?:19|20)\d{2})\s*年出生"), 0.8),
-    ("gpa", re.compile(r"(?:GPA|gpa|均分|平均分|绩点)\s*[:：]?\s*(\d{1,3}(?:\.\d+)?)(?:\s*/\s*(\d{1,3}))?"), 0.85),
-    ("ielts", re.compile(r"(?:雅思|IELTS|ielts)\s*[:：]?\s*([0-9](?:\.[0-9])?)"), 0.85),
-    ("toefl", re.compile(r"(?:托福|TOEFL|toefl)\s*[:：]?\s*(\d{2,3})"), 0.85),
+    ("gpa", re.compile(r"(?:GPA|gpa|均分|平均分|绩点)\s*(?:[:：]|为|是|约|达到|成绩)?\s*(\d{1,3}(?:\.\d+)?)(?:\s*/\s*(\d{1,3}(?:\.\d+)?))?"), 0.88),
+    ("ielts", re.compile(r"(?:雅思|IELTS|ielts)(?:成绩|分数|得分)?\s*[:：]?\s*([0-9](?:\.[0-9])?)"), 0.88),
+    ("toefl", re.compile(r"(?:托福|TOEFL|toefl)(?:成绩|分数|得分)?\s*[:：]?\s*(\d{2,3})"), 0.88),
     ("german_level", re.compile(r"(?:德语|German)\s*[:：]?\s*(A1|A2|B1|B2|C1|C2)"), 0.8),
     ("language_scores", re.compile(r"(德福\s*\d{1,2})"), 0.8),
     ("intended_country", re.compile(r"(新加坡|留新|德国|留德|中德|英国|美国|澳洲|澳大利亚|加拿大|香港|澳门|日本|韩国|欧洲|爱尔兰|新西兰|法国|荷兰|马来西亚|泰国)"), 0.75),
     ("intended_degree", re.compile(r"(?:意向|目标|申请)?学位\s*[:：]?\s*(本科|硕士|研究生|学士|bachelor|master)", re.I), 0.75),
-    ("budget", re.compile(r"(\d+(?:\.\d+)?\s*(?:-|~|至)\s*\d+(?:\.\d+)?\s*万(?:元)?(?:\s*/\s*年)?)"), 0.75),
-    ("budget", re.compile(r"(?:预算|费用)\s*[:：]?\s*(\d+(?:\.\d+)?\s*万(?:元)?(?:\s*/\s*年)?)"), 0.75),
+    ("budget", re.compile(r"(\d+(?:\.\d+)?\s*(?:-|~|至|—|–|―|－)\s*\d+(?:\.\d+)?\s*万(?:元)?(?:人民币)?(?:\s*/\s*年)?)"), 0.8),
+    ("budget", re.compile(r"(?:预算|费用)\s*(?:[:：]|为|约|约为|大约)?\s*(\d+(?:\.\d+)?\s*万(?:元)?(?:人民币)?(?:\s*/\s*年)?)"), 0.75),
     ("timeline", re.compile(r"(20\d{2}\s*年\s*\d{1,2}\s*月|20\d{2}\s*年\s*(?:秋|春|夏|冬)|20\d{2}\s*[-\/]\s*\d{1,2})"), 0.75),
     ("location", re.compile(r"(?:现居|常住|所在城市|所在地)\s*[:：]?\s*([\u4e00-\u9fa5]{2,10})"), 0.75),
 ]
+
+# 自由文本兜底规则（四元组：字段、正则、置信度、取哪个捕获组）
+_FREEFORM_PATTERNS: list[tuple[str, re.Pattern[str], float, int]] = [
+    (
+        "name",
+        re.compile(r"^\s*([\u4e00-\u9fa5·]{2,6})\s*[，,、]\s*(?=(?:男|女|男性|女性)(?:[，,。；;\s]|$))"),
+        0.82,
+        1,
+    ),
+    (
+        "name",
+        re.compile(r"(?:我叫|姓名是|名字是|学员叫)\s*([\u4e00-\u9fa5·]{2,6})"),
+        0.8,
+        1,
+    ),
+    (
+        "gender",
+        re.compile(r"(?:^|[，,。；;、\s])(男|女)(?=[，,。；;、\s]|$)"),
+        0.85,
+        1,
+    ),
+    (
+        "school",
+        re.compile(r"(?:就读于|毕业于|在读于|来自)\s*([\u4e00-\u9fa5A-Za-z·]{2,30}?(?:大学|学院|学校))"),
+        0.8,
+        1,
+    ),
+    (
+        "major",
+        re.compile(r"(?:大学|学院|学校)\s*([\u4e00-\u9fa5A-Za-z()（）·]{2,20}?)(?:专业)?(?=本科|专科|硕士|研究生|在读|毕业|[，,。；;\s]|$)"),
+        0.78,
+        1,
+    ),
+    (
+        "major",
+        re.compile(r"(?:所学专业|本科专业|专业)\s*(?:为|是|[:：])\s*([\u4e00-\u9fa5A-Za-z()（）·]{2,20}?)(?=本科|专科|硕士|研究生|在读|毕业|[，,。；;、\s]|$)"),
+        0.85,
+        1,
+    ),
+    (
+        "intended_major",
+        re.compile(r"专业方向\s*(?:为|是|[:：])\s*([\u4e00-\u9fa5A-Za-z()（）·/或和、及与\s]{2,40}?)(?=[，,。；;\n]|$)"),
+        0.82,
+        1,
+    ),
+    (
+        "intended_major",
+        re.compile(
+            r"(?:申请|攻读|意向|计划读|想读)\s*(?:[^，。；;\n]{0,20}?的)?\s*"
+            r"([\u4e00-\u9fa5A-Za-z()（）·、或和/及与]{2,30}?)\s*方向\s*(?:硕士|本科|研究生)?"
+        ),
+        0.8,
+        1,
+    ),
+    (
+        "intended_degree",
+        re.compile(r"(?:申请|攻读|意向|目标)\s*(?:[^，。；;\n]{0,30}?)(本科|硕士|研究生|学士)"),
+        0.82,
+        1,
+    ),
+    (
+        "intended_degree",
+        re.compile(r"(?:读|就读|攻读|目标为?)\s*(本科|硕士|研究生|学士)"),
+        0.78,
+        1,
+    ),
+]
+
+_EDUCATION_CONTEXT_PATTERNS: list[tuple[re.Pattern[str], dict[str, str]]] = [
+    (
+        re.compile(r"(?:目前|现在|现)?\s*(?:就读于?|在读于?|在读|读)\s*(?:[^，。；;\n]{0,40}?)(本科|专科|大专|硕士|研究生)"),
+        {"本科": "本科在读", "专科": "专科在读", "大专": "专科在读", "硕士": "硕士在读", "研究生": "硕士在读"},
+    ),
+    (
+        re.compile(r"(本科|专科|大专|硕士|研究生)\s*在读"),
+        {"本科": "本科在读", "专科": "专科在读", "大专": "专科在读", "硕士": "硕士在读", "研究生": "硕士在读"},
+    ),
+    (
+        re.compile(r"(?:目前|现在|现)?\s*读\s*(大一|大二|大三|大四|研一|研二|研三)"),
+        {"大一": "本科在读", "大二": "本科在读", "大三": "本科在读", "大四": "本科在读",
+         "研一": "硕士在读", "研二": "硕士在读", "研三": "硕士在读"},
+    ),
+]
+
+_MAJOR_REJECT_WORDS = ("期间", "担任", "获得", "参加", "学习", "生活", "时候", "毕业", "在读", "本科", "专科", "硕士", "研究生", "学生", "专业")
 
 _SOURCE_CHANNEL_KEYWORDS = ["官网", "顾问", "中介", "线下活动", "线下", "讲座", "展会", "自主填报", "自填", "表单"]
 _DEMAND_KEYWORDS = ["升学", "就业", "移民", "永居", "工作", "学历提升"]
@@ -281,6 +366,69 @@ class RuleBasedExtractor:
                     evidence=[ev],
                 )
                 if hits.get(field):
+                    break
+
+        # 自由文本补充（姓名、性别、院校、专业、意向专业、意向学位）
+        for field, pattern, confidence, group in _FREEFORM_PATTERNS:
+            if hits.get(field):
+                continue
+            for seg in segments:
+                m = pattern.search(seg.text)
+                if not m:
+                    continue
+                raw = (m.group(group) or "").strip()
+                if not raw:
+                    continue
+                if field == "name" and raw in ("本人", "家长", "学生", "学员", "客户", "咨询", "孩子"):
+                    continue
+                if field == "major" and any(word in raw for word in _MAJOR_REJECT_WORDS):
+                    continue
+                value = raw
+                if field == "intended_major":
+                    value = re.sub(r"\s*(?:或|和|与|/|及|、)\s*", "、", raw).strip("、")
+                    value = re.sub(r"、{2,}", "、", value)
+                ev = _evidence_rule(raw, seg=seg, start=m.start(group), end=m.end(group))
+                self._add_hit(
+                    hits,
+                    field,
+                    value,
+                    raw,
+                    method="pattern",
+                    priority=2,
+                    confidence=confidence,
+                    evidence=[ev],
+                )
+                if hits.get(field):
+                    break
+
+        # 学历上下文（在读 / 年级）
+        if not hits.get("education"):
+            for seg in segments:
+                matched: tuple[re.Match[str], str] | None = None
+                for pattern, mapping in _EDUCATION_CONTEXT_PATTERNS:
+                    m = pattern.search(seg.text)
+                    if not m:
+                        continue
+                    value = mapping.get(m.group(1))
+                    if value:
+                        matched = (m, value)
+                        break
+                if not matched:
+                    continue
+                m, value = matched
+                raw = m.group(0).strip()
+                ev = _evidence_rule(raw, seg=seg, start=m.start(), end=m.end())
+                self._add_hit(
+                    hits,
+                    "education",
+                    value,
+                    raw,
+                    method="context",
+                    priority=2,
+                    confidence=0.86,
+                    evidence=[ev],
+                )
+                if hits.get("education"):
                     break
 
         # 学历关键词
