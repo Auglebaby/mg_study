@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>留学服务 AI 项目面试十问 · 文浩</title>
+<style>
+:root{--ink:#152f4c;--text:#354e66;--mute:#576e84;--blue:#1859c8;--light:#edf4ff;--line:#dce6ef;--green:#087562;--nav:264px}
+*{box-sizing:border-box}body{margin:0;background:#f5f8fc;color:var(--text);font:16px/1.85 "Microsoft YaHei UI","PingFang SC","Microsoft YaHei",sans-serif;overflow-wrap:anywhere}a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}button,input{font:inherit;color:inherit}button,summary{cursor:pointer}button{border:0;background:none}button:hover{color:var(--blue)}:focus-visible{outline:3px solid #dd8705;outline-offset:3px}::selection,mark{background:#ffe392;color:var(--ink)}svg{vertical-align:middle}h1,h2,h3,h4,p,dl,blockquote{margin:0}h2,h3,h4,b,strong,dt,summary{color:var(--ink)}h2{font-size:clamp(23px,2vw,30px);line-height:1.42;letter-spacing:-.03em}h3{font-size:19px;line-height:1.55;margin:26px 0 10px}p+p{margin-top:10px}
+aside{position:fixed;inset:0 auto 0 0;width:var(--nav);background:white;border-right:1px solid var(--line);padding:27px 18px;overflow:auto;z-index:5}
+.brand{display:flex;align-items:center;gap:11px;font-weight:bold;line-height:1.4;color:var(--ink);font-size:19px;padding:0 7px;margin-bottom:25px}.brand small{display:block;font-size:12px;font-weight:400;letter-spacing:.08em;margin-top:3px;color:var(--mute)}
+nav a,#print{display:flex;align-items:center;gap:9px;padding:8px 11px;font-size:14px;color:#324e69;border-radius:8px;line-height:1.6;margin:2px 0}nav a:hover,#print:hover{background:#f4f8fe;text-decoration:none}nav a.on{background:#e8f1ff;color:var(--blue);font-weight:700}nav span{font:600 12px/1.6 "Segoe UI",sans-serif;color:var(--blue);min-width:43px}nav h4{font-size:12px;letter-spacing:.08em;color:#637a90;padding:17px 12px 5px}#print{border-top:1px solid var(--line);margin-top:18px;padding-top:16px;border-radius:0;width:100%}
+.search{display:flex;gap:8px;align-items:center;padding:7px 11px;background:#f5f8fc;border:1px solid var(--line);border-radius:9px;color:var(--mute);margin-bottom:18px}.search input{border:none;min-width:0;width:100%;background:transparent;font-size:14px;outline:none}.search:focus-within{border-color:var(--blue)}#matches{font-size:13px;line-height:1.55}#matches a{display:block;padding:8px 4px;border-bottom:1px solid var(--line)}#matches small{display:block;color:var(--mute);font-size:12px}
+main{margin-left:var(--nav);padding:32px clamp(24px,4.3vw,82px) 80px}article{max-width:1100px;margin:auto}header{position:relative;background:#123e85;color:white;border-radius:21px;overflow:hidden;isolation:isolate;padding:38px 4.4% 40px;min-height:255px}header .art{position:absolute;right:0;bottom:0;height:100%;max-width:50%;z-index:-1}header h1{font-size:clamp(39px,4.1vw,64px);line-height:1.25;margin:14px 0 12px;letter-spacing:.025em}header p{font-size:clamp(16px,1.38vw,21px);color:#e6f3ff;font-weight:500}header small{color:#d3e8ff;font-size:14px}header .meta{margin-top:25px;display:flex;gap:18px;align-items:center;color:#e5f2ff;font-size:13px}.meta span+span{padding-left:18px;border-left:1px solid #7799ca;line-height:1.2}
+section{scroll-margin-top:24px;padding:clamp(24px,3vw,42px) 4.4%;margin-top:24px;background:white;border-radius:18px;border:1px solid var(--line)}.lead{margin:10px 0 19px;font-size:17px;color:var(--text)}.intro{display:flex;align-items:center;gap:15px;flex-wrap:wrap}.code{color:var(--blue);background:var(--light);padding:3px 10px;font:700 16px/1.7 "Segoe UI",sans-serif;border-radius:6px}.tag{color:var(--green);font-size:14px}.tabs{display:flex;gap:24px;border-bottom:1px solid var(--line);margin-top:14px}.tabs button{font-size:15px;padding:10px 0;border-bottom:3px solid transparent}.tabs [aria-pressed=true]{color:var(--blue);font-weight:bold;border-color:var(--blue)}
+.scene{padding-top:19px}.scene+.scene{display:none}blockquote{font-size:18px;color:var(--ink);font-weight:600;display:flex;align-items:center;gap:10px}blockquote:before{content:'“';font:700 44px/28px Georgia;color:#578ce6;align-self:flex-start;padding-top:6px}.steps{display:grid;grid-template-columns:repeat(4,1fr);gap:28px;margin:19px 0 13px}.steps a{position:relative;line-height:1.5;display:block;color:var(--ink);font-size:16px;font-weight:bold}.steps small{font:600 13px/1.6 "Segoe UI",sans-serif;color:var(--blue);display:block}.steps a:not(:last-child):after{content:"→";color:#739cce;position:absolute;right:-12px;top:12px;font-size:20px}.scene p,.fine,.where{font-size:14px;color:var(--mute)}.scene p{background:#eef7f6;color:#115f55;padding:10px 14px;border-radius:8px}.index{margin-top:24px;display:grid;grid-template-columns:1fr 1fr;gap:0 30px}.index a{display:flex;align-items:baseline;gap:12px;padding:11px 0;border-top:1px solid var(--line);font-size:14px;color:var(--text)}.index b{white-space:nowrap;color:var(--blue)}
+dl{display:grid;grid-template-columns:minmax(132px,21%) 1fr;column-gap:20px}dt,dd{margin:0;padding:13px 0;border-top:1px solid var(--line)}dt{font-weight:600}dd a{font-size:14px}.where{margin-top:19px;line-height:1.85}code{font: .91em/1.6 Consolas,"Microsoft YaHei",monospace;color:#164e91;background:#eff5fd;padding:2px 5px;border-radius:4px}.note{border-left:3px solid #e5a039;padding:13px 18px;background:#fff8eb;margin-top:18px;color:#75501f;font-size:15px}.note b{color:#835214}details{margin:16px 0 0;background:#f3f7fd;padding:12px 17px;border-radius:8px}summary{font-size:15px;font-weight:bold}details p{margin:9px 0 2px;font-size:15px}.flow{display:flex;flex-wrap:wrap;gap:5px 12px;color:var(--green);font-weight:bold;background:#ecf8f5;padding:12px 17px;border-radius:8px;font-size:15px}.flow i{font-style:normal;color:#459486}.lab{background:var(--light);padding:20px 24px;border-radius:12px;margin:18px 0}.lab label{display:flex;align-items:center;gap:14px;margin:9px 0;font-size:15px}.lab input{flex:1;min-width:65px;accent-color:var(--blue)}output{display:block;color:var(--blue);font-weight:bold}.lab b{font-variant-numeric:tabular-nums}.lab h3{margin-top:0}
+table{border-collapse:collapse;width:100%;font-size:15px;text-align:left;line-height:1.65;margin:16px 0}th,td{padding:11px 13px;border-bottom:1px solid var(--line);vertical-align:top}th{background:var(--light);color:var(--ink)}td:first-child{color:var(--ink);font-weight:600;width:22%}.sources{padding-left:20px;font-size:15px}.sources li{margin:9px 0}.mobile,#shade{display:none}footer{padding:24px 0;text-align:center;color:var(--mute);font-size:14px}
+@media(max-width:1100px){:root{--nav:234px}aside{padding:24px 12px}main{padding:24px}.steps{gap:20px}.steps a{font-size:14px}.steps a:not(:last-child):after{right:-10px}.index{grid-template-columns:1fr}}
+@media(max-width:930px){aside{display:none;width:min(310px,86vw)}body.menu aside{display:block}body.menu #shade{display:block;position:fixed;inset:0;background:#102b5277;z-index:4}.mobile{display:flex;position:sticky;top:0;background:white;height:54px;z-index:3;justify-content:space-between;align-items:center;padding:0 17px;border-bottom:1px solid var(--line);font-size:15px}.mobile button{color:var(--blue)}main{margin:0;padding:18px}section,header{scroll-margin-top:67px}}
+@media(max-width:680px){body{font-size:15px}main{padding:10px}header{padding:23px 19px 113px;border-radius:15px}header .art{max-width:70%;height:142px;right:-10px}header .meta{margin-top:10px;font-size:12px;gap:10px}.meta span+span{padding-left:10px}header h1{margin:8px 0}section{margin-top:13px;padding:23px 17px;border-radius:13px}.lead{font-size:16px}.intro{gap:9px}.code{font-size:14px}dl{display:block}dt{padding:12px 0 2px}dd{border:none;padding:2px 0 13px}.tabs{gap:0;justify-content:space-between}.tabs button{font-size:14px}.steps{grid-template-columns:1fr;gap:9px;margin:12px 0}.steps a{display:flex;gap:12px;align-items:center;font-size:15px}.steps small{min-width:55px}.steps a:not(:last-child):after{content:none}blockquote{font-size:16px}.lab{padding:15px}table{font-size:13px}th,td{padding:8px 5px}.index a{gap:8px}.index b{white-space:normal;min-width:80px}.where{font-size:13px}h2{font-size:22px}.flow{padding:10px 12px;gap:4px 8px}}
+@media print{@page{size:A4;margin:15mm}body{background:white;font-size:10.5pt;line-height:1.55}aside,.mobile,#shade,.tabs,.art,.lab input,footer{display:none!important}main{padding:0;margin:0}header,section{padding:8px 0;margin:0;background:white;border:none;min-height:0}header *,header,header small,header .meta{color:var(--ink)}header h1{font-size:28pt}.scene+.scene{display:block}section:not(#overview){break-before:page}.scene,details,.note,.lab,tr,dd,.intro{break-inside:avoid}h3,dt{break-after:avoid}dt,dd{padding:7px 0}h3{margin:12px 0 5px}h2{font-size:19pt}.lead{font-size:12pt}.index{display:none}a{color:inherit}.lab label{display:inline-flex;margin-right:14px}details p,.where,.fine,table{font-size:10pt}html{print-color-adjust:exact}}
+@media screen and (max-width:680px){#overview h2{font-size:clamp(18px,5vw,22px);text-wrap:balance}header .art{height:124px}}
+@media print{
+@page{margin:12mm 14mm}
+body{font-size:10pt;line-height:1.45}
+section[id^="m"] dt,section[id^="m"] dd{padding:6px 0}
+.note,details,.lab{font-size:10pt;padding:8px 12px;margin-top:10px}
+summary,.flow{font-size:10pt}
+table{margin:10px 0}td,th{padding:7px 9px}
+#m207,#architecture,#m008{font-size:9.6pt;line-height:1.38}
+#m207 dd,#m207 dt,#architecture dd,#architecture dt{padding:4px 0}
+#m207 dd a,#architecture dd a{font-size:9pt}
+#review details{margin-top:6px;padding:6px 11px}
+#review details p{margin-top:3px}
+.sources{font-size:9.5pt}
+#metrics h3:nth-of-type(3){break-before:page}
+#architecture h3:nth-of-type(2){break-before:page}
+#architecture{font-size:11pt;line-height:1.6}
+#architecture dt,#architecture dd{padding:10px 0}
+#architecture th,#architecture td{padding:14px 10px;font-size:11pt}
+#metrics dt,#metrics dd{padding:10px 0}
+}
+
+aside{padding-top:22px}.brand{margin-bottom:18px}nav span{min-width:24px}nav a{padding:8px 10px}nav h4{padding-top:13px}.back{color:#195cba;font-size:14px;display:block;margin:15px 8px}
+header{background:#113f76;padding:32px 4.4%;min-height:220px}
+header h1{font-size:clamp(31px,3.2vw,53px);margin:10px 0 7px}
+header p{font-size:16px}header .art{max-width:42%}
+.controls{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:18px 2px 0;flex-wrap:wrap}
+.controls span{font-size:14px;color:var(--mute)}
+.switch{display:flex;gap:4px;border:1px solid #d5e3f2;background:#fff;padding:4px;border-radius:12px}
+.switch button{border-radius:8px;padding:5px 14px;font-size:14px}.switch button[aria-pressed=true]{background:var(--blue);color:white}
+.intro{display:block}.intro h2{margin:13px 0 15px;font-size:clamp(22px,1.95vw,28px)}.code{display:inline-block;font:600 14px/1.7 "Microsoft YaHei",sans-serif}.talk{max-width:53em;font-size:17px;line-height:1.92}.talk p+p{margin-top:13px}
+.terms{display:none;font-size:15px;margin:14px 0;color:var(--green)}.reveal{display:none;border:1px solid var(--blue);color:var(--blue);font-size:14px;padding:5px 16px;border-radius:7px}
+.more{margin-top:24px;background:#f2f6fc;padding:14px 18px}.more h3{margin:0;font-size:16px}.more p{font-size:15px;margin-top:6px}.follow table{table-layout:fixed}.follow tr td:first-child,.follow tr th:first-child{width:22%}.follow tr td:nth-child(2),.follow tr th:nth-child(2){width:33%}#q5 tr td:nth-child(2),#q5 tr th:nth-child(2){width:14%}
+.linkbar{display:flex;gap:16px;flex-wrap:wrap;font-size:14px}
+footer{text-align:left;line-height:1.8}footer p{margin-bottom:12px}
+@media screen{body[data-mode="1"] .follow,body[data-mode="2"] section:not(.open) .all{display:none}body[data-mode="2"] .reveal,body[data-mode="2"] .terms{display:block}body[data-mode="2"] .talk{margin-top:22px}}
+@media(max-width:680px){header{padding:20px 18px 108px}header .art{max-width:66%;height:127px}header p{font-size:14px}header h1{font-size:30px}.talk{font-size:16px}.switch{width:100%}.switch button{flex:1;padding:6px 0}.controls span{font-size:13px}.follow table{font-size:13px}.follow tr td:first-child,.follow tr th:first-child{width:24%}.follow tr td:nth-child(2),.follow tr th:nth-child(2){width:30%}#q5 tr th:nth-child(2){width:13%}.intro h2{text-wrap:balance}}
+@media print{
+@page{size:A4;margin:14mm}
+header{padding:0;margin:0 0 12px;min-height:0;background:white}
+header h1{font-size:20pt;margin:0}
+header p,header small,.meta,.controls,footer,.reveal,.terms,.linkbar,.mobile,aside,#shade{display:none!important}
+section#q1{break-before:auto}section{padding-top:0}
+.talk,.more p,.follow table{font-size:10.5pt;line-height:1.55}
+.talk p+p{margin-top:7px}
+.intro h2{font-size:16pt;margin:7px 0 12px}
+.more{margin-top:13px;padding:10px 13px;break-inside:avoid}
+.more h3{font-size:11pt}.where{font-size:9pt;margin-top:11px}
+h3{font-size:12pt}table{margin:8px 0}.follow td,.follow th{padding:7px 10px}
+}
+</style></head><body>
+<div class="mobile"><button id="menu">☰　切换题目</button><b>项目面试十问</b></div><div id="shade"></div>
+<aside><a class="brand" href="#home"><svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#1859c8"/><path d="M5 19 34 8 25 32 19 23 12 30 14 22Z" fill="white"/><path d="m14 22 20-14-15 15-7 7Z" fill="#8dd6ff"/></svg><div>项目面试十问<small>文浩 · 留学服务 AI 系统</small></div></a>
+<nav><h4>介绍项目</h4><a href="#q1"><span>01</span>项目介绍</a>
+<a href="#q2"><span>02</span>核心业务流程</a>
+<a href="#q3"><span>03</span>完整数据流</a>
+<h4>交付与质量</h4><a href="#q4"><span>04</span>个人贡献与难点</a>
+<a href="#q5"><span>05</span>测试用例</a>
+<a href="#q6"><span>06</span>Bug 修复效率</a>
+<a href="#q7"><span>07</span>分级与重开</a>
+<h4>协作与判断</h4><a href="#q8"><span>08</span>周期与团队</a>
+<a href="#q9"><span>09</span>AI 编码工作流</a>
+<a href="#q10"><span>10</span>人工独立判断</a></nav><a class="back" href="文浩_留学服务业务与技术手册.html">← 业务与技术手册</a><button id="print"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 9V3h12v6M6 17H3V9h18v8h-3M6 14h12v8H6z"/></svg>打印 / 保存为 PDF</button></aside>
+<main><article><header id="home">
+<svg class="art" viewBox="0 0 480 280" preserveAspectRatio="xMaxYMax meet" aria-hidden="true">
+<defs><pattern width="12" height="15" patternUnits="userSpaceOnUse" id="windows"><rect width="5" height="8" fill="#a6d9ff"/></pattern><path id="star" d="M0-6 1.6-1.6 6 0 1.6 1.6 0 6-1.6 1.6-6 0-1.6-1.6Z"/></defs>
+<circle cx="312" cy="202" r="166" fill="#2059ad"/><circle cx="312" cy="202" r="134" fill="#306ec7"/>
+<g fill="#bceaff"><use href="#star" x="85" y="87"/><use href="#star" x="194" y="43"/><use href="#star" x="413" y="136"/><use href="#star" x="244" y="147"/></g>
+<path d="M5 242C86 240 205 94 130 109S174 205 319 82" fill="none" stroke="#aff2ff" stroke-width="2.3" stroke-dasharray="6 7"/>
+<path fill="#fff" d="m256 73 157-52-60 111-32-44Z"/><path fill="#8fcdff" d="m305 83 108-62-92 67-17 29Z"/><path fill="#49d6c0" d="m304 117 17-29 10 14Z"/>
+<path fill="#9cd3ff" d="M165 165q4-11 18-10 13-28 32 0 11-1 15 10ZM380 178q3-14 18-11 9-22 26-14 12-32 44-19l12 8v36Z"/>
+<path fill="#689fe5" d="M83 279v-32h29v-31h29v-24h23v36h24v-30h31v53h67v-41h44v-27h31v36h40v-19h29v-13h30v66h20v27Z"/>
+<path fill="#9acafa" d="M185 280v-68h65v-28h54v28h63v68Z"/><path fill="#f8fcff" d="m235 208 40-31 43 31Zm-52 5h187v8H183zM174 272h204v8H174Z"/>
+<path fill="#224d9a" d="M192 221h170v51H192z"/><path fill="url(#windows)" d="M192 230h170v42H192z"/>
+<path fill="#fff" d="M234 219h84v53h-84z"/><path fill="#2455a3" d="M263 272v-28a13 13 0 0 1 26 0v28Zm-22-45h6v45h-6zm11 0h4v45h-4zm44 0h4v45h-4zm10 0h5v45h-5z"/>
+<circle cx="276" cy="196" r="6" fill="#448ce0"/><path fill="#51cfb6" d="M96 280q1-21 26-21 4-22 25-11 9-42 34-35 25 10 5 36 27 7 25 31Zm256 0q-2-27 25-28-17-35 10-42 17-5 23 23 26-44 47-7 17-8 23 0v54Z"/><path fill="#147d91" d="M131 280q5-25 31-12 10-24 29 0 20-12 30 12Zm218 0q14-24 43-11 18-33 46-4 21-24 42-7v22Z"/>
+</svg>
+<small>文浩　/　留学服务 AI 系统</small><h1>项目面试十问</h1><p>从一次家长咨询，讲到我负责的系统和技术决策</p><div class="meta"><span>参与 1 个月</span><span>团队 6 人</span><span>负责及共建 7 个模块</span></div></header><div class="controls"><div class="switch" aria-label="选择练习方式"><button aria-pressed="true">完整讲解</button><button aria-pressed="false">只看口述</button><button aria-pressed="false">模拟面试</button></div><span id="tip">先练口述，再看表格和追问。打印会保留完整内容。</span></div>
+<section id="q1"><div class="intro"><span class="code">01　项目介绍</span><h2>请介绍项目背景、目标、技术栈和整体价值。</h2></div>
+<div class="terms">1 个月 · 6 人 · 三类使用者 · 我的职责</div><button class="reveal" aria-expanded="false">查看参考答案</button>
+<div class="all"><div class="talk"><p>我在一个六人团队里参与了一个月的留学服务 AI 系统开发。留学咨询有两个很典型的问题。家长反复问相似的问题，但费用、学制和申请条件又会因项目不同而变化。另外，一次咨询转给顾问之后，还要有人持续跟进。</p><p>我们把系统分成三个使用场景。潜在客户可以在官网或微信咨询，员工用内部助手做客户跟进、学生管理和待办处理，已报名学生用学生助手处理请假、学业节点和生活支持。管理层通过授权报告了解业务情况。</p><p>我负责其中六个模块，并和吕庆共同做渠道接入。我的工作从整理标准问答开始，延伸到公开文档检索、人工接待、会话质检、待办和通知。技术上用 Dify 编排，Python 和 FastAPI 处理权限与业务状态，MySQL 存业务记录。最终希望让客户拿到有出处的答复，让员工查得到接下来该谁处理。</p></div>
+<div class="follow"><h3>技术选型怎么解释</h3><table><tr><th scope="col">层次</th><th scope="col">项目选型</th><th scope="col">在这条业务中的价值</th></tr><tr><td>入口</td><td>Web、H5、微信适配、统一网关</td><td>访客低门槛咨询，员工按身份访问工作台。</td></tr><tr><td>编排</td><td>Dify Workflow、Chatflow</td><td>表达分支、HTTP 回调与质检提示词，便于逐节点核对。</td></tr><tr><td>知识</td><td>人工 FAQ、公开文档、可选 Dify 混合检索</td><td>稳定问题复用标准答案，长尾问题保留文档来源。</td></tr><tr><td>服务</td><td>Python 3.11+、FastAPI、Pydantic、SQLAlchemy</td><td>校验输入、查权限、处理状态和并发。MySQL 8 为项目目标库，隔离测试使用 SQLite。</td></tr></table>
+<div class="more"><h3>追问　怎么证明项目有价值？</h3><p>能拿出来的是检索小样本和本地链路的测试证据。上线后我会看正确直答率、人工等待时长、超期待办率和重复投递率。没有上线前后的同口径对照，我不会把目标说成已经节省的成本。</p></div>
+<p class="where"><b>核对依据</b>　AGENTS.md、docs/TEAM_DEV_GUIDE.md、backend/wenhao_service/README.md</p></div></div></section>
+<section id="q2"><div class="intro"><span class="code">02　核心业务流程</span><h2>用户提问后，Agent 怎样判断、调用工具并汇总结果？</h2></div>
+<div class="terms">一个问题有两个诉求 · 先回答 · 再交接 · 追踪结果</div><button class="reveal" aria-expanded="false">查看参考答案</button>
+<div class="all"><div class="talk"><p>我用一次家长提问来讲。家长说“德国公立大学学费政策怎样？另外请联系顾问。”这里有两个诉求，第一是找公开依据，第二是请求人工接待。即使第一个问题暂时答不上，第二个也要有处理结果。</p><p>系统先确认是哪位访客、哪次会话，判断现在是否已经由人工接手。这个例子里转接意图明确，接待服务会把剩下的知识问题交给本地检索。先看标准 FAQ 能否直接答，达不到条件就查有效公开文档。若资料不足，就请对方补充项目和入学年份。</p><p>接着系统登记接待请求，生成待办，把提醒放进通知队列。访客在原会话中看到知识答案或补充问题的提示，以及接待登记结果。顾问确认接入后继续回复，结束后访客能评价。低分或风险会触发复核，必要时由质检员派整改。</p></div>
+<div class="follow"><h3>按这个例子逐步追问</h3><table><tr><th scope="col">步骤</th><th scope="col">系统可观察的判断</th><th scope="col">工具或结果</th></tr><tr><td>接收请求</td><td>身份归属、会话是否进行中、消息是否重复。</td><td>会话接口及事件记录。</td></tr><tr><td>识别诉求</td><td>区分“怎么转人工”“不要转人工”和“请联系顾问”。</td><td>本地规则拆句和转接判断，其他问题提示逐个确认。</td></tr><tr><td>知识工具</td><td>首位匹配分至少 0.84，有第二名时领先至少 0.05。</td><td>内部调用 lookup，命中返回 FAQ，未命中再查公开摘录。</td></tr><tr><td>业务工具</td><td>是否已存在该会话的接待单，谁来接。</td><td>复用或新建接待单，登记待办并投递提醒。</td></tr><tr><td>汇总结果</td><td>知识证据与接待状态分别核实。</td><td>“已登记接待”只意味着进入等待，顾问接单后才进入服务中。</td></tr></table>
+<div class="more"><h3>追问　这一步一定调用大模型吗？</h3><p>明确转人工的例子走确定性分支。普通问题在启用生成式客服适配器时可以交给 Agent。四个 Dify 画布中，直接包含 LLM 节点的是辅助质检。这里讲的判断依据都可以从分支、字段和回执核对。</p></div>
+<p class="where"><b>核对依据</b>　assistant/reception.py 的 answer、request、accept，assistant/knowledge.py 的 lookup</p></div></div></section>
+<section id="q3"><div class="intro"><span class="code">03　完整数据流</span><h2>数据怎样经过 LLM、业务工具和数据库，最终到达用户？</h2></div>
+<div class="terms">消息标识 → 判断路径 → 审计 → 安全展示 → 人工复核</div><button class="reveal" aria-expanded="false">查看参考答案</button>
+<div class="all"><div class="talk"><p>我会沿着一条消息的标识来追踪。前端提交会话 ID、消息内容和事件 ID。统一网关把请求转到文浩服务，后端复核访客身份，清理联系方式，按事件去重，把用户消息和来源证据保存下来，生成服务端消息 ID。</p><p>以没有明确转人工、且已启用生成式客服的情况为例。后端把脱敏问题和会话、消息标识发给客服适配器。返回的候选答复需要说明来源和主模型，RAG 答复还要带引用。我的服务核验字段，再请求独立模型审计。只有审计通过、审计模型和主模型不同且有有效审计记录编号，才允许保存这条生成结果。</p><p>保存前还要核对会话是否已结束、是否已有人工接手或重复答复。高风险回复会被拦截，访客看到安全提示。发送接口返回消息 ID，页面再查询会话拿到可见内容。这一步能区分请求成功、模型返回和客户真正看到了什么。</p></div>
+<div class="follow"><h3>两条实际存在的模型相关路径</h3><table><tr><th scope="col">位置</th><th scope="col">输入与处理</th><th scope="col">输出和异常处理</th></tr><tr><td>可选 Chatflow</td><td>Dify 接收脱敏问题、渠道和约 90 秒有效的单轮票据。回调 /chatflow/turns 后从库中读取原消息。</td><td>校验消息归属、有效期与渠道。超时先查答复与接待记录，必要时转本地。</td></tr><tr><td>客服适配器</td><td>session_id、message_id、content 送到授权服务。生成式分支接收 source、primary_model、content、citation 等。</td><td>模型内部编排由客服侧负责。接待侧校验可观察的契约，适配或审计失败时可转本地知识。</td></tr><tr><td>记录和输出</td><td>chat_message 存消息，wh_quality_evidence 存来源、引用、风险和审计编号。</td><td>POST 消息返回 message_id，GET 会话返回客户可见的消息和允许展示的引用。</td></tr><tr><td>辅助质检</td><td>授权员工发起，后端拼接消息编号、角色、脱敏内容、引用形成 transcript，经 /workflows/run 发送。</td><td>导出配置为 qwen-plus，温度 0.1。模型文本映射为 advice，员工核对后决定是否派单。</td></tr><tr><td>后续业务</td><td>质检动作带版本和确认，阶段变更生成或办结对应待办，通知按渠道入队。</td><td>员工看工作台，客户看原会话。质检建议和内部审计信息不发给客户。</td></tr></table>
+<div class="more"><h3>追问　审计模型和辅助质检模型有什么区别？</h3><p>审计决定模型生成结果能否写入。辅助质检针对已有对话找问题、提建议。后者的输出包括消息编号、风险等级、依据和改进建议，不能代替审批。质检输入超过 14,000 字符时转人工复核，工作流不可用时也有明确错误提示。</p></div>
+<p class="where"><b>核对依据</b>　quality_codex/router.py、schemas.py、service.py，assistant/chatflow.py，M2-12_quality_review.yml</p></div></div></section>
+<section id="q4"><div class="intro"><span class="code">04　个人贡献与难点</span><h2>你独立负责什么？最难的技术问题怎么定位和解决？</h2></div>
+<div class="terms">六项主责、一项共担 · 超时重试 · 数据库验收</div><button class="reveal" aria-expanded="false">查看参考答案</button>
+<div class="all"><div class="talk"><p>我主责 FAQ 库、FAQ 秒回、公开文档检索、会话管理与质检、主动待办推送、通知中心。多渠道接待由我和吕庆共同完成，我重点负责会话、转人工、回调和跟进。我负责维护通知、待办和辅助质检三个 Workflow，以及接待 Chatflow 的文浩侧实现。底层工具覆盖知识查询、人工接待、审计对接、提醒扫描和消息投递。</p><p>我觉得最难的是跨服务调用超时后的状态判断。Dify 超时时，客服可能已经完成回调，但调用方还没拿到结果。如果立即重做一遍，客户可能收到两条答复，员工也可能收到两次接待提醒。</p><p>定位时我把一次咨询拆成访客事件、服务端消息、答复事件和接待单，逐个查是否已有记录。处理上先按访客事件去重，再用原消息 ID 生成稳定的答复事件标识。回调校验票据和渠道，超时先查已有结果。写入前再查一次会话、人工接待和答复状态。</p><p>验收时我会重放同一次回调，检查响应、会话消息数和接待状态。我的收获是把接口超时和业务失败分开判断。业务上最重要的是顾问能在同一个会话继续服务，客户不用重复讲一遍。</p></div>
+<div class="follow"><h3>面试官要求举证时</h3><table><tr><th scope="col">证据</th><th scope="col">怎么验证</th><th scope="col">能说明什么</th></tr><tr><td>回调重放</td><td>test_chatflow_bound_turn 中，合法回调重复执行结果一致，错渠道 409，票据失效 403。</td><td>同一消息重复到达时可复用结果。这里使用模拟 HTTP。</td></tr><tr><td>重复投递</td><td>5 个并发同事件请求只产生一个日志 ID。站内成功、外部失败时，单独重试失败渠道。</td><td>本地幂等有效。外部渠道仍需识别同一事件键。</td></tr><tr><td>调度超时</td><td>test_scheduler_workflow_callback 分别模拟成功与超时，每种条件运行两轮，收件箱只有一条。</td><td>不同链路需要独立验证，不能把调度测试当成真实客服回调超时测试。</td></tr></table>
+<div class="more"><h3>追问　能再举一个有明确修复记录的 Bug 吗？</h3><p>新工作区不带知识原文时，原逻辑直接打开固定路径的 CSV，安装或查询会因文件缺失失败。核对加载路径后，在提交 adf4a2b 中增加可配置的知识目录，缺 FAQ 时告警并跳过导入，缺目录返回空索引，个别文档缺失只跳过该文档。test_missing_kb_degrades 验证空环境能初始化且无依据时走兜底。恢复资料后还要重载并重新验证知识命中。</p></div>
+<p class="where"><b>核对依据</b>　assistant/chatflow.py、assistant/reception.py、tests/test_suite.py、tests/test_notification.py、提交 adf4a2b</p></div></div></section>
+<section id="q5"><div class="intro"><span class="code">05　测试用例</span><h2>每个应用设计了多少用例？重点覆盖了什么？</h2></div>
+<div class="terms">52 项联调设计 · 33 项本地回归 · 34 道检索题</div><button class="reveal" aria-expanded="false">查看参考答案</button>
+<div class="all"><div class="talk"><p>我的四个 Dify 应用一共设计了 52 项联调用例。通知中心 12 项，辅助质检 14 项，主动待办 13 项，多渠道接待 13 项。我把正常流程、错误输入、权限边界、重复执行和下游结果都放进验收范围。</p><p>例如用户问“怎么转人工”和“请转人工”，前者只是咨询流程，后者才应该创建接待待办。质检里我会把“保证录取”“不能保证录取”和“客户说别人保证录取”放在一起测。除了检查文案，还要检查是否错误创建了待办、是否拦截了正常答复。</p><p>目前这版后端有 33 项自动化回归，最近一次在本地隔离环境全部通过。知识库也有单独的 34 道检索冒烟题。不同层会重复覆盖同一业务场景，所以这些数字分开汇报。</p></div>
+<div class="follow"><h3>四应用联调测试卡</h3><table><tr><th scope="col">应用及编号</th><th scope="col">数量</th><th scope="col">重点覆盖</th></tr><tr><td>M0-08 通知<br>N01–N12</td><td>12</td><td>必填项、JSON、回调、同键重试与冲突、重复渠道、模板、跳转限制、紧急优先级。</td></tr><tr><td>M2-12 质检<br>Q01–Q14</td><td>14</td><td>违规承诺、否定与转述、改价、多意图漏答、投诉升级、缺依据、隐私、输入夹带指令、空值。</td></tr><tr><td>M3-10 待办<br>T01–T13</td><td>13</td><td>类型选择、预览和实际入队、重复扫描、空结果、按人按类汇总、时间边界、非法参数。</td></tr><tr><td>M2-13 接待<br>C01–C13</td><td>13</td><td>票据、FAQ 与公开原文、无依据兜底、转接意图、确认取消、人工追问、跨端与隔离。</td></tr></table>
+<div class="more"><h3>追问　哪些已经实际验证？</h3><p>本地 pytest 按文件分为通知与待办 13 项、综合接待和知识等 10 项、质检 10 项。三份批量 CSV 各 20 行，属于补充输入。历史 Dify 检索评测包括 FAQ 15 题、公开文档 15 题和内部库 4 题，首位命中分别为 14、10、4 题。共享环境历史上有 HTTP 回调受阻，不能说 52 项都在线通过。</p></div>
+<p class="where"><b>核对依据</b>　四应用测试卡.html、batch_20/、kb/eval/smoke_eval_results.json、后端 pytest 本次结果</p></div></div></section>
+<section id="q6"><div class="intro"><span class="code">06　Bug 修复效率</span><h2>日常排查效率怎样？平均一天能解决几个有效 Bug？</h2></div>
+<div class="terms">统一统计口径 · 举出已修复案例 · 交代回归结果</div><button class="reveal" aria-expanded="false">查看参考答案</button>
+<div class="all"><div class="talk"><p>我没有按个人工作日记录完整的缺陷关闭数，所以没有可靠的日均值。我会把发现、定位、提交修复和回归通过分开，只有完成复测、确认根因已解决的独立缺陷才算有效修复。</p><p>有一次合流修复里，有两类可以核对到代码和测试的问题。一类是新环境缺少知识库文件，另一类是业务模块传来的合法 H5 跳转地址被校验拦截。前者补了缺文件的降级，后者把已登记的站内页面和参数逐项校验，保留对异常跳转的拒绝。</p><p>另一次隔离排查记录了 9 个问题，其中 6 个 P1、2 个 P2、1 个 P3。这能说明那一轮排查的范围。是否已经关闭，还得逐条看对应版本和回归结果。</p></div>
+<div class="follow"><h3>修复效率如何量化</h3><table><tr><th scope="col">统计项</th><th scope="col">计算方式</th><th scope="col">避免高估</th></tr><tr><td>日均有效修复</td><td>统计期内本人修复并最终回归通过的独立缺陷数 ÷ 同期实际工作日。</td><td>合并重复单。重新打开的同一问题最终只计一次。</td></tr><tr><td>定位耗时</td><td>从接到可复现问题到确认根因。</td><td>把等待环境、等待外部依赖的时间单列。</td></tr><tr><td>修复周期</td><td>从有效问题登记到目标版本回归通过。</td><td>按优先级分组，再看中位数和长尾。</td></tr><tr><td>重开率</td><td>同一批已关闭缺陷中，在约定观察期内重开的独立缺陷数 ÷ 该批关闭数。</td><td>记录原复现条件和新证据，区分新需求与修复不完整。</td></tr></table>
+<div class="more"><h3>追问　面试官坚持要数字，怎么答？</h3><p>我能给出的一个具体数据点是，一次合流提交覆盖了两类有对应测试的修复。本次本地回归 33 项通过。提交可以合并多个问题，一个问题也可能有多次提交，因此无法用提交数推算整月日均修复量。</p></div>
+<p class="where"><b>核对依据</b>　提交 adf4a2b、test_missing_kb_degrades、test_access_validation_preview、12 月 20 日整改清单</p></div></div></section>
+<section id="q7"><div class="intro"><span class="code">07　分级与重开</span><h2>Bug 怎么分级？哪些容易反复出现，如何减少重开？</h2></div>
+<div class="terms">看业务损害 · 看触发条件 · 看最终数据</div><button class="reveal" aria-expanded="false">查看参考答案</button>
+<div class="all"><div class="talk"><p>在我负责模块的整改清单里，按处理优先级分 P1、P2、P3。P1 涉及隐私、错误承诺、错误办结或关键提醒失效，建议对客开放或真实发送前解决。P2 主要是规则变动或状态边界不一致，建议下轮联调前解决。P3 影响较小，或者需要产品先明确口径。</p><p>我最警惕三类容易重新打开的问题。第一是输入变形，比如手机号码有空格或国家码。第二是语义反转，比如否定承诺、引用别人的话。第三是状态变化，比如用户预览后任务被改派，或者消息排队期间事项已经办结。</p><p>我会把每个问题拆成原始样例、相邻边界和一条反向样例。对于异步问题，还要控制时间顺序，核对数据库、队列和收件箱。只有这些结果和产品约定一致，才建议关闭。</p></div>
+<div class="follow"><h3>用历史问题说明回归方法</h3><table><tr><th scope="col">问题</th><th scope="col">为什么会漏</th><th scope="col">建议补充的验收</th></tr><tr><td>P1 · N1 脱敏</td><td>只测连续数字，忽略分隔符或模板替换。</td><td>对同一组合成号码检查预览、保存、历史读取、投递与重试，同时保证订单号不被误改。</td></tr><tr><td>P1 · Q1 / Q2 语义</td><td>关键词命中忽略说话人、否定和问句。</td><td>成对测试“请转人工”和“暂时不要转人工”，同时检查是否意外建单。</td></tr><tr><td>P1 · T1 / N2 时序</td><td>校验预览或入队时的状态，遗漏实际执行时的变化。</td><td>预览后改派再确认，入队后办结再消费。应复核版本、阶段、责任人和当前有效性。</td></tr><tr><td>P2 · T3 / T4</td><td>规则变更后旧队列继续运行，或终态仍允许无效预览。</td><td>模拟周末、跨日、策略更新与重复评价。</td></tr><tr><td>P3 · T5</td><td>“当前超期”和“曾经逾期办结”含义混淆。</td><td>明确筛选语义，用截止前后各一条核对返回字段。</td></tr></table>
+<div class="more"><h3>追问　这些是实际的重开排行榜吗？</h3><p>现有资料支持识别风险类型，没有全月重开工单统计。这里的等级来自文浩模块整改清单。功能认领板里的 P0 是需求优先级，不能直接套成全团队的缺陷等级。</p></div>
+<p class="where"><b>核对依据</b>　backend/wenhao_service/文浩模块与官网客服_测试及整改清单_20261220.md</p></div></div></section>
+<section id="q8"><div class="intro"><span class="code">08　周期与团队</span><h2>参与了多久？六人团队怎样分工和协作？</h2></div>
+<div class="terms">一个月 · 六人 · 用业务交接说明边界</div><button class="reveal" aria-expanded="false">查看参考答案</button>
+<div class="all"><div class="talk"><p>我参与了一个月，团队包括我在内一共六个人。大家按业务领域拆分服务，每个人有自己的开发分支、后端目录和 Dify 应用，通过统一网关和约定的接口协作。</p><p>我最常对接的是三条链路。和吕庆对齐客服回答的来源和人工接管时机，和俊钦对齐身份、网关及微信入口，和俊杰对齐生成式回复的独立审计。其他业务模块也会把待办和通知接到我这里。</p><p>比如学生发起请假，由俊钦负责请假业务和审批结果。我的服务接收老师的待办信息，按规则提醒。老师办结后，源业务要同步结果，我这边才能停止催办。</p></div>
+<div class="follow"><h3>六人分工</h3><table><tr><th scope="col">成员</th><th scope="col">主要负责</th><th scope="col">与我的交接点</th></tr><tr><td>俊钦</td><td>统一网关、微信与身份适配、学生综管、请假、投诉。</td><td>身份校验、渠道入口、请假和投诉处理状态。</td></tr><tr><td>杨泽楠</td><td>客户研判、意向客户、写安全及独立模型审计相关任务 EX-01。</td><td>客户场景与写入边界，限制原始评分和敏感标签的展示。</td></tr><tr><td>吕庆</td><td>模型接入与降级、客服核心、基础知识库、多意图、推荐、报名、兜底。</td><td>共同负责渠道接入，衔接客服 Agent、知识依据及人工接待。</td></tr><tr><td>文浩（我）</td><td>FAQ 库与秒回、文档检索、会话质检、通知、待办，参与渠道接入。</td><td>负责会话、答复依据、整改、提醒与投递记录。</td></tr><tr><td>俊杰</td><td>公共审计与 AI 日志、日报、组织和入职、智能报告。</td><td>生成式回复审计接口、审计编号与日报提醒。</td></tr><tr><td>齐镁</td><td>学生关怀、学业考务、进度、生活支持、增值服务及高危预警。</td><td>按授权对象发送必要提醒，敏感详情留在源业务。</td></tr></table>
+<div class="more"><h3>追问　为什么 EX-01 和公共审计会出现两个人？</h3><p>分工表把 EX-01 列给杨泽楠，把公共审计与 AI 日志列给俊杰。就文浩侧的实际生成式答复而言，调用的是俊杰的审计服务。我负责接入和校验返回结果。</p></div>
+<p class="where"><b>核对依据</b>　用户提供的周期与人数、AGENTS.md 分工表、quality_codex/service.py 的 audit</p></div></div></section>
+<section id="q9"><div class="intro"><span class="code">09　AI 编码工作流</span><h2>大部分采用 AI 辅助编程，你怎样做开发、迭代和修复？</h2></div>
+<div class="terms">描述业务 → 约定验收 → 小步生成 → 阅读差异 → 运行回归</div><button class="reveal" aria-expanded="false">查看参考答案</button>
+<div class="all"><div class="talk"><p>这个项目里我大部分编码都用了 AI 辅助，工作方式接近氛围编程。我用自然语言把业务效果、限制条件和例子讲清楚，让工具先读已有代码，列出会改的文件，再按一个能验证的小任务生成实现。</p><p>举个例子，做待办提醒时，我先明确同一个事项重复登记只能有一条，预览不能写入，已读不能代表办结。再让 AI 拆出接口模型、扫描规则、入队逻辑和对应测试。我会对照 Dify 导出的变量名和实际请求，检查 dry_run 这样的字段是否在各层含义一致。</p><p>修 Bug 时，我先保留原始输入、预期结果和实际结果，要求工具把问题缩成一个失败用例。看过调用链和变更差异后再修一处，先跑这个用例，再跑关联回归。最后我自己核对业务结果，比如实际生成几条待办、谁收到了提醒。</p></div>
+<div class="follow"><h3>一次待办迭代可以怎样交代</h3><table><tr><th scope="col">环节</th><th scope="col">交给 AI 的任务</th><th scope="col">我验收什么</th></tr><tr><td>梳理需求</td><td>阅读规则、接口和已有测试，列出状态与边界。</td><td>哪些状态应推送、源业务何时回写、哪些目录允许改。</td></tr><tr><td>搭建功能</td><td>生成请求模型、FastAPI 路由、Dify 节点和测试初稿。</td><td>字段类型、鉴权、预览与执行、错误响应是否一致。</td></tr><tr><td>构造数据</td><td>用临时库、模拟时钟和替身渠道覆盖成功与失败。</td><td>同一责任人两条同类待办合成一批。立即重扫不增加批次。</td></tr><tr><td>排查异常</td><td>对照日志、接口回执和数据变化，给出最小修改。</td><td>排除环境问题，检查修复是否误伤已通过的分支。</td></tr><tr><td>交付复核</td><td>协助整理使用说明和回归清单。</td><td>阅读实际差异，确认无真实密钥、无越界改动，明确还没联调的部分。</td></tr></table>
+<div class="more"><h3>追问　怎么防止 AI 写出一套自洽但错误的测试？</h3><p>先用业务事实写出验收结果，再看生成的测试。比如同一接收人两条未办事项，预览应为两项一批，执行后马上重扫为零。即使员工点了已读，仍应有两项未办。这些预期独立于具体函数的写法。</p></div>
+<p class="where"><b>核对依据</b>　工作方式按本人描述整理，示例对照 tests/test_notification.py 中的 test_scan_group_close_and_cancel</p></div></div></section>
+<section id="q10"><div class="intro"><span class="code">10　人工独立判断</span><h2>哪些关键问题必须自己解决？为什么不能交给 AI 决定？</h2></div>
+<div class="terms">业务口径 · 权限和审计 · 状态一致性 · 验收签字</div><button class="reveal" aria-expanded="false">查看参考答案</button>
+<div class="all"><div class="talk"><p>我用 AI 辅助写了大部分代码。我自己必须想清楚的是哪些结果可以对客户说、哪些动作有权执行、什么情况下可以认定问题已经解决。</p><p>比如客户问能不能保证录取，我需要核对业务口径和公开材料，区分家长的提问、顾问的承诺和顾问的否定回复。如果缺依据，就不能让模型补一个听起来合理的结论。遇到政策或合同口径不明确的情况，要找业务负责人确认。</p><p>技术上，我会亲自推演并发和权限。假设老师甲预览了办结操作，随后任务改派给老师乙。甲再拿旧预览确认时，我的验收要求是拒绝旧操作并提示刷新。这个判断要靠责任归属与实际状态来定，不能只相信接口返回成功。</p><p>最后我会查看真实的输入、输出和数据库状态，区分模拟通过、测试环境通过以及正式环境通过。AI 可以帮我整理候选原因、写测试，但是否通过验收要由人依据证据判断。</p></div>
+<div class="follow"><h3>四个需要本人作判断的时刻</h3><table><tr><th scope="col">判断</th><th scope="col">亲自检查的证据</th><th scope="col">做错的后果</th></tr><tr><td>对外答复</td><td>来源原文、适用日期、项目范围、说话人及否定词。</td><td>误导家长或出现未经批准的承诺。</td></tr><tr><td>授权与审计</td><td>当前用户、会话归属、负责人、审计模型与审批结果。</td><td>跨用户读取、越权办结或未审计写入。</td></tr><tr><td>时序和重试</td><td>画出先后顺序，检查重试前是否已有副作用。</td><td>重复接待、重复提醒、已关闭事项继续催办。</td></tr><tr><td>发布验收</td><td>核对运行的应用版本、回调记录、服务响应、数据库与最终收件人。</td><td>把 Mock 当作真实送达，或把草稿结果当成发布结果。</td></tr></table>
+<div class="more"><h3>追问　如果面试官严格问“哪段完全没使用 AI”？</h3><p>我没有单独统计完全不用 AI 的代码段。我可以现场推演一次改派冲突。确认时，我会要求服务端重新比较当前负责人、状态和预览版本，并在同一事务内检查与更新。如果数据已变化，就应要求重新预览。这是我对历史整改项提出的验收要求，实际修复状态还需复测。</p></div>
+<p class="where"><b>核对依据</b>　结合个人开发方式与现有整改记录拟写。个人经历以本人实际参与为准。</p></div></div></section><footer><p>这份第一人称练习稿按文浩的任务卡、代码和测试材料编写。涉及个人开发习惯和独立判断的示例，请按亲历情况使用。测试使用隔离环境，未重新运行共享应用或真实外部渠道。代码路径默认相对 backend/wenhao_service/，知识资产相对 dify/wenhao/。</p><div class="linkbar"><a href="#home">返回开头 ↑</a><a href="文浩_留学服务业务与技术手册.html">业务与技术手册</a><a href="../dify_test_codex/四应用测试卡.html">四应用测试卡</a><a href="项目问题与解决清单.html">历史问题与复测方法</a></div></footer></article></main><script>
+const $=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)]
+const sections=all('section'),links=all('nav a'),modes=all('.switch button')
+const show=v=>{document.body.classList.toggle('menu',v);$('#menu').setAttribute('aria-expanded',v)}
+$('#menu').onclick=()=>show(true)
+$('#shade').onclick=()=>show(false)
+$('aside').onclick=e=>{if(e.target.closest('a'))show(false)}
+addEventListener('keydown',e=>{if(e.key==='Escape')show(false)})
+$('#print').onclick=()=>{show(false);window.print()}
+function current(){
+  const i=sections.reduce((j,s,k)=>s.getBoundingClientRect().top<140?k:j,0)
+  links.forEach((a,j)=>a.classList.toggle('on',i===j))
+}
+addEventListener('scroll',current,{passive:true})
+addEventListener('resize',current)
+current()
+function toggle(s,b,v){
+  s.classList.toggle('open',v)
+  b.setAttribute('aria-expanded',v)
+  b.textContent=v?'收起答案':'查看参考答案'
+}
+all('.reveal').forEach((b,i)=>b.onclick=()=>toggle(sections[i],b,!sections[i].classList.contains('open')))
+modes.forEach((b,i)=>b.onclick=()=>{
+  document.body.dataset.mode=i
+  modes.forEach((item,j)=>item.setAttribute('aria-pressed',i===j))
+  all('.reveal').forEach((button,j)=>toggle(sections[j],button,false))
+  $('#tip').textContent=['先练口述，再看表格和追问。打印会保留完整内容。','每题先说结论，再用项目里的例子说明。','根据提示先自己回答，再展开核对。'][i]
+  current()
+})
+</script></body></html>
