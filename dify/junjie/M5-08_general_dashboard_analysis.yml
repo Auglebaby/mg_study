@@ -1,0 +1,276 @@
+app:
+  description: M5-08 看板按需 AI 解读：只对服务端已评估的注册指标做非正式归纳，不自行计算、不执行 SQL、不写库；输出经后端严格结构及数字护栏校验。
+  icon: 📊
+  icon_background: '#E0F2FE'
+  icon_type: emoji
+  mode: workflow
+  name: M5-08 通用分析工作流
+  use_icon_as_answer_icon: false
+dependencies:
+- current_identifier: null
+  type: marketplace
+  value:
+    marketplace_plugin_unique_identifier: langgenius/deepseek:0.0.29@8aff4576395a45520e0637a2c46226c742e188a56ff3b85045357fbe551277d0
+    version: null
+kind: app
+site:
+  chat_color_theme: null
+  chat_color_theme_inverted: false
+  copyright: null
+  custom_disclaimer: ''
+  default_language: zh-Hans
+  description: M5-08 看板按需 AI 解读：只对服务端已评估的注册指标做非正式归纳，不自行计算、不执行 SQL、不写库；输出经后端严格结构及数字护栏校验。
+  icon: 📊
+  icon_background: '#E0F2FE'
+  icon_type: emoji
+  input_placeholder: null
+  privacy_policy: null
+  show_workflow_steps: true
+  title: M5-08 通用分析工作流
+  use_icon_as_answer_icon: false
+version: 0.7.0
+workflow:
+  conversation_variables: []
+  environment_variables: []
+  features:
+    file_upload: {}
+    retriever_resource:
+      enabled: true
+    sensitive_word_avoidance:
+      enabled: false
+    text_to_speech:
+      enabled: false
+      language: ''
+      voice: ''
+  graph:
+    edges:
+    - data:
+        isInIteration: false
+        isInLoop: false
+        iteration_id: null
+        loop_id: null
+        sourceType: start
+        targetType: llm
+      id: 1797588141925--1797588201969-target
+      source: '1797588141925'
+      sourceHandle: source
+      target: '1797588201969'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        iteration_id: null
+        loop_id: null
+        sourceType: llm
+        targetType: code
+      id: 1797588201969-source-1797646722726-target
+      source: '1797588201969'
+      sourceHandle: source
+      target: '1797646722726'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        iteration_id: null
+        loop_id: null
+        sourceType: code
+        targetType: end
+      id: 1797646722726-source-1797588975984-target
+      source: '1797646722726'
+      sourceHandle: source
+      target: '1797588975984'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    nodes:
+    - data:
+        selected: false
+        title: 看板权威指标输入
+        type: start
+        variables:
+        - default: ''
+          hint: 看板标题，仅作为上下文
+          label: dashboard_title
+          options: []
+          placeholder: ''
+          required: true
+          type: text-input
+          variable: dashboard_title
+        - default: ''
+          hint: 报表类型
+          label: report_type
+          options: []
+          placeholder: ''
+          required: true
+          type: text-input
+          variable: report_type
+        - default: ''
+          hint: 服务端权威统计周期
+          label: date_range
+          options: []
+          placeholder: ''
+          required: true
+          type: text-input
+          variable: date_range
+        - default: ''
+          hint: Python 已评估的注册指标及原值
+          label: sql_stats
+          options: []
+          placeholder: ''
+          required: true
+          type: paragraph
+          variable: sql_stats
+        - default: ''
+          hint: 指标口径定义，仅用于解释，不可据此推算
+          label: metric_definitions
+          options: []
+          placeholder: ''
+          required: true
+          type: paragraph
+          variable: metric_definitions
+      height: 237
+      id: '1797588141925'
+      position:
+        x: 80
+        y: 282
+      positionAbsolute:
+        x: 80
+        y: 282
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+      zIndex: 0
+    - data:
+        context:
+          enabled: false
+          variable_selector: []
+        model:
+          completion_params:
+            temperature: 0.2
+          mode: chat
+          name: deepseek-v4-flash
+          provider: langgenius/deepseek/deepseek
+        model_selector: null
+        prompt_template:
+        - id: d2be7b3f-e8e2-497a-a83b-57ee74a696d2
+          role: system
+          text: '你是管理看板的指标解读助手，只输出非正式参考。输入由服务端给出，包含看板标题、报表类型、统计区间、已评估的注册指标 sql_stats 和口径定义 metric_definitions。
+
+            严格遵守：
+
+            其一，只依据给定材料归纳与提出审慎建议，不调用外部知识，不补造数据、人物、事件、原因或因果结论；没有足够信息时明确说明只能看到汇总指标，不推断具体个人表现。
+
+            其二，所有阿拉伯数字必须逐字复制 sql_stats.metrics 中已有的 value，保留原精度和紧随其后的原单位，且只用于对应指标。不得自行计算、计数、比较大小、加减、乘除、四舍五入、约数或给出输入没有的数字；不得用中文数字表达数量、百分比、比例、增减或序数，不写诸如“两项”“百分之八十”“十余条”之类的量化措辞。为避免违规，优先使用指标名称和定性表述；只有确需引用时才写输入原值与原单位。不要创造日期，日期只用
+            date_range 内的值。
+
+            其三，每项内容都要对应材料中的指标，明确是事实、可能风险还是建议，使用克制、无保证性的表达；不能把相关性说成因果，不作医疗或法律诊断。
+
+            其四，只输出一个严格 JSON 对象，不要 Markdown 代码围栏，不要推理过程或任何额外文字。对象必须且只能包含四个键：{"summary":"整体解读","highlights":["值得关注的进展"],"risks":["需要留意的问题或限制"],"suggestions":["可考虑的管理动作"]}。summary
+            为非空字符串；其余值必须是字符串数组，每个条目非空且是一条完整短句；没有可靠依据时对应数组给空数组 []。不要输出 null、数字类型、嵌套对象或多余键。'
+        - id: a94fdbe9-1e84-4d5e-93e0-c26477d93c8e
+          role: user
+          text: '看板标题：{{#1797588141925.dashboard_title#}}
+
+            报表类型：{{#1797588141925.report_type#}}
+
+            权威统计区间：{{#1797588141925.date_range#}}
+
+            服务端已评估指标 sql_stats：{{#1797588141925.sql_stats#}}
+
+            指标口径定义 metric_definitions：{{#1797588141925.metric_definitions#}}
+
+            请依据以上权威输入完成非正式解读，并只返回约定的严格 JSON 对象。'
+        selected: false
+        title: 指标解读（非正式参考）
+        type: llm
+        vision:
+          enabled: false
+      height: 98
+      id: '1797588201969'
+      position:
+        x: 382
+        y: 282
+      positionAbsolute:
+        x: 382
+        y: 282
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 241
+      zIndex: 0
+    - data:
+        outputs:
+        - value_selector:
+          - '1797646722726'
+          - normalized_json
+          value_type: string
+          variable: summary_report
+        selected: true
+        title: 返回严格解读 JSON
+        type: end
+      height: 87
+      id: '1797588975984'
+      position:
+        x: 983
+        y: 282
+      positionAbsolute:
+        x: 983
+        y: 282
+      selected: true
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 241
+      zIndex: 0
+    - data:
+        code: "import json\n\nSTR_FIELDS = ('summary',)\nLIST_FIELDS = ('highlights', 'risks', 'suggestions')\nEXPECTED =\
+          \ set(STR_FIELDS + LIST_FIELDS)\n\ndef main(arg1: str) -> dict:\n    text = str(arg1 or '').strip()\n    low = text.lower()\n\
+          \    if '</think>' in low:\n        text = text[low.rfind('</think>') + 8:].strip()\n    if text.startswith('```')\
+          \ and text.endswith('```'):\n        lines = text.splitlines()\n        if len(lines) >= 2 and lines[-1].strip()\
+          \ == '```':\n            text = '\\n'.join(lines[1:-1]).strip()\n    decoder = json.JSONDecoder()\n    try:\n  \
+          \      obj = json.loads(text)\n    except ValueError:\n        obj = None\n        for pos, char in enumerate(text):\n\
+          \            if char != '{':\n                continue\n            try:\n                candidate, _ = decoder.raw_decode(text[pos:])\n\
+          \            except ValueError:\n                continue\n            if isinstance(candidate, dict):\n       \
+          \         obj = candidate\n                break\n    if not isinstance(obj, dict):\n        raise ValueError('output\
+          \ must be one JSON object')\n    if set(obj.keys()) != EXPECTED:\n        raise ValueError('unexpected output fields')\n\
+          \    summary = obj['summary']\n    if not isinstance(summary, str) or not summary.strip():\n        raise ValueError('summary\
+          \ must be a non-empty string')\n    out = {'summary': summary.strip()}\n    for key in LIST_FIELDS:\n        value\
+          \ = obj[key]\n        if not isinstance(value, list) or any(not isinstance(item, str) or not item.strip() for item\
+          \ in value):\n            raise ValueError(key + ' must be an array of non-empty strings')\n        out[key] = [item.strip()\
+          \ for item in value]\n    return {'normalized_json': json.dumps(out, ensure_ascii=False, separators=(',', ':'))}\n"
+        code_language: python3
+        outputs:
+          normalized_json:
+            children: null
+            type: string
+        selected: false
+        title: 提取并规范化严格 JSON
+        type: code
+        variables:
+        - value_selector:
+          - '1797588201969'
+          - text
+          value_type: string
+          variable: arg1
+      height: 51
+      id: '1797646722726'
+      position:
+        x: 683
+        y: 282
+      positionAbsolute:
+        x: 683
+        y: 282
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 241
+    viewport:
+      x: -130
+      y: 80
+      zoom: 0.7
+  rag_pipeline_variables: []

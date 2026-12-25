@@ -6,15 +6,24 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
 from ..config import Settings
+from ..errors import AppError
 from ..models import KnowledgeBase
-from ..utils import now_shanghai
+from ..utils import now_shanghai, sanitize_stale_policy_thresholds
 from .doc_loader import DOC_SPECS, DocSpec, collect_chunks
-from .embedding import cosine, deserialize_vector, embed_text, lexical_overlap, serialize_vector
+from .embedding import (
+    cosine,
+    deserialize_vector,
+    embed_document,
+    embed_query,
+    embedding_model_id,
+    lexical_overlap,
+    serialize_vector,
+)
 
 logger = logging.getLogger("lvqing.knowledge")
 
@@ -26,14 +35,66 @@ CATEGORY_ALIASES = {
     "海外生活": "overseas_life",
 }
 
+# 员工入职材料归 M3-07 内部指引，不得出现在面向客户的客服 RAG 结果中。
+CUSTOMER_EXCLUDED_SOURCES = {"docs/公司信息/公司新人指南.docx"}
+
 COUNTRY_WORDS = ["新加坡", "德国", "马来西亚", "英国", "澳洲", "美国", "日本", "香港"]
 
 
 class KnowledgeService:
-    def __init__(self, settings: Settings, llm_service=None):
+    def __init__(self, settings: Settings):
         self.settings = settings
-        self.llm_service = llm_service
-        self._vec_cache: Dict[int, Any] = {}
+        self.embedding_provider = getattr(settings, "embedding_provider", "hash")
+        self.embedding_model_name = getattr(
+            settings, "embedding_model_name", "BAAI/bge-small-zh-v1.5"
+        )
+        self.embedding_cache_dir = Path(
+            getattr(settings, "embedding_cache_dir", Path(settings.data_dir) / "models")
+        )
+        self.embedding_model_id = embedding_model_id(
+            self.embedding_provider, self.embedding_model_name
+        )
+        self._vec_cache: Dict[Tuple[int, str], Any] = {}
+        self._embedding_ready = False
+        self._embedding_error: Optional[str] = None
+
+    def warmup_embedding(self) -> Dict[str, Any]:
+        """Load and validate the configured embedding model before first search."""
+        try:
+            vector = self._embed_query("知识库启动预热")
+            if getattr(vector, "shape", None) is None or len(vector) == 0:
+                raise ValueError("embedding warmup returned an empty vector")
+        except Exception as exc:  # noqa: BLE001
+            self._embedding_ready = False
+            self._embedding_error = type(exc).__name__
+            raise
+        self._embedding_ready = True
+        self._embedding_error = None
+        return self.embedding_status()
+
+    def embedding_status(self) -> Dict[str, Any]:
+        return {
+            "provider": self.embedding_provider,
+            "model_id": self.embedding_model_id,
+            "ready": self._embedding_ready,
+            "error": self._embedding_error,
+        }
+
+    def _embed_document(self, text: str):
+        return embed_document(
+            text,
+            provider=self.embedding_provider,
+            model_name=self.embedding_model_name,
+            cache_dir=self.embedding_cache_dir,
+        )
+
+    def _embed_query(self, text: str):
+        return embed_query(
+            text,
+            provider=self.embedding_provider,
+            model_name=self.embedding_model_name,
+            cache_dir=self.embedding_cache_dir,
+        )
 
     # ---------------- manifest ----------------
     def _manifest_path(self) -> Path:
@@ -86,6 +147,11 @@ class KnowledgeService:
         with_embedding: bool = True,
     ) -> Dict[str, Any]:
         specs = self._resolve_specs(keys)
+        if keys and not specs:
+            raise AppError(
+                "未找到指定的知识文档；请检查 keys 路径，并用 UTF-8 编码发送中文路径",
+                code=4001,
+            )
         manifest = self.load_manifest()
         results = []
         for spec in specs:
@@ -111,7 +177,8 @@ class KnowledgeService:
                 )
                 if with_embedding:
                     row.embedding_vector = serialize_vector(
-                        embed_text(f"{ch.title}\n{ch.content}")
+                        self._embed_document(f"{ch.title}\n{ch.content}"),
+                        model_id=self.embedding_model_id,
                     )
                 db.add(row)
             db.commit()
@@ -140,23 +207,39 @@ class KnowledgeService:
 
     # ---------------- 向量 ----------------
     def _row_vector(self, row: KnowledgeBase, persist: bool = False):
-        vec = deserialize_vector(row.embedding_vector)
+        cache_key = (row.id, self.embedding_model_id)
+        if row.id is not None and cache_key in self._vec_cache:
+            return self._vec_cache[cache_key]
+        vec = deserialize_vector(
+            row.embedding_vector, expected_model_id=self.embedding_model_id
+        )
         if vec is None:
-            vec = embed_text(f"{row.title}\n{row.content}")
-            if persist and row.embedding_vector is None:
-                row.embedding_vector = serialize_vector(vec)
+            vec = self._embed_document(f"{row.title}\n{row.content}")
+            if persist:
+                row.embedding_vector = serialize_vector(
+                    vec, model_id=self.embedding_model_id
+                )
+        if row.id is not None:
+            self._vec_cache[cache_key] = vec
         return vec
 
     def reindex(self, db: Session) -> Dict[str, Any]:
         rows = db.query(KnowledgeBase).filter(KnowledgeBase.status == 1).all()
         updated = 0
         for row in rows:
-            vec = embed_text(f"{row.title}\n{row.content}")
-            row.embedding_vector = serialize_vector(vec)
+            if not (row.title or "").strip() or not (row.content or "").strip():
+                continue
+            vec = self._embed_document(f"{row.title}\n{row.content}")
+            row.embedding_vector = serialize_vector(
+                vec, model_id=self.embedding_model_id
+            )
             updated += 1
         db.commit()
         self._vec_cache.clear()
-        return {"reindexed": updated}
+        return {
+            "reindexed": updated,
+            "embedding_model": self.embedding_model_id,
+        }
 
     # ---------------- 检索 ----------------
     def _doc_meta(self, manifest: Dict[str, Any], source_file: str, fallback_category: str) -> Dict[str, str]:
@@ -189,25 +272,34 @@ class KnowledgeService:
         if not query:
             return []
         threshold = self.settings.knowledge_min_score if min_score is None else min_score
-        qvec = embed_text(query)
+        qvec = self._embed_query(query)
         manifest = self.load_manifest()
         q_categories = set()
         for alias, code in CATEGORY_ALIASES.items():
             if alias in query:
                 q_categories.add(code)
         q_countries = self.extract_countries(query)
+        if not category and not q_categories and any(
+            word in query for word in ("公司地址", "机构地址", "校区地址", "公司介绍", "企业信息")
+        ):
+            q_categories.add("company_info")
 
         q_lower = query.lower()
-        sql = db.query(KnowledgeBase).filter(KnowledgeBase.status == 1)
+        sql = db.query(KnowledgeBase).filter(
+            KnowledgeBase.status == 1,
+            ~KnowledgeBase.source_file.in_(CUSTOMER_EXCLUDED_SOURCES),
+        )
         if category:
             sql = sql.filter(KnowledgeBase.category == category)
         elif q_categories:
             # 查询未限定分类时，若问题明确指向某类文档则只在相关分类内检索；否则全库
-            sql = sql.filter(KnowledgeBase.category.in_(list(q_categories) | {"faq"}))
+            sql = sql.filter(KnowledgeBase.category.in_(q_categories | {"faq"}))
         rows = sql.all()
 
         scored: List[Dict[str, Any]] = []
         for row in rows:
+            if not (row.title or "").strip() or not (row.content or "").strip():
+                continue
             text = f"{row.title}\n{row.content}"
             vec = self._row_vector(row)
             sim = cosine(qvec, vec)
@@ -258,8 +350,16 @@ class KnowledgeService:
         query: str,
         top_k: int = 3,
         min_score: Optional[float] = None,
+        category: Optional[str] = None,
     ) -> Dict[str, Any]:
-        hits = self.search(db, query, top_k=top_k, min_score=min_score, boost_country=True)
+        hits = self.search(
+            db,
+            query,
+            top_k=top_k,
+            category=category,
+            min_score=min_score,
+            boost_country=True,
+        )
         if not hits:
             return {
                 "found": False,
@@ -281,34 +381,12 @@ class KnowledgeService:
             }
             for h in hits
         ]
-        answer_text = ""
-        if (
-            self.llm_service is not None
-            and self.llm_service.is_available(db)
-        ):
-            context = "\n\n".join(
-                f"[{i+1}] {h['title']}\n{h['content']}" for i, h in enumerate(hits)
-            )
-            prompt = (
-                "请严格依据以下知识库内容回答用户问题，不要编造；若资料不足请说明。\n\n"
-                f"知识库：\n{context}\n\n用户问题：{query}"
-            )
-            res = self.llm_service.invoke(
-                db,
-                "faq",
-                [
-                    {"role": "system", "content": "你是留学机构客服，回答需准确并引用资料序号。"},
-                    {"role": "user", "content": prompt},
-                ],
-            )
-            if res.get("content") and not res.get("degraded"):
-                answer_text = res["content"]
-        if not answer_text:
-            # 抽取式回答：取最高分片段并结构化展示
-            top = hits[0]
-            answer_text = top["content"].strip()
-            if len(answer_text) > 320:
-                answer_text = answer_text[:320] + "…"
+        # Python RAG is a deterministic extraction fallback. Model generation and
+        # primary/backup switching stay in the Dify workflow.
+        top = hits[0]
+        answer_text = sanitize_stale_policy_thresholds(top["content"].strip())
+        if len(answer_text) > 320:
+            answer_text = answer_text[:320] + "…"
         latest = max((h["updated_at"] for h in hits if h["updated_at"]), default=None)
         return {
             "found": True,
@@ -322,12 +400,18 @@ class KnowledgeService:
         rows = db.query(KnowledgeBase).filter(KnowledgeBase.status == 1).all()
         by_cat: Dict[str, int] = {}
         no_vec = 0
+        ignored_empty = 0
         for r in rows:
+            if not (r.title or "").strip() or not (r.content or "").strip():
+                ignored_empty += 1
+                continue
             by_cat[r.category] = by_cat.get(r.category, 0) + 1
             if r.embedding_vector is None:
                 no_vec += 1
         return {
             "total_chunks": len(rows),
+            "usable_chunks": len(rows) - ignored_empty,
+            "ignored_empty_chunks": ignored_empty,
             "by_category": by_cat,
             "missing_embedding": no_vec,
             "documents": self.load_manifest().get("documents", {}),

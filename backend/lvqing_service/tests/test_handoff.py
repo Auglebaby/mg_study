@@ -1,6 +1,18 @@
 """转人工工单与线索沉淀测试。"""
 from __future__ import annotations
 
+from datetime import datetime
+
+from backend.lvqing_service.utils import SHANGHAI_TZ
+
+
+def test_handoff_online_hours_and_next_opening(app):
+    handoff = app.state.handoff
+    monday_morning = datetime(2026, 12, 21, 10, 0, tzinfo=SHANGHAI_TZ)
+    friday_evening = datetime(2026, 12, 25, 19, 0, tzinfo=SHANGHAI_TZ)
+    assert handoff.is_online(monday_morning) is True
+    assert handoff.is_online(friday_evening) is False
+    assert handoff.next_online_time(friday_evening) == "12月28日（周一）09:00"
 
 def test_handoff_status_ticket_contact_ack(client):
     r = client.get("/api/lvqing/handoff/status")
@@ -31,8 +43,11 @@ def test_handoff_status_ticket_contact_ack(client):
         json={"contact": "13812345678", "name": "张三"},
     )
     data = r.json()["data"]
-    assert data["lead"] is not None
-    assert data["lead_id"]
+    # Attaching contact details updates the handoff ticket only. CRM lead
+    # creation is handled by the chat preview and explicit confirmation flow.
+    assert data["lead"] is None
+    assert data["lead_id"] is None
+    assert data["ticket"]["contact"] == "138****5678"
     assert "13812345678" not in str(r.json())
 
     r = client.post(f"/api/lvqing/handoff/tickets/{ticket_id}/ack")

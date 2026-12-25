@@ -8,6 +8,7 @@ from sqlalchemy import (
     Column,
     DateTime,
     Enum,
+    Index,
     Integer,
     JSON,
     LargeBinary,
@@ -17,6 +18,30 @@ from sqlalchemy import (
     func,
 )
 from sqlalchemy.orm import DeclarativeBase
+from sqlalchemy.types import TypeDecorator
+from sqlalchemy import cast, type_coerce
+import json
+
+
+class LegacyProjectTags(TypeDecorator):
+    """Read legacy GBK JSON bytes without poisoning the PyMySQL connection."""
+
+    impl = JSON
+    cache_ok = True
+
+    def column_expression(self, column):
+        return type_coerce(cast(column, LargeBinary), self)
+
+    def result_processor(self, dialect, coltype):
+        return lambda value: self.process_result_value(value, dialect)
+
+    def process_result_value(self, value, dialect):
+        if isinstance(value, bytes):
+            try:
+                value = value.decode("utf-8")
+            except UnicodeDecodeError:
+                value = value.decode("gb18030")
+        return json.loads(value) if isinstance(value, str) else value
 
 MYSQL_TABLE_ARGS = {"mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_unicode_ci"}
 BigIntPK = BigInteger().with_variant(Integer, "sqlite")
@@ -68,7 +93,7 @@ class CourseProject(Base):
     target_audience = Column(String(255), nullable=True)
     price = Column(Numeric(10, 2), nullable=True)
     duration = Column(String(64), nullable=True)
-    tags = Column(JSON, nullable=True)
+    tags = Column(LegacyProjectTags(), nullable=True)
     status = Column(Integer, nullable=False, default=1)
     create_time = Column(DateTime, nullable=False, server_default=func.now())
     update_time = Column(DateTime, nullable=False, server_default=func.now())
@@ -123,6 +148,35 @@ class ChatSession(Base):
     close_time = Column(DateTime, nullable=True)
 
 
+class LvqingChatSessionChannel(Base):
+    __tablename__ = "lvqing_chat_session_channel"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id = Column(BigIntPK, primary_key=True, autoincrement=True)
+    session_id = Column(String(64), nullable=False, unique=True)
+    source_channel = Column(String(32), nullable=False)
+    last_channel = Column(String(32), nullable=False)
+    create_time = Column(DateTime, nullable=False, server_default=func.now())
+    update_time = Column(DateTime, nullable=False, server_default=func.now(), onupdate=func.now())
+
+
+class LvqingChatPendingIntent(Base):
+    """Ordered, durable follow-up intents owned by the lvqing chat service."""
+
+    __tablename__ = "lvqing_chat_pending_intent"
+    __table_args__ = (
+        Index("idx_lvqing_pending_intent_session_id", "session_id"),
+        MYSQL_TABLE_ARGS,
+    )
+
+    id = Column(BigIntPK, primary_key=True, autoincrement=True)
+    session_id = Column(String(64), nullable=False)
+    intent_code = Column(String(64), nullable=False)
+    intent_label = Column(String(128), nullable=False)
+    query_text = Column(Text, nullable=False)
+    create_time = Column(DateTime, nullable=False, server_default=func.now())
+
+
 class ChatMessage(Base):
     __tablename__ = "chat_message"
     __table_args__ = MYSQL_TABLE_ARGS
@@ -161,6 +215,8 @@ __all__ = [
     "EventLecture",
     "EventRegistration",
     "ChatSession",
+    "LvqingChatSessionChannel",
+    "LvqingChatPendingIntent",
     "ChatMessage",
     "LlmModelConfig",
     "datetime",

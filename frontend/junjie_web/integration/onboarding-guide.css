@@ -1,0 +1,92 @@
+/* 企业助手的内嵌扩展：沿用工作台的纸色与墨绿色，只负责指引模式、来源与转人工提示。 */
+.transcript .guide-switch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .45rem;
+  margin-bottom: .7rem;
+  font-size: .86rem;
+  color: var(--muted, #66716d);
+}
+
+.transcript .guide-mode {
+  border: 1px solid var(--line, #d8d4c6);
+  background: var(--paper, #f7f4ea);
+  color: var(--ink, #21332e);
+  border-radius: 999px;
+  padding: .38rem .8rem;
+  min-height: 2.1rem;
+  font: inherit;
+  cursor: pointer;
+}
+
+.transcript .guide-mode[aria-pressed="true"] {
+  background: var(--green, #173b36);
+  border-color: var(--green, #173b36);
+  color: #fff;
+}
+
+.transcript .guide-mode:focus-visible {
+  outline: 2px solid #b77a30;
+  outline-offset: 2px;
+}
+
+.transcript .reply .source.guide {
+  background: #e2f0ea;
+  color: #185246;
+  border: 1px solid #b9d8cc;
+}
+
+.transcript .guide-citations {
+  margin: .65rem 0 0;
+  padding: .55rem .7rem;
+  border-left: 3px solid #2c7a6b;
+  background: #f2f8f5;
+  border-radius: .2rem;
+  font-size: .86rem;
+}
+
+.transcript .guide-citations strong {
+  display: block;
+  margin-bottom: .2rem;
+}
+
+.transcript .guide-citations ul {
+  margin: 0;
+  padding-left: 1.1rem;
+}
+
+.transcript .guide-citations p {
+  margin: 0;
+  color: var(--muted, #66716d);
+}
+
+.transcript .guide-handoff {
+  margin: .65rem 0 0;
+  padding: .65rem .75rem;
+  border: 1px solid #e4c08d;
+  border-left: 4px solid #b56a24;
+  background: #fff7e9;
+  color: #5a3516;
+  border-radius: .25rem;
+  font-size: .88rem;
+}
+
+.transcript .guide-handoff strong {
+  display: block;
+  margin-bottom: .18rem;
+}
+
+.transcript .guide-handoff p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+@media (max-width: 520px) {
+  .transcript .guide-switch {
+    gap: .35rem;
+  }
+  .transcript .guide-mode {
+    padding: .38rem .68rem;
+  }
+}

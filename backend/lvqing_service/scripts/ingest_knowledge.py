@@ -18,8 +18,9 @@ if str(REPO_ROOT) not in sys.path:
 
 from backend.lvqing_service.config import Settings  # noqa: E402
 from backend.lvqing_service.db import Database  # noqa: E402
+from backend.lvqing_service.services.external import ExternalClients  # noqa: E402
+from backend.lvqing_service.services.knowledge_audit import audit_knowledge_ingest  # noqa: E402
 from backend.lvqing_service.services.knowledge_service import KnowledgeService  # noqa: E402
-from backend.lvqing_service.services.llm_service import LlmService  # noqa: E402
 
 
 def main():
@@ -32,12 +33,23 @@ def main():
 
     settings = Settings.from_env()
     database = Database(settings)
-    database.init()
-    db = database.session()
+    db = None
     try:
-        llm = LlmService(settings)
-        llm.seed_default_models(db)
-        knowledge = KnowledgeService(settings, llm_service=llm)
+        knowledge = KnowledgeService(settings)
+        audit = audit_knowledge_ingest(
+            ExternalClients(settings),
+            knowledge,
+            keys=args.keys,
+            version=args.version,
+            effective_date=args.effective_date,
+            with_embedding=not args.no_embedding,
+        )
+        print(json.dumps({"audit": audit}, ensure_ascii=False, indent=2))
+        if audit.get("audit_status") != "approved":
+            print("知识库未更新：独立审计没有返回 approved。", file=sys.stderr)
+            return 3
+        database.init()
+        db = database.session()
         result = knowledge.ingest(
             db,
             keys=args.keys,
@@ -47,7 +59,8 @@ def main():
         )
         print(json.dumps(result, ensure_ascii=False, indent=2))
     finally:
-        db.close()
+        if db is not None:
+            db.close()
         database.close()
 
 

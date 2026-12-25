@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 from pathlib import Path
 
 import httpx
@@ -17,6 +18,7 @@ from backend.zenan_service.services.masking import mask_payload, mask_string
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DSL_PATH = REPO_ROOT / "dify" / "zenan" / "EX-01_audit_review.yml"
+_TEST_DATA_DIR = Path(tempfile.mkdtemp(prefix="zenan_audit_test_"))
 
 
 def make_settings(**overrides) -> Settings:
@@ -25,7 +27,11 @@ def make_settings(**overrides) -> Settings:
         audit_model_name="deepseek-v4-flash",
         dify_base_url="http://dify.local/v1",
         dify_api_key="app-test",
+        database_url=f"sqlite:///{(_TEST_DATA_DIR / 'audit_test.db').as_posix()}",
+        data_dir=_TEST_DATA_DIR,
     )
+    # 旧用例在隔离 SQLite 中验证业务规则；鉴权开关由 test_auth.py 单独覆盖。
+    base.setdefault("auth_required", False)
     base.update(overrides)
     return Settings(**base)
 
@@ -56,6 +62,7 @@ def ok_result(**overrides) -> AuditModelResult:
         confidence=0.95,
         audit_model="deepseek-v4-flash",
         latency_ms=5,
+        audit_log_id=101,
     )
     data.update(overrides)
     return AuditModelResult(**data)
@@ -348,6 +355,72 @@ def test_api_approved_endpoint():
     assert body["data"]["latency_ms"] >= 0
 
 
+def test_evaluate_only_uses_junjie_log_id_and_never_writes_ai_audit_log():
+    from backend.zenan_service.db import Database
+    from backend.zenan_service.models import AiAuditLog
+
+    settings = make_settings()
+    db = Database(settings)
+    client = FakeClient(ok_result())
+    service = AuditService(settings, client, audit_model=settings.audit_model_name)
+    outcome = service.evaluate(AuditRequest(**make_request()))
+    assert outcome.code == 0
+    assert outcome.data.audit_log_id == 101
+
+    session = db.session()
+    try:
+        assert session.get(AiAuditLog, outcome.data.audit_log_id) is None
+        assert session.query(AiAuditLog).count() == 0
+    finally:
+        session.close()
+        db.close()
+
+
+def test_same_model_rejected_does_not_self_persist_log():
+    from backend.zenan_service.db import Database
+    from backend.zenan_service.models import AiAuditLog
+
+    settings = make_settings()
+    db = Database(settings)
+    service = AuditService(settings, FakeClient(ok_result()), audit_model=settings.audit_model_name)
+    outcome = service.evaluate(AuditRequest(**make_request(primary_model="deepseek-v4-flash")))
+    assert outcome.code == 4003
+    assert outcome.data.audit_log_id is None
+    assert "AUDIT_MODEL_SAME_AS_PRIMARY" in outcome.data.violations
+    session = db.session()
+    try:
+        assert session.query(AiAuditLog).count() == 0
+    finally:
+        session.close()
+        db.close()
+
+
+def test_formal_approved_without_audit_log_id_is_blocked():
+    service, _ = make_service(ok_result(audit_log_id=None))
+    outcome = service.evaluate(AuditRequest(**make_request()))
+    assert outcome.code == 5000
+    assert outcome.data.audit_status == "pending"
+    assert outcome.data.audit_log_id is None
+    assert "AUDIT_LOG_MISSING" in outcome.data.violations
+
+
+def test_formal_approved_without_audit_model_is_blocked():
+    service, _ = make_service(ok_result(audit_model=""))
+    outcome = service.evaluate(AuditRequest(**make_request()))
+    assert outcome.code == 5000
+    assert outcome.data.audit_status == "pending"
+    assert outcome.data.audit_log_id == 101
+    assert "AUDIT_LOG_MISSING" in outcome.data.violations
+
+
+def test_formal_approved_with_boolean_log_id_is_blocked():
+    service, _ = make_service(ok_result(audit_log_id=True))
+    outcome = service.evaluate(AuditRequest(**make_request()))
+    assert outcome.code == 5000
+    assert outcome.data.audit_status == "pending"
+    assert outcome.data.audit_log_id is None
+
+
 def test_api_validation_error_4001():
     settings = make_settings(mock_base_services=True)
     app = create_app(settings)
@@ -434,7 +507,7 @@ def test_dsl_code_nodes_behave():
         json.dumps({"user_input": "hi"}, ensure_ascii=False),
         "退款，特价",
         "ctx",
-        "audit_system_v1",
+        "audit_system_v2",
         "req-1",
     )
     brief = json.loads(brief_out["brief"])

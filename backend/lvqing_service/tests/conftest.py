@@ -36,7 +36,23 @@ def settings(tmp_path):
 
 @pytest.fixture
 def app(settings):
-    return create_app(settings)
+    app = create_app(settings)
+    # Tests must stay deterministic even when a developer has real Dify keys
+    # in a local .env file. Live Dify calls are covered by manual integration.
+    app.state.chat.customer_dify = None
+    # Knowledge write tests exercise ingest/reindex behavior after an explicit
+    # approved audit decision. Production still uses require_live=True.
+    def approve_test_audit(*_args, **_kwargs):
+        return {
+            "audit_status": "approved",
+            "audit_model": "pytest-independent-audit",
+            "audit_reason": "test fixture approved",
+            "audit_log_id": 1,
+            "mock": True,
+        }
+
+    app.state.external.audit_check = approve_test_audit
+    return app
 
 
 @pytest.fixture

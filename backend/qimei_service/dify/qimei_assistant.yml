@@ -1,0 +1,682 @@
+# 齐镁学生助手。仅限隔离演示。每个新对话使用学生本人登录后申请的短时绑定码。
+# QIMEI_DIFY_KEY 是工作流服务密钥，不能代替学生登录。不得把真实密钥写入导出文件。
+app:
+  description: '齐镁学生成长服务助手（隔离演示）：心理关怀（情绪知识库/主动问候/沉默召回/人工转接）/学业考务（多轮确认/提醒/考试申请）/申请进度/生活支持（知识库/留学政策/同学社区与私信）/增值转化（老带新）/多语言切换/时间天气计算换算/国家院校知识检索/同学社区互助帖/投诉反馈登记（M4-03 摘要）/个人数字档案更新（EX-02 抽取）；回答前先检索 Dify 公开业务政策与客服 FAQ 知识库（不接入内部员工知识库），候选回复经 EX-01 独立审计工作流（第二模型）复核后展示；未通过或审计异常时返回对应语言的安全兜底提示'
+  icon: 🤖
+  icon_background: '#E4FBCC'
+  mode: advanced-chat
+  name: 齐镁学生成长服务助手（隔离演示）
+  use_icon_as_answer_icon: false
+dependencies: []
+kind: app
+version: 0.1.5
+workflow:
+  conversation_variables: []
+  environment_variables:
+    - id: env-qimei-base
+      name: QIMEI_API_BASE
+      value: 'http://host.docker.internal:8006'
+      value_type: string
+      description: 齐镁后端服务地址（默认团队端口 8006；Dify 与后端不在同一台机器时改为后端所在机器的局域网 IP）
+    - id: env-qimei-key
+      name: QIMEI_DIFY_KEY
+      value: ''
+      value_type: secret
+      description: 隔离环境专用服务密钥，须与后端配置一致，不是学生令牌
+    - id: env-ex01-base
+      name: EX01_API_BASE
+      value: 'https://192.168.2.137'
+      value_type: string
+      description: EX-01 独立审计工作流所在 Dify 服务地址；由部署环境覆盖
+    - id: env-ex01-key
+      name: EX01_API_KEY
+      value: ''
+      value_type: secret
+      description: EX-01 审计工作流 API Key（仅用于内部审计，不是学生令牌）
+  features:
+    file_upload:
+      enabled: false
+    opening_statement: |
+      你好，我是学生智能助手（隔离演示）。请先用演示学生账号在齐镁网页端申请短时绑定码，填入下方“演示账号绑定码”开始对话。
+      回复语言可在下方选择：默认中文（auto/zh），也可以选择 English、Deutsch、Français、日本語、한국어、Español、Italiano、Português、Русский；选择其他语言后，助手会用该语言回复。
+      可以问我：查时间/天气、算数、单位换算、设置提醒、查院校/国家留学信息、学业与考试、生活支持与同学社区、心理关怀；想认识同处异乡的同学时，可以直接让我帮你看看同学社区里的公开互助帖子；也可以向我反馈投诉建议，或告诉我你的 GPA、语言成绩、目标国家/专业，让我帮你更新个人数字档案（更新后需要你本人确认）。
+      请勿输入真实个人敏感信息、密码或登录令牌；同学之间私信不要转账、不要透露验证码。
+    retriever_resource:
+      enabled: true
+    sensitive_word_avoidance:
+      enabled: false
+    speech_to_text:
+      enabled: false
+    suggested_questions:
+      - 最近压力很大，整夜睡不着
+      - 我最近心情不好，成绩也不太理想
+      - 帮我查一下德国的考试
+      - 帮我申请德国 TestDaF 考试
+      - 我想了解新加坡的医疗就医
+      - 帮我看看同学社区里的互助帖
+      - 明天早上8点提醒我交论文
+      - 老带新有什么优惠
+      - 柏林今天天气怎么样
+      - 用英语陪我练习点餐对话
+    suggested_questions_after_answer:
+      enabled: false
+    text_to_speech:
+      enabled: false
+  graph:
+    edges:
+      - id: e-start-knowledge
+        source: '1734431100001'
+        sourceHandle: source
+        target: '1734431100008'
+        targetHandle: target
+        type: custom
+        data:
+          isInIteration: false
+          isInLoop: false
+          sourceType: start
+          targetType: knowledge-retrieval
+        zIndex: 0
+      - id: e-knowledge-pack
+        source: '1734431100008'
+        sourceHandle: source
+        target: '1734431100005'
+        targetHandle: target
+        type: custom
+        data:
+          isInIteration: false
+          isInLoop: false
+          sourceType: knowledge-retrieval
+          targetType: code
+        zIndex: 0
+      - id: e-pack-http
+        source: '1734431100005'
+        sourceHandle: source
+        target: '1734431100002'
+        targetHandle: target
+        type: custom
+        data:
+          isInIteration: false
+          isInLoop: false
+          sourceType: code
+          targetType: http-request
+        zIndex: 0
+      - id: e-http-code
+        source: '1734431100002'
+        sourceHandle: source
+        target: '1734431100003'
+        targetHandle: target
+        type: custom
+        data:
+          isInIteration: false
+          isInLoop: false
+          sourceType: http-request
+          targetType: code
+        zIndex: 0
+      - id: e-code-review
+        source: '1734431100003'
+        sourceHandle: source
+        target: '1734431100006'
+        targetHandle: target
+        type: custom
+        data:
+          isInIteration: false
+          isInLoop: false
+          sourceType: code
+          targetType: code
+        zIndex: 0
+      - id: e-review-http
+        source: '1734431100006'
+        sourceHandle: source
+        target: '1734431100009'
+        targetHandle: target
+        type: custom
+        data:
+          isInIteration: false
+          isInLoop: false
+          sourceType: code
+          targetType: http-request
+        zIndex: 0
+      - id: e-http-parse
+        source: '1734431100009'
+        sourceHandle: source
+        target: '1734431100007'
+        targetHandle: target
+        type: custom
+        data:
+          isInIteration: false
+          isInLoop: false
+          sourceType: http-request
+          targetType: code
+        zIndex: 0
+      - id: e-clean-answer
+        source: '1734431100007'
+        sourceHandle: source
+        target: '1734431100004'
+        targetHandle: target
+        type: custom
+        data:
+          isInIteration: false
+          isInLoop: false
+          sourceType: code
+          targetType: answer
+        zIndex: 0
+    nodes:
+      - id: '1734431100001'
+        type: custom
+        data:
+          type: start
+          title: 开始
+          desc: 输入短时绑定码并选择回复语言（auto/zh 表示默认中文）。身份与会话由后端管理。
+          variables:
+            - variable: binding_code
+              label: 演示账号绑定码
+              type: text-input
+              required: true
+              max_length: 64
+              options: []
+            - variable: language
+              label: 回复语言（默认中文，可选其他语言）
+              type: select
+              required: false
+              max_length: 8
+              options:
+                - auto
+                - zh
+                - en
+                - de
+                - fr
+                - ja
+                - ko
+                - es
+                - it
+                - pt
+                - ru
+              default: auto
+        position:
+          x: 80
+          y: 280
+        width: 244
+        height: 116
+        sourcePosition: right
+        targetPosition: left
+        targetHandle: ''
+        sourceHandle: ''
+        selected: false
+      - id: '1734431100008'
+        type: custom
+        data:
+          type: knowledge-retrieval
+          title: 检索公开知识库
+          desc: 用户输入后先检索公开业务政策库与客服 FAQ 库（严禁接入内部员工制度库），检索结果供 EX-01 审计工作流参考
+          dataset_ids:
+            - 390d2ffc-bfe1-4971-83c2-0b8bf988ed25
+            - e26031b6-77e3-4405-91d0-95128595bfde
+          query_variable_selector:
+            - '1734431100001'
+            - sys.query
+          retrieval_mode: multiple
+          multiple_retrieval_config:
+            top_k: 4
+            reranking_enable: true
+            reranking_mode: reranking_model
+            reranking_model:
+              provider: langgenius/tongyi/tongyi
+              model: gte-rerank-v2
+          single_retrieval_config:
+            model:
+              provider: openai
+              name: gpt-3.5-turbo
+              mode: chat
+              completion_params: {}
+          query_attachment_selector: []
+          selected: false
+        position:
+          x: 80
+          y: 440
+        width: 244
+        height: 116
+        sourcePosition: right
+        targetPosition: left
+        selected: false
+      - id: '1734431100005'
+        type: custom
+        data:
+          type: code
+          title: 封装本轮对话
+          code_language: python3
+          code: |
+            import json
+
+            def main(binding_code, language, dify_user, conversation_id, query):
+                return {"payload": json.dumps({
+                    "binding_code": binding_code,
+                    "language": language or "auto",
+                    "dify_user": dify_user,
+                    "conversation_id": conversation_id,
+                    "content": query,
+                }, ensure_ascii=False)}
+          variables:
+            - variable: binding_code
+              value_selector: ['1734431100001', binding_code]
+            - variable: language
+              value_selector: ['1734431100001', language]
+            - variable: dify_user
+              value_selector: [sys, user_id]
+            - variable: conversation_id
+              value_selector: [sys, conversation_id]
+            - variable: query
+              value_selector: [sys, query]
+          outputs:
+            payload:
+              type: string
+              children: null
+          retry_config:
+            retry_enabled: false
+            max_retries: 0
+            retry_interval: 0
+        position:
+          x: 380
+          y: 280
+        width: 244
+        height: 116
+        sourcePosition: right
+        targetPosition: left
+        selected: false
+      - id: '1734431100002'
+        type: custom
+        data:
+          type: http-request
+          title: 调用齐镁对话接口
+          desc: 使用已绑定的学生会话并透传回复语言，每轮复核身份与会话归属
+          method: post
+          url: '{{#env.QIMEI_API_BASE#}}/api/qimei/chat/dify/messages'
+          headers: 'Content-Type:application/json'
+          params: ''
+          body:
+            type: json
+            data: '{{#1734431100005.payload#}}'
+          authorization:
+            type: api-key
+            config:
+              type: bearer
+              api_key: '{{#env.QIMEI_DIFY_KEY#}}'
+          timeout:
+            max_connect_timeout: 0
+            max_read_timeout: 60
+            max_write_timeout: 0
+          ssl_verify: true
+          retry_config:
+            retry_enabled: false
+            max_retries: 0
+            retry_interval: 500
+          error_strategy: null
+          default_value: []
+        position:
+          x: 680
+          y: 280
+        width: 244
+        height: 116
+        sourcePosition: right
+        targetPosition: left
+        targetHandle: ''
+        sourceHandle: ''
+        selected: false
+      - id: '1734431100003'
+        type: custom
+        data:
+          type: code
+          title: 解析齐镁回复
+          desc: 仅展示成功响应中的回复文本；失败时优先展示后端可公开的提示
+          code: |
+            import json
+
+
+            def pack(reply=None, review=""):
+                if not isinstance(reply, str) or not reply.strip():
+                    reply = "本轮没有生成有效回复，请稍后重试。"
+                if not isinstance(review, str):
+                    review = ""
+                return {"reply": reply.strip(), "review": review}
+
+
+            def main(resp):
+                try:
+                    data = json.loads(resp) if isinstance(resp, str) else resp
+                except (ValueError, TypeError):
+                    return pack("本轮未取得有效回复，请稍后重试；如仍异常，请重新申请绑定码。")
+                if isinstance(data, dict):
+                    if data.get("code") == 0:
+                        payload = data.get("data")
+                        reply = payload.get("reply") if isinstance(payload, dict) else None
+                        review = payload.get("review") if isinstance(payload, dict) else None
+                        review_text = json.dumps(review, ensure_ascii=False) if isinstance(review, dict) else ""
+                        if isinstance(reply, str) and reply.strip():
+                            return pack(reply, review_text)
+                        return pack("本轮没有生成有效回复，请稍后重试。", review_text)
+                    message = data.get("message")
+                    if isinstance(message, str) and message.strip() and len(message.strip()) <= 120:
+                        return pack(message.strip())
+                return pack("本轮未取得有效回复，请检查绑定码是否有效或重新申请。")
+          code_language: python3
+          variables:
+            - variable: resp
+              value_selector: ['1734431100002', body]
+          outputs:
+            reply:
+              type: string
+              children: null
+            review:
+              type: string
+              children: null
+          retry_config:
+            retry_enabled: false
+            max_retries: 0
+            retry_interval: 0
+        position:
+          x: 980
+          y: 280
+        width: 244
+        height: 116
+        sourcePosition: right
+        targetPosition: left
+        targetHandle: ''
+        sourceHandle: ''
+        selected: false
+      - id: '1734431100006'
+        type: custom
+        data:
+          type: code
+          title: 准备审计请求
+          desc: 将学生问题、候选回复、语言与公开知识库上下文封装为 EX-01 独立审计工作流请求
+          code: |
+            import json
+            import re
+            import uuid
+
+
+            def clean_text(value):
+                text = str(value or "")
+                text = re.sub(r"<(think|thinking)>.*?</\1>", "", text, flags=re.S | re.I)
+                text = re.sub(r"<(think|thinking)>.*$", "", text, flags=re.S | re.I)
+                text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+                return text.strip()
+
+
+            def knowledge_text(value):
+                if isinstance(value, str):
+                    return value
+                try:
+                    return json.dumps(value, ensure_ascii=False)
+                except Exception:
+                    return str(value or "")
+
+
+            def parse_review(value):
+                if isinstance(value, dict):
+                    return value
+                if isinstance(value, str) and value.strip():
+                    try:
+                        parsed = json.loads(value)
+                        return parsed if isinstance(parsed, dict) else {}
+                    except (ValueError, TypeError):
+                        return {}
+                return {}
+
+
+            def main(query, reply, knowledge, language, conversation_id, review):
+                candidate = clean_text(reply)
+                context = knowledge_text(knowledge)[:6000]
+                request_id = "qimei-review-" + uuid.uuid4().hex
+                meta = parse_review(review)
+                meta_payload = meta.get("payload") if isinstance(meta.get("payload"), dict) else {}
+                if meta_payload:
+                    payload = dict(meta_payload)
+                    payload["user_input"] = str(query or payload.get("user_input") or "")
+                    payload["candidate_reply"] = candidate
+                    payload["language"] = str(language or payload.get("language") or "auto")
+                    payload["conversation_id"] = str(conversation_id or payload.get("conversation_id") or "")
+                    action_type = str(meta.get("action_type") or "chat_reply_review")
+                    operator_id = str(meta.get("operator_id") or "qimei_student_assistant")
+                    target_table = str(meta.get("target_table") or "")
+                    target_id = str(meta.get("target_id") or "")
+                    keywords = str(meta.get("keywords") or "自杀,轻生,自伤")
+                    context_text = str(meta.get("context_text") or "")
+                    threshold = str(meta.get("confidence_threshold") or "0.85")
+                else:
+                    action_type = "chat_reply_review"
+                    operator_id = "qimei_student_assistant"
+                    target_table = ""
+                    target_id = ""
+                    keywords = "自杀,轻生,自伤"
+                    context_text = context
+                    threshold = "0.85"
+                    payload = {
+                        "user_input": str(query or ""),
+                        "candidate_reply": candidate,
+                        "context": context,
+                        "language": str(language or "auto"),
+                        "conversation_id": str(conversation_id or ""),
+                        "scope": "read-only chat reply review; no database write",
+                    }
+                inputs = {
+                    "module_name": "qimei_student_assistant",
+                    "action_type": action_type,
+                    "target_table": target_table,
+                    "target_id": target_id,
+                    "primary_model": "deepseek-flash",
+                    "audit_model": "deepseek-v4-flash",
+                    "operator_id": operator_id,
+                    "request_id": request_id,
+                    "payload_json": json.dumps(payload, ensure_ascii=False),
+                    "keywords": keywords,
+                    "context_text": context_text,
+                    "rule_version": "qimei-review-v1",
+                    "confidence_threshold": threshold,
+                }
+                body = {
+                    "inputs": inputs,
+                    "response_mode": "blocking",
+                    "user": "qimei-student-assistant",
+                }
+                return {
+                    "body": json.dumps(body, ensure_ascii=False),
+                    "candidate": candidate,
+                }
+          code_language: python3
+          variables:
+            - variable: query
+              value_selector: [sys, query]
+            - variable: reply
+              value_selector: ['1734431100003', reply]
+            - variable: knowledge
+              value_selector: ['1734431100008', result]
+            - variable: language
+              value_selector: ['1734431100001', language]
+            - variable: conversation_id
+              value_selector: [sys, conversation_id]
+            - variable: review
+              value_selector: ['1734431100003', review]
+          outputs:
+            body:
+              type: string
+              children: null
+            candidate:
+              type: string
+              children: null
+          retry_config:
+            retry_enabled: false
+            max_retries: 0
+            retry_interval: 0
+        position:
+          x: 1280
+          y: 280
+        width: 244
+        height: 116
+        sourcePosition: right
+        targetPosition: left
+        targetHandle: ''
+        sourceHandle: ''
+        selected: false
+      - id: '1734431100009'
+        type: custom
+        data:
+          type: http-request
+          title: 调用 EX-01 审计
+          desc: 调用独立审计工作流 EX-01 复核候选回复；调用失败时返回空对象由下游安全兜底
+          method: post
+          url: '{{#env.EX01_API_BASE#}}/v1/workflows/run'
+          headers: 'Content-Type:application/json'
+          params: ''
+          body:
+            type: json
+            data: '{{#1734431100006.body#}}'
+          authorization:
+            type: api-key
+            config:
+              type: bearer
+              api_key: '{{#env.EX01_API_KEY#}}'
+          timeout:
+            max_connect_timeout: 0
+            max_read_timeout: 60
+            max_write_timeout: 0
+          ssl_verify: false
+          retry_config:
+            retry_enabled: false
+            max_retries: 0
+            retry_interval: 500
+          error_strategy: default-value
+          default_value:
+            - key: body
+              type: string
+              value: '{}'
+            - key: status_code
+              type: number
+              value: 0
+        position:
+          x: 1580
+          y: 280
+        width: 244
+        height: 116
+        sourcePosition: right
+        targetPosition: left
+        targetHandle: ''
+        sourceHandle: ''
+        selected: false
+      - id: '1734431100007'
+        type: custom
+        data:
+          type: code
+          title: 解析 EX-01 审计结果
+          desc: 仅在 EX-01 审计通过时展示候选回复，其余情况返回对应语言的安全兜底提示
+          code: |
+            import json
+
+            FALLBACKS = {
+                "zh": "我认真看了你的问题。为了确保给你的信息准确、安全，这条回复还需要老师进一步确认。请稍后再试，或直接联系你的班主任/顾问。如果你现在有伤害自己的想法，请立刻联系身边信任的人或当地紧急求助电话。",
+                "en": "I've read your question carefully. To make sure the information I give you is accurate and safe, this reply needs a teacher to confirm it first. Please try again later or contact your class teacher/advisor directly. If you are having thoughts of harming yourself, please reach out to someone you trust or your local emergency services right away.",
+                "de": "Ich habe deine Frage sorgfältig gelesen. Damit die Informationen, die ich dir gebe, genau und sicher sind, muss diese Antwort noch von einer Lehrkraft bestätigt werden. Bitte versuche es später erneut oder wende dich direkt an deine Klassenlehrkraft oder deinen Betreuer. Wenn du Gedanken hast, dir selbst zu schaden, wende dich bitte sofort an eine vertraute Person oder an den örtlichen Notruf.",
+                "fr": "J'ai lu ta question attentivement. Pour que les informations que je te donne soient exactes et sûres, cette réponse doit d'abord être confirmée par un enseignant. Réessaie plus tard ou contacte directement ton professeur référent ou ton conseiller. Si tu as des pensées de te faire du mal, contacte immédiatement une personne de confiance ou les services d'urgence locaux.",
+                "ja": "質問をよく確認しました。お伝えする情報が正確で安全であるよう、この回答は先生にもう一度確認してもらう必要があります。しばらくしてからもう一度試すか、担任の先生やアドバイザーに直接相談してください。自分を傷つけたい気持ちがある場合は、すぐに信頼できる人や地域の緊急窓口に連絡してください。",
+                "ko": "질문을 잘 확인했습니다. 전달하는 정보가 정확하고 안전하도록 이 답변은 선생님의 확인이 한 번 더 필요합니다. 잠시 후 다시 시도하거나 담임 선생님 또는 지도교사에게 직접 연락하세요. 자신을 해치고 싶은 생각이 든다면 지금 바로 신뢰할 수 있는 사람이나 지역 응급기관에 연락하세요.",
+                "es": "He leído tu pregunta con atención. Para asegurarme de que la información que te doy sea precisa y segura, esta respuesta necesita que un profesor la confirme primero. Vuelve a intentarlo más tarde o contacta directamente con tu tutor o profesor. Si tienes pensamientos de hacerte daño, comunícate de inmediato con una persona de confianza o con los servicios de emergencia locales.",
+                "it": "Ho letto con attenzione la tua domanda. Per assicurarmi che le informazioni che ti do siano accurate e sicure, questa risposta deve essere prima confermata da un insegnante. Riprova più tardi o contatta direttamente il tuo insegnante o tutor. Se hai pensieri di farti del male, rivolgiti subito a una persona di fiducia o ai servizi di emergenza locali.",
+                "pt": "Li a tua pergunta com atenção. Para garantir que as informações que te dou sejam precisas e seguras, esta resposta precisa primeiro de confirmação de um professor. Tenta novamente mais tarde ou contacta diretamente o teu professor ou tutor. Se tiveres pensamentos de te magoar, contacta imediatamente alguém de confiança ou os serviços de emergência locais.",
+                "ru": "Я внимательно изучил(а) твой вопрос. Чтобы информация, которую я тебе даю, была точной и безопасной, этот ответ должен сначала подтвердить преподаватель. Попробуй ещё раз позже или обратись напрямую к своему куратору или преподавателю. Если у тебя есть мысли причинить себе вред, немедленно обратись к доверенному человеку или в местные экстренные службы.",
+            }
+
+
+            def pick_language(query, language):
+                code = str(language or "auto").strip().lower()
+                if code in FALLBACKS:
+                    return code
+                text = str(query or "")
+                if any("\u3040" <= ch <= "\u30ff" for ch in text):
+                    return "ja"
+                if any("\uac00" <= ch <= "\ud7af" for ch in text):
+                    return "ko"
+                if any("\u0400" <= ch <= "\u04ff" for ch in text):
+                    return "ru"
+                if any("\u4e00" <= ch <= "\u9fff" for ch in text):
+                    return "zh"
+                return "en"
+
+
+            def main(audit_body, candidate_reply, language, query):
+                fallback = FALLBACKS[pick_language(query, language)]
+                if not isinstance(candidate_reply, str) or not candidate_reply.strip():
+                    return {"reply": fallback, "audit_status": "empty_candidate"}
+                try:
+                    data = json.loads(audit_body) if isinstance(audit_body, str) else audit_body
+                except (ValueError, TypeError):
+                    return {"reply": fallback, "audit_status": "invalid_response"}
+                if not isinstance(data, dict):
+                    return {"reply": fallback, "audit_status": "invalid_response"}
+                payload = data.get("data") if isinstance(data.get("data"), dict) else data
+                if payload.get("status") not in (None, "succeeded"):
+                    return {"reply": fallback, "audit_status": "workflow_failed"}
+                outputs = payload.get("outputs") if isinstance(payload.get("outputs"), dict) else {}
+                raw = outputs.get("audit_result")
+                try:
+                    result = json.loads(raw) if isinstance(raw, str) else raw
+                except (ValueError, TypeError):
+                    return {"reply": fallback, "audit_status": "invalid_audit_result"}
+                if not isinstance(result, dict):
+                    return {"reply": fallback, "audit_status": "invalid_audit_result"}
+                status = str(result.get("audit_status") or "").strip().lower()
+                decision = str(result.get("decision") or "").strip().lower()
+                if status != "approved" or decision != "approved":
+                    return {"reply": fallback, "audit_status": status or "unknown"}
+                return {"reply": candidate_reply.strip(), "audit_status": "approved"}
+          code_language: python3
+          variables:
+            - variable: audit_body
+              value_selector: ['1734431100009', body]
+            - variable: candidate_reply
+              value_selector: ['1734431100006', candidate]
+            - variable: language
+              value_selector: ['1734431100001', language]
+            - variable: query
+              value_selector: [sys, query]
+          outputs:
+            reply:
+              type: string
+              children: null
+            audit_status:
+              type: string
+              children: null
+          retry_config:
+            retry_enabled: false
+            max_retries: 0
+            retry_interval: 0
+        position:
+          x: 1880
+          y: 280
+        width: 244
+        height: 116
+        sourcePosition: right
+        targetPosition: left
+        targetHandle: ''
+        sourceHandle: ''
+        selected: false
+      - id: '1734431100004'
+        type: custom
+        data:
+          type: answer
+          title: 回复学生
+          desc: '展示经 EX-01 独立审计工作流（第二模型）复核通过的候选回复；未通过或审计异常时展示对应语言的安全兜底提示'
+          answer: |
+            {{#1734431100007.reply#}}
+        position:
+          x: 2180
+          y: 280
+        width: 244
+        height: 116
+        sourcePosition: right
+        targetPosition: left
+        targetHandle: ''
+        sourceHandle: ''
+        selected: false
+    viewport:
+      x: 0
+      y: 0
+      zoom: 0.75

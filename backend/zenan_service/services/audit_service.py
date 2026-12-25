@@ -1,7 +1,12 @@
-"""独立模型审计编排：确定性校验 + Dify 审计模型调用 + 结果映射。"""
+"""独立模型审计编排：确定性校验 + 独立审计调用 + 结果映射。
+
+审计留痕由俊杰 M0-04 负责，本服务不再直写 ``ai_audit_log``。正式模式下，
+只有远端返回 approved、真实正整数 ``audit_log_id`` 和审计模型名才允许写库。
+"""
 from __future__ import annotations
 
 import json
+import logging
 import time
 from dataclasses import dataclass
 
@@ -9,6 +14,8 @@ from backend.zenan_service.config import Settings
 from backend.zenan_service.schemas.audit import AuditData, AuditRequest
 from backend.zenan_service.services.audit_dify_client import AuditLLMClient
 from backend.zenan_service.services.masking import mask_payload, mask_string
+
+logger = logging.getLogger("zenan.audit")
 
 # 平台合规与销售话术敏感词：命中后作为额外风险信号带给审计模型
 SENSITIVE_KEYWORDS = (
@@ -120,7 +127,12 @@ def derive_status(
 
 
 class AuditService:
-    def __init__(self, settings: Settings, client: AuditLLMClient, audit_model: str | None = None):
+    def __init__(
+        self,
+        settings: Settings,
+        client: AuditLLMClient,
+        audit_model: str | None = None,
+    ):
         self.settings = settings
         self.client = client
         self.audit_model = (audit_model or settings.audit_model_name).strip() or "unknown-audit"
@@ -201,6 +213,12 @@ class AuditService:
         }
         result = self.client.evaluate(inputs, timeout=self.settings.audit_timeout_seconds)
         model_used = (result.audit_model or self.audit_model).strip() or self.audit_model
+        raw_log_id = result.audit_log_id
+        audit_log_id = (
+            int(raw_log_id)
+            if isinstance(raw_log_id, int) and not isinstance(raw_log_id, bool) and raw_log_id > 0
+            else None
+        )
 
         if result.error:
             if result.error in ("invalid_json", "bad_response"):
@@ -217,23 +235,25 @@ class AuditService:
                     truncated=truncated,
                     code=0,
                     message="ok",
+                    audit_log_id=audit_log_id,
                 )
             return self._outcome(
                 status="pending",
                 model=model_used,
-                reason="审计模型不可用或超时，已转人工复核，请稍后重试",
+                reason="独立审计服务不可用或超时，已转人工复核，请稍后重试",
                 risk="medium",
                 violations=["AUDIT_LLM_UNAVAILABLE"],
-                suggested_fix="检查 Dify 服务状态、API Key 与超时配置",
+                suggested_fix="检查俊杰 M0-04 服务状态、独立审计地址、超时与 MOCK_BASE_SERVICES 配置",
                 confidence=None,
                 latency_ms=latency(),
                 request_id=request_id,
                 truncated=truncated,
                 code=5000,
                 message="审计模型降级，已转人工复核",
+                audit_log_id=audit_log_id,
             )
 
-        # 双重检查：Dify 返回的模型名若与主模型相同，同样驳回
+        # 双重检查：远端返回的审计模型若与主模型相同，同样驳回。
         if model_used and _norm_model(req.primary_model) == _norm_model(model_used):
             return self._outcome(
                 status="rejected",
@@ -246,6 +266,9 @@ class AuditService:
                 latency_ms=latency(),
                 request_id=request_id,
                 truncated=truncated,
+                code=4003,
+                message="审计模型驳回",
+                audit_log_id=audit_log_id,
             )
 
         threshold = self.settings.audit_confidence_threshold
@@ -264,6 +287,18 @@ class AuditService:
         else:
             code, message = 0, "ok"
 
+        # 正式环境必须拿到俊杰独立审计真实留痕编号，不能由 zenan 自行补造日志。
+        if status == "approved" and not self.settings.mock_base_services and (
+            audit_log_id is None or not (result.audit_model or "").strip()
+        ):
+            status = "pending"
+            code, message = 5000, "独立审计未返回真实留痕，已转人工复核"
+            risk = "medium"
+            if "AUDIT_LOG_MISSING" not in violations:
+                violations.append("AUDIT_LOG_MISSING")
+            result.reason = "独立审计未返回真实 audit_log_id 或审计模型名，待人工复核"
+            result.suggested_fix = "检查俊杰 M0-04 审计落库与响应契约，确认返回真实 audit_log_id 和 audit_model"
+
         return self._outcome(
             status=status,
             model=model_used,
@@ -277,6 +312,7 @@ class AuditService:
             truncated=truncated,
             code=code,
             message=message,
+            audit_log_id=audit_log_id,
         )
 
     # ---------- 内部工具 ----------
@@ -295,6 +331,7 @@ class AuditService:
         truncated: bool,
         code: int | None = None,
         message: str | None = None,
+        audit_log_id: int | None = None,
     ) -> AuditOutcome:
         if not reason:
             if status == "approved":
@@ -319,5 +356,6 @@ class AuditService:
             request_id=request_id,
             prompt_version=self.settings.audit_prompt_version,
             truncated=truncated,
+            audit_log_id=audit_log_id,
         )
         return AuditOutcome(code=code, message=message, data=data)

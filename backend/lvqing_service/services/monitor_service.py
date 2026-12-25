@@ -57,7 +57,7 @@ class Monitor:
             if not ok:
                 st["error"] += 1
             st["latencies"].append(rec["latency_ms"])
-        if not ok:
+        if not ok or rec["latency_ms"] >= self.settings.alert_p95_latency_ms:
             self.evaluate_alerts()
 
     def record_llm_event(self, event: Dict[str, Any]):
@@ -65,7 +65,9 @@ class Monitor:
         item["ts"] = time.time()
         with self._lock:
             self._llm_events.append(item)
-        if event.get("type") == "call" and not event.get("success"):
+        if event.get("type") == "rate_limited" or (
+            event.get("type") == "call" and not event.get("success")
+        ):
             self.evaluate_alerts()
 
     def incr_counter(self, name: str):
@@ -120,6 +122,9 @@ class Monitor:
                 kind = e.get("type")
                 if kind == "rate_limited":
                     llm_rate_limited += 1
+                    continue
+                if kind == "degraded":
+                    llm_degraded += 1
                     continue
                 if kind != "call":
                     continue
@@ -210,6 +215,11 @@ class Monitor:
     # ---------------- 告警 ----------------
     def _fire_alert(self, rule: str, level: str, message: str):
         now = time.time()
+        if any(
+            alert["rule"] == rule and not alert["acked"]
+            for alert in self._alerts
+        ):
+            return
         last = self._alert_last_fired.get(rule, 0)
         if now - last < self.settings.alert_cooldown_seconds:
             return
@@ -290,6 +300,7 @@ class Monitor:
             return [a for a in self._alerts if not a["acked"]]
 
     def alerts(self, include_acked: bool = False) -> List[Dict[str, Any]]:
+        self.evaluate_alerts()
         with self._lock:
             return [
                 dict(a)

@@ -1,0 +1,68 @@
+# zenan_service 开发交付总结（选择与争议）
+
+> 日期：2026-12-19
+> 范围：紫南同学负责的 `backend/zenan_service`（智选留学平台，端口 8002），按《模块设计（部分）.txt》与任务卡完成 EX-01、M3-12、M1-01～M1-10、M3-01～M3-03。
+
+## 1. 交付清单
+
+| 模块 | 关键交付 | 使用说明 |
+| --- | --- | --- |
+| EX-01 独立模型审计 | `POST /api/zenan/audit/evaluate`；Dify EX-01 工作流；同模型/提示词注入硬拒绝；`ai_audit_log` 落库回填 `audit_log_id` | `docs/模块功能使用说明/EX-01_独立模型审计_使用说明.md` |
+| M3-12 写操作安全 | preview→confirm→EX-01 审计→事务写库；令牌/状态机/权限/幂等/补偿/日志 | `docs/模块功能使用说明/M3-12_写操作安全机制_使用说明.md` |
+| M1-01/M1-02 输入与抽取 | 文本/文件/Excel/语音（Dify ASR）；关键词+EX-02 LLM 双路合并 | `docs/模块功能使用说明/M1-01-M1-02_多格式输入与信息抽取_使用说明.md` |
+| M1-03 画像规则引擎 | 14 维画像、硬门槛四态、证据账本、评估快照、规则同步、两期写操作、EX-09 维度 LLM 判断 | `docs/模块功能使用说明/M1-03_用户画像规则引擎_使用说明.md` |
+| M1-04 产品推荐 | 动态推荐、产品目录、external/internal 视角 | `docs/模块功能使用说明/M1-04_产品匹配与细分专业推荐_使用说明.md` |
+| M1-05 人工复核与规则迭代 | 抽样复核、误判集、EX-04 规则草案、复核结论/规则更新写操作 | `docs/模块功能使用说明/M1-05_人工复核与规则迭代_使用说明.md` |
+| M1-06 结果输出与回写 | 报告落库多版本、Excel 导出、EX-05 润色 + EX-06 报告叙述回退、CRM 回写 | `docs/模块功能使用说明/M1-06_结果输出与系统回写_使用说明.md` |
+| M1-07 查重与归并 | 姓名+手机号查重工具；`crm.lead.merge` 写操作留痕 | `docs/模块功能使用说明/M1-07_客户查重与归并_使用说明.md` |
+| M1-08 脱敏与合规 | 全局响应/导出脱敏、reveal 授权留痕、留存期清理 | `docs/模块功能使用说明/M1-08_数据脱敏与合规_使用说明.md` |
+| M1-09 效果统计与规则迭代 | 覆盖率/命中率/缺失率/误判统计；快照回测 | `docs/模块功能使用说明/M1-09_效果统计与规则迭代_使用说明.md` |
+| M1-10 批量任务 | 异步批量抽取/评估/报告、进度、失败隔离、重试、失败清单导出 | `docs/模块功能使用说明/M1-10_批量任务与失败处理_使用说明.md` |
+| M3-01 意向客户录入 | 文本/语音预览（EX-08 解析）、`crm.lead.create`（重复默认阻断、回执、create 历史） | `docs/模块功能使用说明/M3-01_意向客户录入_使用说明.md` |
+| M3-02 意向客户查询 | 条件列表、自然语言规则查询 + EX-07 补漏、详情聚合、角色可见范围 | `docs/模块功能使用说明/M3-02_意向客户查询_使用说明.md` |
+| M3-03 状态更新与历史 | `crm.lead.update_status` 严格状态机、高风险理由、完整状态历史 | `docs/模块功能使用说明/M3-03_状态更新与历史_使用说明.md` |
+| M3-01 补充（三件补齐） | 按线索查适配产品 `GET /api/zenan/leads/{id}/recommendation`；批量导入 `link_lead`/`owner_employee_id`/`allow_duplicate` 与 `POST /api/zenan/batch/jobs/{id}/to-leads`（幂等转线索，走 M3-12 网关）；最小演示前端 `frontend/zenan_web/` + 网关挂载 `/zenan_web/` | `docs/模块功能使用说明/M3-01_线索适配产品与批量转线索_使用说明.md`；演示脚本 `docs/zenan_演示脚本_20261220.md`、固定样例 `docs/样例数据/zenan_演示导入样例.csv` |
+
+## 2. 关键选择与理由
+
+1. **LLM 不直接写库**：所有改库走 M3-12 网关（预案→用户确认→EX-01 独立审计→事务写库→日志→可选补偿）。`confirm`/`cancel` 不注册为 LLM 工具，由编排层在用户明确确认后调用；这是团队约定与安全底线。
+2. **Dify 承担 LLM 环节**：EX-01 审计、EX-02 抽取、EX-04 规则草案、EX-05 报告润色、EX-06 报告叙述、EX-07 查询补漏、EX-08 录入解析、EX-09 画像维度判断均走 Dify 共享实例工作流；语音转写改用 Dify 内置 `/v1/audio-to-text`，不再单独做 EX-03。模型名统一为已部署可用的 `deepseek-v4-flash`（原 `deepseek-chat` 不存在）。EX-06~09 均为「LLM 增强、规则兜底」：未配置/超时/输出非法自动回退模板或规则解析，不阻断主流程，也不改变规则结论与权限边界。
+3. **真实联调**：不满足于 Mock/SQLite，实际在本地 MySQL 8.0（`education_service_demo`）执行 base/zenan DDL 与种子，真实导入并发布 Dify 工作流，用真实审计/抽取/写操作完成冒烟，冒烟数据已清理。
+4. **画像引擎纯函数 + 证据账本**：v1 先做纯函数试算（证据由调用方传入），二期再落 `profile_evidence` 与 `profile_eval_snapshot`；不开放通用证据写接口，证据由 M1-02 自动写入与 M3-12 网关写入；规则 JSON 先校验再同步 `profile_rule`。
+5. **查重口径以用户为准**：任务卡写「手机号/邮箱/姓名+院校」，用户口径覆盖为「姓名+手机号双重认证」，实现 `exact`（姓名+手机号）才判重复，`phone_only/name_only` 为疑似需人工确认；合并不删源记录、迁移跟进并留痕。
+6. **脱敏做成全局且默认安全**：脱敏中间件统一掩码 JSON 列表/详情/日志与导出中的手机号/邮箱/证件号/微信等；仅 admin/manager 且带处理目的与有效授权时通过 `/api/zenan/compliance/reveal` 返回明文并写 `compliance_access_log`；该接口豁免响应脱敏。由此既有测试的明文断言也改为掩码格式。
+7. **意向客户服务复用抽取与网关**：录入预览只读（文本/语音，复用 M1-02/ASR），写入统一为 `crm.lead.create`；`allow_duplicate` 默认 false，姓名+手机号命中重复默认阻断；跟进人员工只能设为自己；查询/详情的可见范围服务端强制（admin/manager 全部、team_leader 同部门、employee 本人、student 不可查），不靠前端过滤。
+8. **自然语言查询用规则打底 + EX-07 只补漏**：规则先解析手机号/姓名/状态/国家/我的客户/最近排序等确定性说法，EX-07 只补规则没抓住的字段（规则优先、不覆盖已有条件、不输出权限范围）；LLM 失败回退规则解析，权限始终由服务端强制。这样既扩展口语化说法，又不牺牲稳定性与权限安全。
+9. **统计回测只读**：M1-09 按快照 `input_json` 回放候选规则做对比，不改规则库、不写审计；改规则走 M1-05 `profile.rule.update`。
+10. **批量任务为进程内后台线程**：实现简单、依赖少；代价是重启后 `running` 任务不会自动续跑、无跨进程调度、无自动历史清理；已在 README 与使用说明中明示为已知边界。
+
+## 3. 争议与处理记录
+
+- **审计日志归属**：`ai_audit_log` 表 Owner 为 junjie，但本服务也写该表并回填 `audit_log_id`；最终口径以 `/api/junjie/audit/check` 为准（已写入 README 边界）。
+- **M1-06 EX-05 偶发 `invalid_output`**：润色请求偶发失败时自动回退模板，保证报告不丢；未做自动重试。
+- **真实联调发现并修复的问题**：
+  1. 真实审计因 Dify 模型名 `deepseek-chat` 不存在报错 → 全仓库改为 `deepseek-v4-flash` 并重新发布工作流；
+  2. `crm.lead.create` 成功后网关未回填 `target_id`，导致状态历史看不到 create → 增加 `resolve_target_id` 并回填；
+  3. `crm.lead.update_status` 的计划缺少 `permission_check`，真实 v2 审计一直判 pending → 在计划与补偿计划的 metadata 补权限依据；
+  4. 自然语言解析把“客户”当停用词全局替换，把含“客户”的姓名截断 → 改为仅清理姓名前后的查询用语；
+  5. 真实审计会把备注含“冒烟测试（待清理）”的录入判为测试数据写生产库而 pending → 冒烟用业务化理由，验证后清理。
+- **文档位置**：用户要求使用说明统一放 `docs/`，已落 `docs/模块功能使用说明/`；方案类文档仍有部分在 `backend/zenan_service/模块设计方案/` 的历史目录（未迁移，避免破坏既有引用）。
+
+## 4. 验证与环境
+
+- 分支 `feat/zenan`，最新提交见 `git log -1`（EX-06~09 增强与 M1-04/M1-06 统一推荐入口之后）；之前依次为 `af083b3`（M3-01/02/03 客户服务）、`5c54b60`（M1-10）、`3877293`（M1-09）、M1-08/M1-07/M1-06/M1-04+M1-05、M1-03 二期 `3f0232f` 等。
+- 全量单测：`python -m pytest backend/zenan_service/tests -q` → **191 passed**（新增 `tests/test_lead_enhancements.py` 10 项）。
+- 真实环境：本地后端运行在 `127.0.0.1:8002`（`--env-file backend/zenan_service/.env`），统一网关运行在 `127.0.0.1:8000`（挂载 `/junqin_web/`、`/wechat_app/`、`/zenan_web/`）；`/health` 显示 `audit_mode=dify`、`llm_extract_mode=dify`、`leads=enabled`，`upstreams.zenan=true`。
+- 真实联调已验证：经网关 8000 访问 `/zenan_web/` 页面与接口；`GET /api/zenan/leads/1/recommendation` 返回 `lead_formal_profile` 与推荐产品；CSV 上传 `link_lead=true` 首次 EX-01 判 `pending`（confidence 0.82）→ `status=pending_audit` 不建线索，随后 `POST /batch/jobs/{id}/to-leads` 重试经审计通过创建线索（`write_operation_log executed/approved`、`ai_audit_log approved`）。
+- 真实 MySQL 冒烟数据已清理；数据库基线：线索 80 条、写操作日志 0 条、审计日志 100 条、批量任务 0 条。
+
+## 5. 已知边界（供后续迭代）
+
+- 聊天编排层的工具封装不在本服务；`confirm`/`cancel` 由编排层或管理员调用。
+- 演示前端 `frontend/zenan_web/` 仅用于演示/联调：无登录态，操作人由下拉选择（对应演示库 `sys_user`）；操作记录只存前端内存，刷新即清空。
+- 批量转线索依赖真实写操作网关与 EX-01 审计；审计 `pending`/`rejected` 不会建线索，需重试或人工处理。
+- 批量任务不跨进程、不重启续跑；任务历史无自动清理；批量接口未接登录态鉴权（沿用现有路由风格）。
+- 历史快照/证据自动清理未做；M1-03 画像动作补偿 `reversible=false`。
+- 聊天自然语言查询已接 EX-07 补漏（规则优先、权限服务端强制）；PDF 仅支持文字版不做 OCR；输入文件/音频不落盘。
+- 推荐接口未接登录态鉴权；M1-04 未做 RAG 产品问答。
+- 多进程并发压测未做。

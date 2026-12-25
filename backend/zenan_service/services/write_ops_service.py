@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend.zenan_service.config import Settings
@@ -30,7 +30,7 @@ from backend.zenan_service.errors import (
     ValidationFailed,
     WriteOpsError,
 )
-from backend.zenan_service.models import WriteOperationEvent, WriteOperationLog
+from backend.zenan_service.models import SysUser, WriteOperationEvent, WriteOperationLog
 from backend.zenan_service.schemas.audit import AuditData, AuditRequest
 from backend.zenan_service.schemas.write_ops import (
     CancelWriteRequest,
@@ -117,6 +117,8 @@ class WriteOpsService:
         self.audit_service = audit_service
         self.registry = registry or build_default_registry()
         self._db_ready = False
+        if getattr(audit_service, "db", None) is None:
+            audit_service.db = db
 
     # ---------- 对外方法 ----------
     def catalog(self) -> list[dict[str, Any]]:
@@ -389,6 +391,8 @@ class WriteOpsService:
             # 审计通过 → 执行写库
             try:
                 result = action.apply(session, plan, operator)
+                if log.target_id is None:
+                    log.target_id = _int_or_none(action.resolve_target_id(result))
             except WriteOpsError as exc:
                 session.rollback()
                 data = self._mark_failed(log.request_id, exc.message, "execute_failed", req.operator_id, code=exc.code)
@@ -585,6 +589,91 @@ class WriteOpsService:
         finally:
             session.close()
 
+    def list_operations(
+        self,
+        *,
+        operator_id: int,
+        operator_role: str,
+        status: Optional[str] = None,
+        action_id: Optional[str] = None,
+        operation_kind: Optional[str] = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> WriteOperationOutcome:
+        """写操作记录列表：按角色限定可见范围（管理员/经理全部、组长同部门、员工本人）。"""
+        self._validate_operator(operator_id, operator_role)
+        if limit < 1 or limit > 100:
+            raise ValidationFailed("limit 必须在 1~100 之间")
+        if offset < 0:
+            raise ValidationFailed("offset 不能为负数")
+        session = self.db.session()
+        try:
+            visible_ids = self._visible_operator_ids(session, operator_id, operator_role)
+            query = select(WriteOperationLog)
+            if visible_ids is not None:
+                query = query.where(WriteOperationLog.operator_id.in_(sorted(visible_ids)))
+            if status:
+                query = query.where(WriteOperationLog.status == status)
+            if action_id:
+                query = query.where(WriteOperationLog.action_id == action_id)
+            if operation_kind:
+                query = query.where(WriteOperationLog.operation_kind == operation_kind)
+            total = session.execute(
+                select(func.count()).select_from(query.subquery())
+            ).scalar_one()
+            rows = (
+                session.execute(
+                    query.order_by(WriteOperationLog.create_time.desc(), WriteOperationLog.id.desc())
+                    .limit(limit)
+                    .offset(offset)
+                )
+                .scalars()
+                .all()
+            )
+            items = [
+                _operation_view(row, events=self._events(session, row.request_id))
+                for row in rows
+            ]
+            return WriteOperationOutcome(
+                0,
+                "ok",
+                200,
+                {
+                    "total": int(total),
+                    "limit": limit,
+                    "offset": offset,
+                    "scope": {
+                        "operator_id": operator_id,
+                        "operator_role": operator_role,
+                        "restricted": visible_ids is not None,
+                    },
+                    "items": items,
+                },
+            )
+        finally:
+            session.close()
+
+    def _visible_operator_ids(
+        self, session: Session, operator_id: int, operator_role: str
+    ) -> Optional[set[int]]:
+        """返回可见操作人集合；None 表示不限制。"""
+        if operator_role in ("admin", "manager"):
+            return None
+        if operator_role == "employee":
+            return {int(operator_id)}
+        if operator_role == "team_leader":
+            operator = session.get(SysUser, operator_id)
+            if operator is None:
+                raise PermissionDenied("权限不足：无法确认操作人所属部门")
+            department = (operator.department or "").strip()
+            if not department:
+                raise PermissionDenied("权限不足：操作人未设置部门，无法确定可见范围")
+            rows = session.execute(
+                select(SysUser.id).where(SysUser.department == department)
+            ).scalars().all()
+            return {int(item) for item in rows}
+        raise PermissionDenied(f"权限不足：角色 {operator_role} 不能查询写操作记录")
+
     # ---------- 内部辅助 ----------
     def _validate_operator(self, operator_id: Any, operator_role: str) -> None:
         if isinstance(operator_id, bool) or not isinstance(operator_id, int) or operator_id <= 0:
@@ -721,22 +810,95 @@ class WriteOpsService:
         params: dict[str, Any],
         user_confirmation: str,
     ) -> dict[str, Any]:
-        return {
+        scope = plan.scope or [
+            {
+                "table": plan.target_table,
+                "target_id": plan.target_id,
+                "purpose": plan.summary,
+            }
+        ]
+        audit_params = plan.metadata.get("resolved_params")
+        if not isinstance(audit_params, dict):
+            audit_params = params
+        payload = {
             "request_id": log.request_id,
             "operation_kind": log.operation_kind or "normal",
             "compensate_of_request_id": log.compensate_of_request_id,
             "title": log.title,
             "summary": plan.summary,
+            "target_table": plan.target_table,
+            "target_id": plan.target_id,
             "target_label": plan.target_label,
+            "scope": scope,
+            "permission_check": plan.metadata.get("permission_check", ""),
+            "confirmation": {
+                "operator_id": log.operator_id,
+                "operator_role": log.operator_role,
+                "confirm_turn_id": log.confirm_turn_id,
+                "confirmed_at": _iso(log.update_time),
+            },
             "changes": plan.changes,
             "before": plan.before,
             "after": plan.after,
-            "params": params,
+            "params": audit_params,
             "reason": log.reason or "",
             "user_input": log.user_message or "",
             "user_confirmation": user_confirmation or "",
             "operator": {"operator_id": log.operator_id, "operator_role": log.operator_role},
         }
+        if log.action_id in ("crm.lead.append_inquiry", "crm.lead.inquiry_progress"):
+            # 仅在本机比对档案与员工主键。审计快照保留关系、操作范围和原状态，不含客户和负责人编号。
+            if (plan.after["employee_id"] != log.operator_id
+                    or plan.after["lead_id"] != plan.metadata["locked_lead_id"]):
+                raise ConflictError("跟进客户或记录人与核验结果不一致")
+            customer_ref = "customer-" + secrets.token_hex(8)
+            actor_ref = "actor-" + secrets.token_hex(8)
+            payload["operator"]["actor_ref"] = actor_ref
+            local_db = self.db.engine.url.host in ("localhost", "127.0.0.1", "::1")
+            content = plan.after["content"].partition("] ")[2]
+            entry = {"lead_id": customer_ref, "employee_id": actor_ref,
+                     "follow_type": plan.after["follow_type"], "content": content}
+            payload.update(
+                operation="INSERT",
+                summary="追加一条咨询，crm_follow_up.id 为自增主键，新增前没有 target_id。",
+                target_label="本次升学咨询跟进",
+                scope=[{"table": "crm_follow_up", "target_id": "new", "purpose": "仅新增一条本人记录"}],
+                runtime={"development_stack_with_demo_login": self.settings.dev_stack_quick_login,
+                         "database_on_loopback": local_db, "persistent_write": True},
+                references="本次审计使用一次性代号。lead_id 对应 locked_customer.ref，employee_id 对应 operator.actor_ref。"
+                           "后端逐项比对数据库主键，不相等时终止操作。",
+                locked_customer={"ref": customer_ref, "status": plan.metadata["prior_status"],
+                                 "creator_is_owner": plan.metadata["creator_is_owner"],
+                                 "match": "按完整联系方式锁定一份未合并档案并逐字核对姓名",
+                                 "registration_exists": False},
+                permission_check="仅经理或客户负责人可录入。跟进表 employee_id 指本次记录人，"
+                                 "由登录账号确定。客户表 owner_employee_id 是长期负责人，不参与写入。",
+                params={"source_channel": "qimei_upsell"}, after=entry,
+                changes=[{"field": key, "before": None, "after": value} for key, value in entry.items()],
+            )
+            if log.action_id == "crm.lead.inquiry_progress":
+                payload["summary"] = "追加一条学生可见的咨询进度，主键自增，不改原负责人和状态，不发送通知。"
+                payload["locked_customer"].update(
+                    registration_exists=True, match="本人登记已授权，原审计回执、登记和未合并客户的关联一致")
+        if log.action_id == "crm.lead.create" and audit_params.get("source_channel") == "qimei_upsell":
+            # CRM 预案保留真实值，审计快照中连同摘要、变更明细和 scope 一起脱敏。
+            private = [(plan.after.get("contact_info"), "[联系方式已隐藏]"),
+                       (plan.after.get("customer_name"), "[学生姓名已隐藏]"),
+                       (plan.metadata.get("owner_name"), "[员工姓名已隐藏]")]
+
+            def redact(value):
+                if isinstance(value, dict):
+                    return {k: redact(v) for k, v in value.items()}
+                if isinstance(value, list):
+                    return [redact(v) for v in value]
+                if isinstance(value, str):
+                    for raw, replacement in private:
+                        if raw:
+                            value = value.replace(raw, replacement)
+                return value
+
+            payload = redact(payload)
+        return payload
 
     def _record_audit(self, log: WriteOperationLog, outcome: AuditOutcome) -> None:
         data = outcome.data

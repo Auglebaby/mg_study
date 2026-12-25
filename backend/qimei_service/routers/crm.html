@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>升学咨询 · CRM 确认</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f7fb;color:#15284a;font:16px/1.6 system-ui,sans-serif}
+main{max-width:900px;margin:5vh auto;padding:0 20px}h1{font-size:26px;margin:24px 0 4px}
+a{color:#254ea6}article,dialog{padding:20px;background:white;border:1px solid #dce3ef;border-radius:14px;margin-bottom:14px}
+article{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+article div{overflow-wrap:anywhere;min-width:0}p{color:#465a79;margin:6px 0 16px}
+button{border:0;background:#2251c0;color:white;border-radius:9px;padding:10px 16px;font:inherit;cursor:pointer}
+select{padding:9px;font:inherit;color:inherit;border:1px solid #bccbe1;border-radius:9px;margin:4px 8px 4px 0}
+button:disabled{opacity:.6;cursor:wait}dialog{margin:auto;width:min(440px,92vw);color:inherit}dialog::backdrop{background:#10264b69}
+#cancel{background:#e9edf6;color:#203d67}#details{white-space:pre-line;overflow-wrap:anywhere}#notice{color:#8d4300}
+</style></head>
+<body><main><a href="/workbench/">返回员工工作台</a>
+<h1>升学咨询 · CRM 确认</h1><p>仅显示已授权的咨询。新客户由提交人跟进。已有客户仅追加咨询，保留原负责人。</p>
+<p id="notice" role="status"></p><section id="leads" aria-label="授权咨询"></section>
+<dialog id="review" aria-labelledby="heading"><h2 id="heading">核对 CRM 新线索</h2><p id="details"></p>
+<button id="cancel" autofocus>取消</button> <button id="confirm">确认提交</button></dialog></main>
+<script>
+'use strict'
+const byId=id=>document.getElementById(id)
+const notice=byId('notice'), list=byId('leads'), dialog=byId('review')
+let pending=null
+const turnId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('')
+async function api(path,body,progress=false){
+  const token=sessionStorage.getItem('workbench:session')
+  if(!token) throw Error('请先登录员工工作台，在同一标签页打开本页。')
+  const response=await fetch((progress?'/api/zenan/write-ops':'/api/qimei/upsell/leads')+path,{
+    method:body?'POST':'GET',cache:'no-store',redirect:'error',
+    headers:{'X-Session-Token':token,'Content-Type':'application/json'},
+    body:body?JSON.stringify(body):undefined})
+  const result=await response.json()
+  if(!response.ok||result.code!==0) throw Error(result.message||'请求未成功，请重新核实。')
+  return result.data
+}
+async function run(button,fn){
+  button.disabled=true
+  notice.textContent='正在核实，请稍候…'
+  try{await fn()}catch(error){notice.textContent=error.message}
+  finally{button.disabled=false}
+}
+async function load(){
+  const {items,operator_id,operator_role}=await api('')
+  list.replaceChildren()
+  if(!items.length)list.textContent='暂无已授权的咨询。'
+  for(const row of items){
+    const card=document.createElement('article'), info=document.createElement('div')
+    const title=document.createElement('strong'), sub=document.createElement('div')
+    title.textContent=[row.student_name,row.intended_country,row.interest_type].filter(Boolean).join(' · ')
+    sub.textContent=[row.contact,row.status_label,row.zenan_lead_id?'CRM #'+row.zenan_lead_id:''].filter(Boolean).join(' · ')
+    info.append(title,sub);card.append(info);list.append(card)
+    if(row.status==='pushed' && ['manager','employee'].includes(operator_role)){
+      const controls=document.createElement('div'), stage=document.createElement('select')
+      stage.setAttribute('aria-label','学生可见进度')
+      for(const [value,label] of Object.entries({reviewing:'正在核对咨询需求',planning:'正在准备升学方案',ready:'升学方案已备好',closed:'本次咨询已结束'})){
+        stage.add(new Option(label,value))
+      }
+      const publish=document.createElement('button')
+      publish.textContent='预览公开进度'
+      controls.append(stage,publish);card.append(controls)
+      publish.onclick=()=>run(publish,async()=>{
+        const identity={operator_id,operator_role,conversation_id:'qimei-upsell-'+row.id}
+        const value=stage.value
+        const preview=await api('/preview',{...identity,action_id:'crm.lead.inquiry_progress',
+          turn_id:turnId(),params:{stage:value},primary_model:'qimei-staff-form',
+          reason:'为本人授权的升学咨询更新公开进度',user_message:'预览一条学生可见进度'},true)
+        if(preview.status!=='pending_confirm'||!preview.confirm_token||preview.after?.lead_id!==row.zenan_lead_id
+           ||preview.params?.stage!==value||preview.conversation_id!==identity.conversation_id)throw Error('预览未能核实，请刷新。')
+        pending={identity,request_id:preview.request_id,confirm_token:preview.confirm_token}
+        byId('heading').textContent='核对学生可见进度'
+        byId('details').textContent=title.textContent+'\n'+preview.summary
+        notice.textContent='仅预览，尚未提交。'
+        dialog.showModal()
+      })
+    }
+    if(!['pending_push','waiting_api','push_failed','push_unknown'].includes(row.status))continue
+    const button=document.createElement('button')
+    button.textContent=row.status==='push_unknown'?'核实原申请':'预览线索'
+    card.append(button)
+    button.onclick=()=>run(button,async()=>{
+      const path='/'+row.id+'/push', result=await api(path,{})
+      if(!result.preview){notice.textContent=result.message;await load();return}
+      const {preview,lead}=result
+      pending={path,request_id:preview.request_id}
+      byId('heading').textContent=preview.existing_lead_id?'确认追加咨询 · CRM #'+preview.existing_lead_id:'核对 CRM 新线索'
+      byId('details').textContent=[lead.student_name+' · '+lead.contact,lead.interest_type,lead.intended_country,
+        preview.existing_lead_id?'已匹配唯一客户。仅追加本次咨询，不改变负责人或签约状态。':'提交后由本人跟进，CRM 将保存姓名、联系方式及咨询方向。该操作不能自动撤销。',
+        preview.has_warnings?'CRM 提示可能存在重复或其他风险，请先核实。':'',
+        '请在 '+preview.expires_in+' 秒内确认。'].filter(Boolean).join('\n')
+      notice.textContent='仅预览，尚未提交。'
+      dialog.showModal()
+    })
+  }
+}
+byId('cancel').onclick=()=>dialog.close()
+dialog.onclose=()=>{pending=null}
+byId('confirm').onclick=()=>{
+  if(!pending)return
+  const {path,request_id,identity,confirm_token}=pending
+  dialog.close()
+  run(byId('confirm'),async()=>{
+    if(identity){
+      const receipt=await api('/confirm',{...identity,request_id,confirm_token,confirm_turn_id:turnId(),
+        user_confirmation:'确认追加所预览的升学咨询公开进度，保留负责人和状态，不发通知。'},true)
+      notice.textContent=receipt.request_id===request_id && receipt.status==='executed' && receipt.audit_status==='approved'
+        ? '已更新，学生本人可查询。':'尚未核实发布结果，请先核对审计记录，勿重复提交。'
+      return
+    }
+    const result=await api(path+'/confirm',{request_id})
+    notice.textContent=result.message
+    await load()
+  })
+}
+load().catch(error=>notice.textContent=error.message)
+</script></body></html>

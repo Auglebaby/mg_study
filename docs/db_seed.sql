@@ -16,7 +16,7 @@ INSERT INTO `sys_organization` (`id`, `org_name`, `parent_id`, `org_level`, `man
 (3, '教务与学生服务部', 1, 2, 3, 3, 1),
 (4, '双元制与新加坡项目组', 2, 3, 2, 4, 1);
 
--- 密码统一为测试占位哈希（对应明文 Test@123456，实际部署请替换为 bcrypt/argon2）
+-- 测试账号仅含占位哈希，不能用于密码登录。部署前请按认证服务要求设置有效哈希。
 INSERT INTO `sys_user` (`id`, `username`, `password_hash`, `real_name`, `user_type`, `role_id`, `department`, `contact_info`, `wechat_openid`, `status`) VALUES
 (1, 'admin', '$2b$12$test_hash_admin_placeholder', '系统管理员', 'admin', 1, '总经办', '13800000001', NULL, 'normal'),
 (2, 'manager_zhang', '$2b$12$test_hash_manager_placeholder', '张经理', 'employee', 3, '国际留学与市场销售部', '13800000002', 'wx_openid_mgr_02', 'normal'),

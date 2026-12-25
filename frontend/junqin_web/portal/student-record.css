@@ -1,0 +1,109 @@
+/* Student record reader. The same modal owns editing, preview and confirmation. */
+#student :is(dialog.sr-dialog,dialog.student-form) {
+  --pad:30px; --edge:#e1e8e2; --pine:#104f43; --soft:#536f67;
+  inset:0; width:min(556px,calc(100vw - 48px)); height:fit-content; max-height:90dvh;
+  max-width:100%; margin:auto; border:0; border-radius:22px; background:#fff;
+  color:#163e35; box-shadow:0 18px 80px #061f2433; overflow-wrap:anywhere;
+  padding:0 var(--pad) var(--pad); font:400 15px/1.6 system-ui,"Microsoft YaHei",sans-serif;
+  overscroll-behavior:contain; overflow-y:auto; animation:none
+}
+#student :is(.sr-dialog,.student-form)::backdrop {background:rgba(10,33,30,.44); backdrop-filter:blur(3px)}
+#student .sr-dialog .hub-head {
+  background:white; margin:0; min-height:60px; padding:12px 0 4px;
+  border:0; align-items:center; position:sticky; top:0; z-index:2
+}
+#student .sr-dialog .hub-head h2 {font-family:inherit;font-size:14px;font-weight:600;line-height:1.4;color:var(--soft)}
+#student .sr-dialog .hub-head button {
+  display:grid; place-items:center; padding:0; width:42px; height:42px; min-width:42px;
+  background:#f0f5f1; border-radius:50%; color:var(--pine); margin-right:-6px; border:0
+}
+#student .sr-dialog svg {width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+.sr-content:empty,.sr-dialog .hub-tools:empty,#student .sr-dialog [hidden] {display:none}
+#student .sr-dialog .sr-title {display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:6px 0 20px}
+#student .sr-dialog h3,#student .student-form h2 {font:700 24px/1.4 var(--serif);color:#103f36;margin:0}
+#student .sr-dialog .sr-title h3 {flex:1 1 190px;min-width:0;text-wrap:balance}
+.sr-state {font-size:13px;font-weight:600;color:#20654d;background:#e8f5ed;padding:4px 11px;border-radius:20px}
+.sr-state.sr-attention {background:#fff2dc;color:#905211}
+.sr-calendar,.sr-metric {
+  color:#fff; background:#104f43; position:relative; isolation:isolate; overflow:hidden;
+  display:flex; align-items:center; gap:18px; padding:21px; border-radius:16px; margin:0 0 8px;
+  font-variant-numeric:tabular-nums
+}
+.sr-calendar:before,.sr-metric:before {
+  content:'';position:absolute;inset:0;z-index:-1;background:url('./student-campus.svg') no-repeat right bottom/auto 92%;
+  opacity:.16;filter:brightness(0) invert(1);mask-image:linear-gradient(90deg,transparent 12%,black 100%)
+}
+.sr-stamp {flex:none; background:#fffdf6; color:#193f34; width:62px;text-align:center; border-radius:11px; overflow:hidden}
+.sr-stamp span {display:block;font-size:13px;font-weight:650;background:#efd299;line-height:25px;color:#593e1c}
+.sr-stamp strong {display:block;font:700 27px/1.55 system-ui}
+.sr-moment,.sr-metric {display:flex;flex-direction:column;align-items:flex-start;gap:1px}
+.sr-moment small,.sr-metric small {font-size:13px;color:#cce4db}
+.sr-calendar .sr-moment strong,.sr-metric strong {font:650 30px/1.25 system-ui;color:white;letter-spacing:.02em}
+.sr-moment span {font-size:14px;color:#fff}
+.sr-calendar b {margin-left:auto;font-size:15px;color:#ffe4b0;align-self:flex-start}
+.sr-feature {display:flex;align-items:flex-start;gap:14px;padding:16px 0}
+.sr-feature+.sr-feature {border-top:1px solid var(--edge)}
+.sr-feature svg {margin-top:2px;color:#287861}
+.sr-feature strong {display:block;margin-bottom:4px;font-size:15px;font-weight:650}
+.sr-feature div div {white-space:pre-line;color:#415f56;font-size:15px}
+#student .sr-dialog .hub-fields {
+  display:grid; grid-template-columns:minmax(4.8em,30%) minmax(0,1fr); align-items:baseline; gap:12px 18px;
+  padding:16px 18px; border:0; background:#f4f7f4; border-radius:14px; margin:12px 0; line-height:1.55
+}
+#student .sr-dialog .hub-fields:empty {display:none}
+#student .sr-dialog .hub-fields :is(dt,dd) {border:0;padding:0;margin:0;min-width:0;overflow-wrap:anywhere}
+#student .sr-dialog dt {font-size:14px;color:var(--soft)}
+#student .sr-dialog dd {font-size:15px;font-weight:500;color:#193d35}
+#student .sr-dialog dd .hub-fields {display:block;padding:0;background:none;margin:0 0 12px}
+#student .sr-dialog dd .hub-fields dt {margin-top:8px}
+.sr-more {border-top:1px solid var(--edge)}
+.sr-more summary {list-style:none;display:flex;align-items:center;justify-content:space-between}
+.sr-more summary::-webkit-details-marker {display:none}
+.sr-more summary:after {content:'';width:8px;height:8px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:0 6px 4px 12px}
+.sr-more[open] summary:after {transform:rotate(225deg);margin-bottom:-4px}
+#student .sr-more summary {font-size:14px;min-height:44px;cursor:pointer;padding:12px 0;color:var(--soft)}
+#student .sr-dialog>.hub-tools:not(:empty) {display:flex;flex-wrap:wrap;gap:12px;margin:12px 0 0;padding:0}
+#student .sr-dialog>.hub-tools button {flex:1 1 38%;margin:0}
+#student .sr-dialog button:where(:not(.hub-head button)),#student .student-form button {
+  min-height:46px;padding:10px 16px; border-radius:12px;border:1px solid #c4d7cf;background:#fff;
+  color:var(--pine);font:600 15px/1.4 system-ui;cursor:pointer
+}
+#student dialog.sr-dialog button.hub-primary,#student .student-form .actions button:first-child {
+  background:var(--pine);color:white;border-color:var(--pine)
+}
+#student .sr-dialog :is(form,.hub-preview)>button {width:calc(50% - 6px);margin:18px 0 0;vertical-align:top}
+#student .sr-dialog :is(form,.hub-preview)>button+button {margin-left:12px}
+#student .sr-dialog .sr-help {display:block;margin-top:-5px;font-size:13px;color:var(--soft)}
+#student .sr-dialog .hub-check {padding:8px 0}
+#student .sr-dialog button:hover,#student .student-form button:hover {filter:brightness(.94)}
+#student .sr-dialog button:disabled {opacity:.55;cursor:default}
+#student .sr-dialog form,#student .sr-dialog .hub-preview {border:none;padding:0;margin:6px 0 0}
+#student .sr-dialog :is(form,.hub-preview) h3 {margin-bottom:12px}
+#student .sr-dialog .sr-subject {font-size:15px;color:var(--soft);margin:0 0 18px}
+#student :is(.sr-dialog,.student-form) label {font-size:15px;color:#173f35;font-weight:550}
+#student :is(.sr-dialog,.student-form) :is(input:not([type=checkbox],[type=radio]),textarea,select) {
+  border-radius:11px; border:1px solid #c4d7cf; padding:10px 12px; background:#f9fbf9;
+  color:#173f35; margin-top:6px; max-width:100%; font-size:16px; min-height:46px
+}
+#student .sr-dialog .hub-receipt {background:#e9f5ee;color:#17533e;padding:14px;border-radius:12px}
+#student dialog.student-form {padding-top:var(--pad)}
+@media(max-width:600px) {
+  #student :is(dialog.sr-dialog,dialog.student-form) {
+    --pad:20px; margin:auto 0 0; width:100%; max-height:94dvh; border-radius:22px 22px 0 0;
+    padding-bottom:calc(var(--pad) + env(safe-area-inset-bottom))
+  }
+  #student .sr-dialog .sr-title {margin:4px 0 16px}
+  #student .sr-dialog h3,#student .student-form h2 {font-size:22px}
+  #student .sr-dialog .hub-fields {padding:14px;gap:12px}
+  .sr-calendar {gap:14px;padding:16px}
+  .sr-calendar b {position:absolute;right:15px;top:16px;font-size:13px}
+  .sr-stamp {width:52px}
+  .sr-moment span {font-size:13px}
+  .sr-feature {padding:14px 0;gap:12px}
+}
+@media(max-width:360px) {
+  #student :is(dialog.sr-dialog,dialog.student-form) {--pad:16px}
+  .sr-stamp {display:none}
+  #student .sr-dialog .sr-title h3 {flex-basis:150px}
+  #student .sr-dialog>.hub-tools button {padding-inline:8px}
+}
