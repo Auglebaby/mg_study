@@ -81,6 +81,7 @@ class Settings:
     # 数据库（与 lvqing 共用 education_service；不可用时默认降级本地 SQLite 便于自测）
     database_url: str = ""
     db_fallback_to_sqlite: bool = True
+    dev_stack_quick_login: bool = False
     data_dir: Path = field(default_factory=lambda: SERVICE_DIR / "data")
 
     # 独立审计走俊杰 M0-04 /api/junjie/audit/check；正式模式必须取得审计日志编号。
@@ -192,6 +193,7 @@ class Settings:
             ),
             database_url=database_url,
             db_fallback_to_sqlite=_env_bool("ZENAN_DB_FALLBACK", True),
+            dev_stack_quick_login=_env_bool("ZENAN_DEV_STACK_QUICK_LOGIN", False),
             data_dir=Path(_env_str("ZENAN_DATA_DIR", str(SERVICE_DIR / "data"))),
             dify_base_url=_env_str("DIFY_BASE_URL"),
             dify_api_key=_env_str("DIFY_API_KEY_ZENAN") or _env_str("DIFY_API_KEY"),

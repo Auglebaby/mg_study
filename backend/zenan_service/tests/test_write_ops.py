@@ -249,6 +249,78 @@ def test_confirm_executes_once_with_audit(env):
     assert log.audit_reason == "校验通过"
 
 
+def test_list_operations_scoped_by_role(env):
+    """写操作记录列表按角色限定范围：管理员全部、员工本人、组长同部门。"""
+    from backend.zenan_service.models import SysUser
+
+    e = env()
+    app = e["app"]
+    session = app.state.db.session()
+    try:
+        session.add_all(
+            [
+                SysUser(id=7, username="emp7", real_name="员工七", user_type="employee", department="A组"),
+                SysUser(id=8, username="emp8", real_name="员工八", user_type="employee", department="A组"),
+                SysUser(id=9, username="emp9", real_name="员工九", user_type="employee", department="B组"),
+                SysUser(id=20, username="tl", real_name="组长", user_type="team_leader", department="A组"),
+            ]
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    lead7 = seed_lead(app, owner_employee_id=7)
+    lead8 = seed_lead(app, owner_employee_id=8)
+    lead9 = seed_lead(app, owner_employee_id=9)
+    p7 = preview(e["client"], lead7, operator_id=7, operator_role="employee").json()["data"]
+    p8 = preview(e["client"], lead8, operator_id=8, operator_role="employee").json()["data"]
+    preview(e["client"], lead9, operator_id=9, operator_role="employee")
+    confirm(e["client"], p7, operator_id=7, operator_role="employee")
+
+    def listed(operator_id, operator_role):
+        r = e["client"].get(
+            "/api/zenan/write-ops",
+            params={"operator_id": operator_id, "operator_role": operator_role},
+        )
+        assert r.status_code == 200, r.text
+        return r.json()["data"]
+
+    admin = listed(7, "admin")
+    assert admin["total"] == 3
+    assert admin["scope"]["restricted"] is False
+    assert len(admin["items"]) == 3
+    assert all("confirm_token" not in item for item in admin["items"])
+
+    employee = listed(7, "employee")
+    assert [item["request_id"] for item in employee["items"]] == [p7["request_id"]]
+    assert employee["scope"]["restricted"] is True
+
+    leader = listed(20, "team_leader")
+    assert {item["request_id"] for item in leader["items"]} == {p7["request_id"], p8["request_id"]}
+
+    filtered = e["client"].get(
+        "/api/zenan/write-ops",
+        params={"operator_id": 7, "operator_role": "admin", "status": "executed", "action_id": "crm.lead.update_status"},
+    ).json()["data"]
+    assert filtered["total"] == 1
+    assert filtered["items"][0]["request_id"] == p7["request_id"]
+    assert filtered["items"][0]["status"] == "executed"
+
+    bad = e["client"].get(
+        "/api/zenan/write-ops",
+        params={"operator_id": 7, "operator_role": "employee", "limit": 0},
+    )
+    assert bad.status_code == 400
+    assert bad.json()["code"] == 4001
+
+    student = e["client"].get(
+        "/api/zenan/write-ops",
+        params={"operator_id": 7, "operator_role": "student"},
+    )
+    assert student.status_code == 403
+    assert student.json()["code"] == 4030
+
+
 def test_permission_blocks_other_employee_and_readonly_roles(env):
     e = env()
     lead_id = seed_lead(e["app"], owner_employee_id=7)

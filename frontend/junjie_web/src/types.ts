@@ -152,4 +152,10 @@ export interface SummaryResponse {
   workflow_run_id?: string
   elapsed_time?: number
   total_tokens?: number
+  number_guard?: {
+    passed: boolean
+    basis: string
+  }
+  /** True only for a narrative generated locally from simulated dashboard values. */
+  demo?: boolean
 }

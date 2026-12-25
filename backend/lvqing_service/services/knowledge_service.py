@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from ..config import Settings
 from ..errors import AppError
 from ..models import KnowledgeBase
-from ..utils import now_shanghai
+from ..utils import now_shanghai, sanitize_stale_policy_thresholds
 from .doc_loader import DOC_SPECS, DocSpec, collect_chunks
 from .embedding import (
     cosine,
@@ -42,9 +42,8 @@ COUNTRY_WORDS = ["新加坡", "德国", "马来西亚", "英国", "澳洲", "美
 
 
 class KnowledgeService:
-    def __init__(self, settings: Settings, llm_service=None):
+    def __init__(self, settings: Settings):
         self.settings = settings
-        self.llm_service = llm_service
         self.embedding_provider = getattr(settings, "embedding_provider", "hash")
         self.embedding_model_name = getattr(
             settings, "embedding_model_name", "BAAI/bge-small-zh-v1.5"
@@ -56,6 +55,30 @@ class KnowledgeService:
             self.embedding_provider, self.embedding_model_name
         )
         self._vec_cache: Dict[Tuple[int, str], Any] = {}
+        self._embedding_ready = False
+        self._embedding_error: Optional[str] = None
+
+    def warmup_embedding(self) -> Dict[str, Any]:
+        """Load and validate the configured embedding model before first search."""
+        try:
+            vector = self._embed_query("知识库启动预热")
+            if getattr(vector, "shape", None) is None or len(vector) == 0:
+                raise ValueError("embedding warmup returned an empty vector")
+        except Exception as exc:  # noqa: BLE001
+            self._embedding_ready = False
+            self._embedding_error = type(exc).__name__
+            raise
+        self._embedding_ready = True
+        self._embedding_error = None
+        return self.embedding_status()
+
+    def embedding_status(self) -> Dict[str, Any]:
+        return {
+            "provider": self.embedding_provider,
+            "model_id": self.embedding_model_id,
+            "ready": self._embedding_ready,
+            "error": self._embedding_error,
+        }
 
     def _embed_document(self, text: str):
         return embed_document(
@@ -256,6 +279,10 @@ class KnowledgeService:
             if alias in query:
                 q_categories.add(code)
         q_countries = self.extract_countries(query)
+        if not category and not q_categories and any(
+            word in query for word in ("公司地址", "机构地址", "校区地址", "公司介绍", "企业信息")
+        ):
+            q_categories.add("company_info")
 
         q_lower = query.lower()
         sql = db.query(KnowledgeBase).filter(
@@ -266,7 +293,7 @@ class KnowledgeService:
             sql = sql.filter(KnowledgeBase.category == category)
         elif q_categories:
             # 查询未限定分类时，若问题明确指向某类文档则只在相关分类内检索；否则全库
-            sql = sql.filter(KnowledgeBase.category.in_(list(q_categories) | {"faq"}))
+            sql = sql.filter(KnowledgeBase.category.in_(q_categories | {"faq"}))
         rows = sql.all()
 
         scored: List[Dict[str, Any]] = []
@@ -323,8 +350,16 @@ class KnowledgeService:
         query: str,
         top_k: int = 3,
         min_score: Optional[float] = None,
+        category: Optional[str] = None,
     ) -> Dict[str, Any]:
-        hits = self.search(db, query, top_k=top_k, min_score=min_score, boost_country=True)
+        hits = self.search(
+            db,
+            query,
+            top_k=top_k,
+            category=category,
+            min_score=min_score,
+            boost_country=True,
+        )
         if not hits:
             return {
                 "found": False,
@@ -346,34 +381,12 @@ class KnowledgeService:
             }
             for h in hits
         ]
-        answer_text = ""
-        if (
-            self.llm_service is not None
-            and self.llm_service.is_available(db)
-        ):
-            context = "\n\n".join(
-                f"[{i+1}] {h['title']}\n{h['content']}" for i, h in enumerate(hits)
-            )
-            prompt = (
-                "请严格依据以下知识库内容回答用户问题，不要编造；若资料不足请说明。\n\n"
-                f"知识库：\n{context}\n\n用户问题：{query}"
-            )
-            res = self.llm_service.invoke(
-                db,
-                "faq",
-                [
-                    {"role": "system", "content": "你是留学机构客服，回答需准确并引用资料序号。"},
-                    {"role": "user", "content": prompt},
-                ],
-            )
-            if res.get("content") and not res.get("degraded"):
-                answer_text = res["content"]
-        if not answer_text:
-            # 抽取式回答：取最高分片段并结构化展示
-            top = hits[0]
-            answer_text = top["content"].strip()
-            if len(answer_text) > 320:
-                answer_text = answer_text[:320] + "…"
+        # Python RAG is a deterministic extraction fallback. Model generation and
+        # primary/backup switching stay in the Dify workflow.
+        top = hits[0]
+        answer_text = sanitize_stale_policy_thresholds(top["content"].strip())
+        if len(answer_text) > 320:
+            answer_text = answer_text[:320] + "…"
         latest = max((h["updated_at"] for h in hits if h["updated_at"]), default=None)
         return {
             "found": True,

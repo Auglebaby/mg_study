@@ -1,3 +1,7 @@
+import { renderCare } from './student-care.js'
+import { renderHome, loadHeaderCounts, invalidateHeaderCounts } from './student-home.js'
+import { pageLayout, decorateRow } from './student-pages.js'
+import { renderCircle } from './student-circle.js'
 import { api } from './api.js'
 import { action, button, display, documentActions, el, errorNote, heading, hub, line, link, scopes, scopeAction, selector } from './hub-ui.js'
 
@@ -40,31 +44,8 @@ function client({token,signal}) {
     {...options, token, signal:AbortSignal.any([signal, AbortSignal.timeout(30000)])})
 }
 
-function overview(root, ctx, inspect, section) {
-  const {request,publicMessage} = ctx
-  const track = el('section','','hub-track')
-  const queue = el('section','','hub-queue')
-  root.prepend(track,queue)
-  async function progress() {
-    track.replaceChildren(el('p','正在读取进度…'))
-    try {
-      const {lifecycle:life} = await request('lifecycle/overview')
-      const list = el('ol')
-      const current = life.stages.findIndex(s => s.code === life.current_stage)
-      life.stages.forEach(({label}, i) => {
-        const item = el('li',label)
-        if (i === current) item.setAttribute('aria-current','step')
-        if (i < current) item.className = 'hub-past'
-        list.append(item)
-      })
-      track.replaceChildren(el('h3',life.current_stage_label),list,el('p',life.stage_explanation))
-    } catch (err) {
-      track.replaceChildren()
-      errorNote(track,err,progress)
-    }
-  }
-  progress()
-  const sources = [
+function homeSources(publicMessage) {
+  return [
     ['文书','progress/documents',r => r.status === 'pending_student' && r.is_current !== false,docs],
     ['交付物','lifecycle/deliverables',r => r.status === 'delivered',deliver],
     ['合同','fees/contracts',r => r.status === 'pending_student' && !r.decision,r => bill(r,true)],
@@ -73,33 +54,6 @@ function overview(root, ctx, inspect, section) {
     ['任务','workspace/tasks?mine=true',r => taskOps(r).length,taskOps],
     ['待办','/api/junqin/todos',r => publicMessage(r) && ['pending','in_progress'].includes(r.status),() => []]
   ]
-  async function pending() {
-    queue.replaceChildren(el('h3','待我处理'),el('p','正在整理事项…'))
-    const items = [], failed = []
-    await Promise.all(sources.map(async ([title,path,include,actions],rank) => {
-      try {
-        const data = await request(path)
-        for (const row of (data.items ?? data).filter(include)) {
-          const due = row.deadline || row.due_at || row.due_time || ''
-          const priority = {urgent:0,high:1,normal:2,low:3}[row.priority] ?? 2
-          items.push({row,title,due,actions,rank,priority})
-        }
-      } catch { failed.push(title) }
-    }))
-    if (!queue.isConnected) return
-    items.sort((a,b) => a.rank-b.rank || a.priority-b.priority || (a.due || '9999').localeCompare(b.due || '9999'))
-    const bar = el('div','','hub-head')
-    bar.append(el('h3','待我处理'),el('span',items.length > 5 ? '优先显示 5 / ' + items.length + ' 项' : items.length + ' 项'))
-    queue.replaceChildren(bar)
-    for (const {row,title,due,actions} of items.slice(0,5)) {
-      queue.append(line(heading(row,title), title + (due ? ' · ' + due.slice(0,10) : ''), b => inspect(b,title,row,actions(row))))
-    }
-    if (failed.length) errorNote(queue,{reason:failed.join('、') + '暂时无法读取。'},pending)
-    else if (!items.length) queue.append(el('p','目前没有需要处理的事项。'))
-  }
-  pending()
-  section('站内通知','/api/junqin/notifications',{rows:data => data.filter(publicMessage)})
-  section('全部待办','/api/junqin/todos',{rows:data => data.filter(publicMessage)})
 }
 
 function applications(section,ctx) {
@@ -174,21 +128,9 @@ function fees(section) {
     ['score','满意度（1 至 5）','rating',true],['comment','反馈','memo']])],name:r => display(r.survey_type)+' · '+r.score+' 分'})
 }
 
-function community(section, request) {
-  const forum = 'life/forum/', posts = forum+'posts', chat = forum+'private/'
-  const postFields = [text('country','国家或地区'),['category','分类',{daily_life:'日常生活',medical:'就医',transport:'交通',emergency:'应急',other:'其他'}],
-    text('title','主题'),memo('content','正文')]
+function inbox(section, request) {
+  const chat = 'life/forum/private/'
   const message = [['content','消息内容','memo',true,'']]
-  const contact = (kind,r) => !r.is_mine && action('私信作者',chat+'contact/'+kind+'/'+r.id,message)
-  section('同学社区',posts,{add:[action('发布帖子',posts,postFields,'POST',{visibility:'public'})],
-    more:async row => {
-      const path = posts+'/'+row.id
-      const post = await request(path)
-      return [post, [post.visibility === 'public' && action('回复帖子',path+'/replies',[['content','回复内容','memo',true,'']]),
-        contact('post',post),post.can_edit && action('编辑帖子',path,postFields,'PUT'),
-        post.can_delete && action('删除帖子',path,[],'DELETE')].filter(Boolean),
-      (post.replies || []).map(r => [r,[contact('reply',r),r.can_delete && action('删除回复',forum+'replies/'+r.id,[],'DELETE')].filter(Boolean)])]
-    }})
   section('私信',chat+'conversations',{more:async row => {
     const path = chat+row.student_id
     const messages = await request(path+'/messages')
@@ -197,7 +139,8 @@ function community(section, request) {
       messages.peer?.can_send !== false && action('发送私信',path+'/messages',message),
       lastReceived && row.unread_count > 0 && action('标为已读',path+'/read',[],'POST',{message_id:lastReceived.id}),
       action('屏蔽对方',chat+'blocks/'+row.student_id,[],'PUT')],
-      messages.items.map(r => [r,[]])]
+      messages.items.map(r => [{content:r.content,create_time:r.create_time,
+        notice:r.warning || (r.is_mine ? '我发送的' : '对方发来的')},[]])]
   }})
   section('私信设置',chat+'settings',{rows:single,name:r => r.enabled?'允许接收私信':'私信已关闭',
     actions:() => [action('调整设置',chat+'settings',[['enabled','允许私信','checkbox'],['anti_harassment','防骚扰','checkbox'],
@@ -219,16 +162,6 @@ export function guides(section, request) {
   section('视频','life/videos')
 }
 function life(section, ctx) {
-  // 学生关怀只投影公开的自助建议与自述，不把内部分析传入抽屉。
-  section('自助关怀','psych/me/overview',{rows:r => [{
-    title:'我的支持建议', last_interaction_time:r.profile?.last_interaction_time,
-    suggestions:r.suggestions,resources:r.resources,notice:r.notice
-  }, ...(r.recent_records || []).map(({self_report,record_date}) => ({title:record_date,self_report}))]})
-  section('关怀偏好','psych/care-preferences',{rows:single,name:r => '关怀频率 · '+display(r.mode),
-    actions:() => [action('修改偏好','psych/care-preferences',[
-      ['mode','频率',{normal:'常规',weekly:'每周',paused:'暂停'}],zone,['quiet_start','免打扰开始时（0 至 23）','hour'],
-      ['quiet_end','免打扰结束时（0 至 23）','hour'],['use_scores','允许参考成绩','checkbox']
-    ],'PUT'),action('跳过今天的关怀','psych/care-preferences',[],'PUT',{skip_today:true})]})
   guides(section,ctx.request)
   section('政策意向','life/interests',{name:r => r.matched_policy_title || r.country || '意向记录',
     actions:r => [
@@ -236,7 +169,6 @@ function life(section, ctx) {
       action('不感兴趣','life/interests/'+r.id+'/decision',[],'POST',{interested:false}),
       action('选择意向国家','life/interests/'+r.id+'/country',[text('country','国家或地区')])
     ]})
-  community(section,ctx.request)
   section('增值服务授权','upsell/consent',{rows:single,name:r => r.consent?'允许推荐':'未开启推荐',
     actions:() => [action('修改授权','upsell/consent',[['consent','同意接收增值服务推荐','checkbox'],['contact_preference','联系偏好']],'PUT')]})
   section('成长推荐','upsell/recommendations',{
@@ -245,27 +177,66 @@ function life(section, ctx) {
     note:d => d.copy, name:r => r.project_name,
     actions:r => [action('登记咨询意向','upsell/leads',[['note','补充说明','memo']],'POST',{interest_type:r.project_name})]
   })
-  section('我的意向','upsell/leads',{add:[action('登记意向','upsell/leads',[text('interest_type','感兴趣的服务'),['intended_country','意向地区'],['note','备注']])]})
+  section('我的意向','upsell/leads',{
+    name:r => [r.intended_country,r.interest_type].filter(Boolean).join(' · '),
+    hint:r => r.progress_label || r.status_label,
+    add:[action('登记意向','upsell/leads',[text('interest_type','感兴趣的服务'),['intended_country','意向地区'],['note','备注']])]})
   section('邀请规则','upsell/referral-program',{rows:single})
   section('同学邀请','upsell/referrals',{add:[action('生成邀请码','upsell/referrals'),
     action('回应邀请','upsell/referrals/respond',[text('code','邀请码'),['consent','同意关联邀请（取消勾选将撤回已有关联）','checkbox']])]})
+}
+
+export function renderAdminHeader(root,props) {
+  const hero = el('div','','sd-hero sp-hero')
+  const home = link('学生首页','#student/overview')
+  hero.append(home,el('h1','行政服务'),el('p',props.page==='leave'?
+    '提交请假申请，查看老师回复和返校销假进度。':'提出咨询、建议或投诉，跟踪处理结果。'))
+  const tabs = el('div','','sp-tabs')
+  for (const [key,name] of props.services) {
+    const tab = link(key==='feedback'?'售后反馈':name,'#student/'+key)
+    tab.className='sp-tab'
+    if(key===props.page) tab.setAttribute('aria-current','page')
+    tabs.append(tab)
+  }
+  root.append(hero,tabs)
+  loadStudentHeader(root,props)
+}
+
+export function loadStudentHeader(root,props) {
+  const ctx={...props,request:client(props)}
+  ctx.refresh=()=>loadHeaderCounts(ctx,homeSources(props.publicMessage),root)
+  ctx.refresh()
 }
 
 export function renderLifecycle(root, props) {
   const labels = {events:'进展记录',tasks:'关联任务',materials:'材料',email_digests:'邮件摘要',communications:'沟通纪要'}
   const ctx = {...props, labels, request:client(props), refresh:() => {
     root.replaceChildren()
-    renderLifecycle(root,props)
+    invalidateHeaderCounts(props.profile)
+    renderLifecycle(root,{...props,group:ctx.group,topic:ctx.topic})
   }}
   const tools = el('div','','hub-tools')
   for (const [key,title] of props.links) {
     if (props.page === 'overview' || props.page === ({scores:'academic',leave:'academic',feedback:'life',progress:'applications'})[key]) {
-      tools.append(link(title,'#student/'+key))
+      tools.append(link(key==='feedback'?'售后反馈':title,'#student/'+key))
     }
   }
-  if (tools.childElementCount) root.append(tools)
   const {section,inspect} = hub(root,ctx)
-  if (ctx.page === 'overview') return overview(root,ctx,inspect,section)
+  if (ctx.page === 'overview') {
+    if(tools.childElementCount) root.append(tools)
+    return renderHome(root,ctx,inspect,homeSources(ctx.publicMessage))
+  }
+  ctx.layout=pageLayout(root,ctx,tools)
+  loadHeaderCounts(ctx,homeSources(ctx.publicMessage),ctx.layout.main)
+  ctx.decorate=decorateRow
+  if (ctx.page === 'care') return renderCare(ctx,zones)
+  if (ctx.page === 'forum') {
+    renderCircle(ctx.layout.main,ctx,inspect)
+    inbox(section,ctx.request)
+    return
+  }
+  if(ctx.page==='life') section('行前清单','lifecycle/predeparture',{actions:r=>['pending','in_progress'].includes(r.status)?
+    [action('完成录取关联事项','workspace/predeparture/'+r.id+'/complete')]:[]})
   ;({applications,academic,fees,life})[ctx.page](section,ctx)
 }
 

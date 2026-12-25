@@ -101,16 +101,42 @@ export function renderMarkdown(text) {
 }
 
 export function actionRoute(url) {
-  const match = typeof url === 'string' && /^(?:\/qimei\/\?view=|#student\/)(academic|progress|leave|feedback|scores)$/.exec(url)
+  const match = typeof url === 'string' && /^(?:\/qimei\/\?view=|#student\/)(academic|progress|leave|feedback|scores|forum|fees|overview|applications)$/.exec(url)
   return match ? '#student/' + match[1] : null
 }
 
 const values = value => Array.isArray(value) ? value : value == null ? [] : [value]
-function card(parent, key, fields, sources, label) {
+// 只比较完整的一句或列表项，数字和条件不同的建议必须保留。
+const canonical = text => text.normalize('NFKC').replace(/^\s*(?:[-*]\s+|[·•]|\d+(?:\.(?!\d)|[)、]))\s*/, '')
+  .replace(/\*\*([^*]+)\*\*/g, '$1').replace(/\s+/g, '').replace(/[。!?;.,，]+$/, '')
+
+export function replyText(row) {
+  const text = display(row.reply).replace(/(?:🔗\s*对应页面：)?\/qimei\/\?view=\w+/g, '').trim()
+  if (row.transaction || row.pending || /emergency|handover/.test(row.intent) || /(?:\x60{3}|~~~|^\s*\|)/m.test(text)) return text
+  const blocks = text.split(/\n{2,}/)
+  return blocks.filter((block,i) => block !== blocks[i-1]).map(block => {
+    const lines = block.split('\n')
+    const suggestions = /建议|推荐|可以尝试/.test(block)
+    return lines.filter((line,i) => {
+      if (!i || !line.trim()) return true
+      if (suggestions && /^\s*(?:[-*·•]|\d+[.)、])/.test(line)) return canonical(line) !== canonical(lines[i-1])
+      return line !== lines[i-1]
+    }).join('\n')
+  }).join('\n\n')
+}
+
+function card(parent, key, fields, sources, label, body = '') {
+  const seen = new Set(body.split(/\n|[。！？；]/).map(canonical))
+
   const rows = sources.flatMap(values).map(item => {
     if (!item || typeof item !== 'object') return display(item)
     return [...new Set(fields.map(f => display(item[f])).filter(Boolean))].join(' · ')
-  }).filter(Boolean)
+  }).filter(row => {
+    const fingerprint = key === 'care' ? canonical(row) : row
+    if (!fingerprint || seen.has(fingerprint)) return false
+    seen.add(fingerprint)
+    return true
+  })
   if (!rows.length) return
   const box = element('div', 'bt-card bt-' + key)
   const list = element(key === 'progress' ? 'ol' : 'ul')
@@ -119,7 +145,7 @@ function card(parent, key, fields, sources, label) {
   parent.append(box)
 }
 
-export function renderCards(parent, msg, { pages, label, control, fill, t }) {
+export function renderCards(parent, msg, { pages, label, control, fill, t, onEventSignup }) {
   const { intent = '', data = {} } = msg
   const care = /psych|emotion|handover|emergency/.test(intent) || msg.notice || data?.notice
   const links = new Set()
@@ -127,7 +153,7 @@ export function renderCards(parent, msg, { pages, label, control, fill, t }) {
   if (care || msg.suggestions?.length || data?.suggestions?.length || msg.resources?.length || data?.resources?.length) {
     card(parent, 'care', ['title', 'name', 'desc', 'description', 'text', 'content'],
       [msg.suggestions?.length ? msg.suggestions : data?.suggestions,
-        msg.resources?.length ? msg.resources : data?.resources, msg.notice || data?.notice], label)
+        msg.resources?.length ? msg.resources : data?.resources, msg.notice || data?.notice], label, display(msg.reply))
   }
   function business(d, kind) {
     if (!d) return
@@ -137,11 +163,29 @@ export function renderCards(parent, msg, { pages, label, control, fill, t }) {
       [d.progress, d.applications, d.stages, progress ? d.items : null], label)
     card(parent, 'schedule', ['title', 'name', 'exam_name', 'deadline', 'exam_date', 'date', 'time',
       'local_time', 'timezone', 'due_date', 'status_label'],
-      [d.deadlines, d.tasks, d.reminders, d.events, /academic|exam|reminder/.test(kind) ? d.items : null], label)
+      [d.deadlines, d.tasks, d.reminders, kind === 'event_query' ? null : d.events, /academic|exam|reminder/.test(kind) ? d.items : null], label)
     card(parent, 'materials', ['name', 'title', 'status_label', 'status', 'deadline'], [d.materials], label)
     card(parent, 'document', ['title', 'name', 'preview', 'content', 'text'], [d.document], label)
     card(parent, 'fees', ['name', 'title', 'item', 'amount', 'currency', 'due_date'], [d.fees, d.charges], label)
-    card(parent, 'forum', ['title', 'nickname', 'summary', 'country'], [d.forum_recommendations], label)
+    if (pages.includes('forum')) {
+      const seen = new Set()
+      const list = element('ul')
+      for (const post of values(d.forum_recommendations)) {
+        if (post?.visibility !== 'public' || (post.status && post.status !== 'open') || post.is_mine ||
+            !Number.isSafeInteger(post.id) || post.id < 1 || seen.has(post.id) || !display(post.title)) continue
+        seen.add(post.id)
+        const entry = element('li')
+        const anchor = element('a', '', display(post.title))
+        anchor.href = '#student/forum/' + post.id
+        entry.append(anchor)
+        list.append(entry)
+      }
+      if (list.childElementCount) {
+        const box = element('div', 'bt-card bt-forum')
+        box.append(label('forum'), list)
+        parent.append(box)
+      }
+    }
   }
   if (!care) {
     business(data, intent)
@@ -156,14 +200,36 @@ export function renderCards(parent, msg, { pages, label, control, fill, t }) {
     if (/投诉|\bcomplaint\b/i.test(query)) links.add('feedback')
     for (const action of values(msg.actions)) {
       const route = actionRoute(action?.url)
-      if (route) links.add(route.split('/')[1])
+      if (route) {
+        if (route !== '#student/forum' || !data?.forum_recommendations?.length) links.add(route.split('/')[1])
+      }
       else if (/^\/qimei\/\?view=(life|upsell)$/.test(action?.url)) prompts.add(action.url.split('=')[1])
     }
   }
   const actions = element('div', 'bt-links')
+  if (intent === 'project_query' && !care) {
+    const projects = element('a', '', '查看官网项目')
+    projects.href = '#projects'
+    actions.append(projects)
+  }
+  if (intent === 'event_query' && !care) {
+    if (onEventSignup && Array.isArray(data?.events)) {
+      data.events.slice(0, 5).forEach((event, index) => {
+        if (event?.registration_open !== true || !Number.isSafeInteger(event.id) || event.id <= 0) return
+        const action = event.is_full ? '申请候补' : '报名'
+        const button = element('button', '', action + (data.events.length > 1 ? '第' + (index + 1) + '场' : ''))
+        button.type = 'button'
+        button.onclick = () => onEventSignup(event.id)
+        actions.append(button)
+      })
+    }
+    const events = element('a', '', '查看活动与报名')
+    events.href = '#events'
+    actions.append(events)
+  }
   for (const key of links) {
     if (!pages.includes(key)) continue
-    const a = label(key, 'a')
+    const a = key === 'applications' ? element('a', '', '申请与文书') : label(key, 'a')
     a.href = '#student/' + key
     actions.append(a)
   }

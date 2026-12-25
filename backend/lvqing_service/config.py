@@ -43,6 +43,10 @@ def get_dify_settings(api_key_name: str = "DIFY_APP_API_KEY") -> DifySettings:
         raise ValueError("DIFY_API_TIMEOUT_SECONDS must be positive")
     if not api_key or not base_url:
         raise ValueError("Dify API settings are incomplete")
+    try:
+        api_key.encode("ascii")
+    except UnicodeEncodeError as exc:
+        raise ValueError("DIFY_APP_API_KEY must contain ASCII characters only") from exc
     return DifySettings(api_key=api_key, base_url=base_url, timeout_seconds=timeout)
 
 
@@ -101,6 +105,26 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+def _strict_env_int(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+
+
+def _strict_env_float(name: str, default: float) -> float:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a number") from exc
+
+
 @dataclass
 class Settings:
     """运行期配置。测试可直接构造 Settings(...) 覆盖。"""
@@ -120,6 +144,9 @@ class Settings:
     zenan_base_url: str = "http://127.0.0.1:8002"
     wenhao_base_url: str = "http://127.0.0.1:8004"
     junjie_base_url: str = "http://127.0.0.1:8005"
+    audit_service_token: str = ""
+    junjie_audit_operator_id: int = 0
+    wenhao_service_key: str = ""
     dify_base_url: str = ""
     external_timeout_seconds: float = 5.0
 
@@ -171,6 +198,26 @@ class Settings:
         }
     )
 
+    def validate_monitor_settings(self) -> None:
+        if not math.isfinite(self.alert_error_rate) or not (
+            0 <= self.alert_error_rate <= 1
+        ):
+            raise ValueError("ALERT_ERROR_RATE must be between 0 and 1")
+        if self.alert_min_requests < 1:
+            raise ValueError("ALERT_MIN_REQUESTS must be at least 1")
+        if not math.isfinite(self.alert_p95_latency_ms) or (
+            self.alert_p95_latency_ms <= 0
+        ):
+            raise ValueError("ALERT_P95_LATENCY_MS must be positive")
+        if not math.isfinite(self.alert_llm_failure_rate) or not (
+            0 <= self.alert_llm_failure_rate <= 1
+        ):
+            raise ValueError("ALERT_LLM_FAILURE_RATE must be between 0 and 1")
+        if self.alert_llm_min_calls < 1:
+            raise ValueError("ALERT_LLM_MIN_CALLS must be at least 1")
+        if self.alert_cooldown_seconds < 0:
+            raise ValueError("ALERT_COOLDOWN_SECONDS cannot be negative")
+
     @classmethod
     def from_env(cls, env_file: Optional[Path] = None) -> "Settings":
         if env_file is not None:
@@ -187,10 +234,28 @@ class Settings:
         s.zenan_base_url = os.getenv("ZENAN_BASE_URL", "http://127.0.0.1:8002")
         s.wenhao_base_url = os.getenv("WENHAO_BASE_URL", "http://127.0.0.1:8004")
         s.junjie_base_url = os.getenv("JUNJIE_BASE_URL", "http://127.0.0.1:8005")
+        s.audit_service_token = os.getenv("AUDIT_SERVICE_TOKEN", "").strip()
+        s.junjie_audit_operator_id = _env_int("JUNJIE_AUDIT_OPERATOR_ID", 0)
+        s.wenhao_service_key = os.getenv("WENHAO_SERVICE_KEY", "")
         s.dify_base_url = os.getenv("DIFY_BASE_URL", "")
         s.mock_llm = _env_bool("MOCK_LLM", False)
         s.llm_timeout_seconds = _env_float("LLM_TIMEOUT_SECONDS", 15.0)
         s.llm_rate_limit_per_minute = _env_int("LLM_RATE_LIMIT_PER_MINUTE", 60)
+        s.alert_error_rate = _strict_env_float("ALERT_ERROR_RATE", s.alert_error_rate)
+        s.alert_min_requests = _strict_env_int("ALERT_MIN_REQUESTS", s.alert_min_requests)
+        s.alert_p95_latency_ms = _strict_env_float(
+            "ALERT_P95_LATENCY_MS", s.alert_p95_latency_ms
+        )
+        s.alert_llm_failure_rate = _strict_env_float(
+            "ALERT_LLM_FAILURE_RATE", s.alert_llm_failure_rate
+        )
+        s.alert_llm_min_calls = _strict_env_int(
+            "ALERT_LLM_MIN_CALLS", s.alert_llm_min_calls
+        )
+        s.alert_cooldown_seconds = _strict_env_int(
+            "ALERT_COOLDOWN_SECONDS", s.alert_cooldown_seconds
+        )
+        s.validate_monitor_settings()
         s.human_online_hours = os.getenv("HUMAN_ONLINE_HOURS", "工作日 9:00-18:00")
         s.knowledge_default_effective_date = os.getenv(
             "KNOWLEDGE_EFFECTIVE_DATE", "未核验"

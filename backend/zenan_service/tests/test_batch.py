@@ -127,6 +127,55 @@ def test_excel_upload_creates_job_per_row(env):
     assert data["params"]["source"] == "excel"
 
 
+def test_excel_missing_required_fields_goes_to_failed_list(env):
+    """ZN-10：缺姓名或缺联系方式的行判失败并进失败清单，不影响同批正常行。"""
+    entry = env()
+    client = entry["client"]
+    csv_content = (
+        "姓名,手机号,意向国家\n"
+        "周雨桐,13800009901,新加坡\n"
+        ",13800009902,德国\n"
+        "林二,,英国\n"
+        "王五,13800009903,德国\n"
+    )
+    resp = client.post(
+        "/api/zenan/batch/jobs/excel",
+        files={"file": ("zn10.csv", csv_content.encode("utf-8-sig"), "text/csv")},
+        data={"run_async": "false"},
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["status"] == "partial_success"
+    assert (data["total"], data["succeeded"], data["failed"]) == (4, 2, 2)
+    failed = [item for item in data["items"] if item["status"] == "failed"]
+    assert len(failed) == 2
+    assert all("缺少必填字段" in item["error_message"] for item in failed)
+
+    # 失败清单可查看、可导出，序号按原表行号
+    job_id = data["job_id"]
+    failed_view = client.get(f"/api/zenan/batch/jobs/{job_id}/failed-items")
+    assert failed_view.status_code == 200
+    assert failed_view.json()["data"]["total"] == 2
+    export = client.get(f"/api/zenan/batch/jobs/{job_id}/failures/export")
+    assert export.status_code == 200
+    assert export.headers["x-batch-failed-count"] == "2"
+
+    # 只重试失败条目：失败项 attempts 递增，成功项不重复生成
+    retry = client.post(
+        f"/api/zenan/batch/jobs/{job_id}/retry",
+        json={"run_async": False},
+    )
+    assert retry.status_code == 200, retry.text
+    after = retry.json()["data"]
+    assert after["failed"] == 2
+    assert all(
+        item["attempts"] == 2 for item in after["items"] if item["status"] == "failed"
+    )
+    assert all(
+        item["attempts"] == 1 for item in after["items"] if item["status"] == "success"
+    )
+
+
 def test_files_upload_with_one_bad_pdf_is_isolated(env):
     entry = env()
     client = entry["client"]

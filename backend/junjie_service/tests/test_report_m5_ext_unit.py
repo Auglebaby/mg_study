@@ -23,7 +23,7 @@ from services.report_inputs_ext import (
     _weekly_report_item,
     require_ext_input_access,
 )
-from services.report_permissions import Actor
+from services.report_permissions import Actor, visible_dashboard_types
 from services.report_registry import (
     REGISTRY,
     REGISTRY_SCHEMA_VERSION,
@@ -319,14 +319,27 @@ class DashboardSchemaTests(unittest.TestCase):
         admin = actor()
         manager = actor(id=2, real_name="张经理", user_type="employee", role_code="manager", department="市场部")
         leader = actor(id=12, real_name="杨老师", user_type="employee", role_code="team_leader", department="学生心理关怀中心")
+        employee = actor(id=4, real_name="陈顾问", user_type="employee", role_code="employee", department="双元制与新加坡项目组")
         _require_admin(admin)
         with self.assertRaises(ReportServiceError):
             _require_admin(manager)
-        _require_view(manager, "weekly_summary")
+        for report_type in ("customer_ops", "weekly_summary", "complaint_weekly", "psych_weekly"):
+            _require_view(admin, report_type)
+        for report_type in ("customer_ops", "weekly_summary", "complaint_weekly"):
+            _require_view(manager, report_type)
         with self.assertRaises(ReportServiceError):
             _require_view(manager, "psych_weekly")
-        with self.assertRaises(ReportServiceError):
-            _require_view(leader, "psych_weekly")
+        # 非管理角色只读聚合员工看板；即使心理班主任也不能通过共享路径读敏感看板。
+        self.assertEqual(visible_dashboard_types(employee), {"weekly_summary"})
+        self.assertEqual(visible_dashboard_types(leader), {"weekly_summary"})
+        for actor_item in (manager, employee, leader):
+            with self.assertRaises(ReportServiceError):
+                _require_view(actor_item, "psych_weekly")
+        for actor_item in (employee, leader):
+            _require_view(actor_item, "weekly_summary")
+            for report_type in ("customer_ops", "complaint_weekly", "psych_weekly"):
+                with self.assertRaises(ReportServiceError):
+                    _require_view(actor_item, report_type)
 
 
 if __name__ == "__main__":

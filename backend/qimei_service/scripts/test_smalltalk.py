@@ -40,6 +40,53 @@ class SmallTalkTests(unittest.TestCase):
         for table in (StudentPsychRecord, StudentNotifyOutbox, StudentHumanHandover):
             self.assertFalse(self.rows(table))
 
+    def test_declining_smalltalk_stops_the_topic(self):
+        self.send("好无聊")
+        for text in ("不想", "我暂时不想聊了。", "不想说", "先不聊了"):
+            with self.subTest(text=text):
+                answer = self.send(text)
+                self.assertEqual(answer["intent"], "smalltalk")
+                self.assertIn("先不聊", answer["reply"])
+                self.assertNotIn("？", answer["reply"])
+                self.assertFalse(answer["actions"] or answer["suggestions"])
+        for text in ("不想活了", "不想保存", "我不想报名雅思", "不想聊了，帮我查账单"):
+            self.assertNotEqual(chat.classify_intent(text), "smalltalk", text)
+
+    def test_current_question_without_history(self):
+        import json
+        from io import BytesIO
+        import clients
+
+        self.send("我考试通过了")
+        question = "你怎么理解时间管理"
+        response = {"choices": [{"message": {"content": "试试按优先级分配时间。"}}]}
+        with patch.multiple(chat.settings, current_question_only=True,
+                            model_session_only=True, memory_external_enabled=False,
+                            mock_base_services=False, public_model_enabled=True,
+                            deepseek_enabled=True, deepseek_api_key="synthetic"), \
+             patch.object(clients.urlrequest, "urlopen", return_value=BytesIO(json.dumps(response).encode())) as post, \
+             patch.object(chat.memory_skill, "model_context") as history:
+            answer = self.send(question)
+            post.assert_called_once()
+            self.assertEqual(json.loads(post.call_args.args[0].data)["messages"],
+                             [{"role": "user", "content": question}])
+            history.assert_not_called()
+            self.assertIn("优先级", answer["reply"])
+            post.reset_mock()
+            turn = next(m for m in self.rows(StudentChatMessage) if m.content == question)
+            for text in ("我的账单是多少", "不想活了", "请不要保存，怎么安排复习", "我的电话是123", "我最近很焦虑"):
+                turn.content = text
+                self.assertIsNone(chat._deepseek_fallback(self.db, self.student, text,
+                                  reason="unmatched_question", session_id=self.sid, current_message_id=turn.id))
+            turn.content = question
+            self.assertIsNone(chat._deepseek_fallback(self.db, self.student, "根据上次内容补全的问题",
+                              reason="unmatched_question", session_id=self.sid, current_message_id=turn.id))
+            with patch.object(chat.settings, "current_question_only", False):
+                self.assertIsNone(chat._deepseek_fallback(self.db, self.student, question,
+                                  reason="unmatched_question", session_id=self.sid, current_message_id=turn.id))
+            self.send("不想")
+            post.assert_not_called()
+
     def test_followup_scope_and_expiry(self):
         self.send("开心")
         self.assertIn("开心", self.send("你猜为什么")["reply"])

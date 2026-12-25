@@ -6,6 +6,7 @@
  * ============================================================ */
 const P = '/api/qimei';
 const API_ROOT = (() => {
+  if (wecomEntry) return '';
   const q = new URLSearchParams(location.search).get('api');
   if (q) return q.replace(/\/+$/, '');
   if (location.protocol === 'http:' || location.protocol === 'https:') return '';
@@ -13,6 +14,7 @@ const API_ROOT = (() => {
 })();
 
 const state = {
+  sharedToken: null,
   token: null,
   user: null,
   meta: null,
@@ -28,7 +30,7 @@ const state = {
   staffList: null,
   guardianChildId: null,
   academicFilter: { student_id: '' },
-  life: { init: false, country: '', category: '', keyword: '', forum: { country: '', category: '', keyword: '', mine: false, items: [], total: 0 }, forumCountries: [] },
+  life: { init: false, country: '', category: '', keyword: '', knowledgeItems: [], forum: { country: '', category: '', keyword: '', mine: false, items: [], total: 0 }, forumCountries: [] },
   chat: { sessionId: null, sessions: [], sending: false, language: '', langData: null },
   memory: { status: 'active' },
   upsellRecs: [],
@@ -193,10 +195,12 @@ function syncViewToUrl(view) {
  * ============================================================ */
 async function api(method, path, body) {
   const headers = { 'Content-Type': 'application/json' };
-  if (state.token) headers['Authorization'] = 'Bearer ' + state.token;
+  if (state.sharedToken) headers['X-Session-Token'] = state.sharedToken;
+  else if (state.token) headers['Authorization'] = 'Bearer ' + state.token;
   let res;
   try {
     res = await fetch(API_ROOT + P + path, {
+      redirect: 'error', cache: 'no-store',
       method,
       headers,
       body: body !== undefined && body !== null ? JSON.stringify(body) : undefined,
@@ -208,7 +212,7 @@ async function api(method, path, body) {
   try { payload = await res.json(); } catch (e) { /* ignore */ }
   if (!payload || payload.code !== 0) {
     const msg = (payload && payload.message) || ('请求失败（HTTP ' + res.status + '）');
-    if (res.status === 401 && state.token) {
+    if (res.status === 401 && (state.token || state.sharedToken)) {
       doLogout();
       throw new Error('登录已失效，请重新登录');
     }
@@ -264,18 +268,23 @@ async function loginUser(username) {
 }
 
 function doLogout() {
+  state.sharedToken = null;
   state.token = null;
   state.user = null;
   state.students = null;
   state.upsellStudents = null;
   state.chat = { sessionId: null, sessions: [], sending: false };
-  localStorage.removeItem('qimei_token');
+  if (!wecomEntry) localStorage.removeItem('qimei_token');
   const app = document.getElementById('appView');
   const login = document.getElementById('loginView');
   if (app) app.style.display = 'none';
   if (login) login.style.display = 'flex';
   const modal = document.getElementById('modal');
   if (modal) { modal.classList.remove('show'); modal.innerHTML = ''; }
+  if (wecomEntry) {
+    mainEl().replaceChildren();
+    wecomStatus('会话已结束，请从企业微信重新打开。');
+  }
 }
 
 function showLogin() {
@@ -335,6 +344,7 @@ function enterApp() {
 }
 
 const VIEWS = {
+  inbox: viewWecomInbox,
   chat: viewChat,
   memory: viewMemories,
   psych: viewPsych,
@@ -1327,6 +1337,9 @@ async function viewAcademic() {
       <div class="stat-card"><span class="stat-label">已逾期</span><span class="stat-num red">${summary.overdue ?? 0}</span></div>
     </div>`;
 
+  if (state.sharedToken && isStudent()) {
+    html += '<section class="card wecom-inbox" id="wxSchedule">正在加载提醒和考试申请…</section>';
+  }
   if (staff) {
     html += `
       <div class="section-title">考务节点管理</div>
@@ -1389,6 +1402,8 @@ async function viewAcademic() {
 
   mainEl().innerHTML = html;
 
+  const schedule = document.getElementById('wxSchedule');
+  if (schedule) loadStudentSchedule(schedule);
   bind(document, '[data-dl-status]', 'click', async (el) => {
     const id = el.dataset.dlStatus;
     const target = el.dataset.target;
@@ -1900,6 +1915,83 @@ async function viewGuardian() {
 /* ============================================================
  * 模块六：生活支持
  * ============================================================ */
+function lifeTelHref(number) {
+  const first = String(number || '').split(/[^0-9+]+/).find((x) => x);
+  return first ? `tel:${first}` : '#';
+}
+
+function openLifeKnowledgeDetail(k) {
+  const category = k.category_label || k.category || '';
+  openModal(k.title || '生活知识', `
+    <div class="row" style="margin-bottom:8px">
+      <span class="badge badge-gray">${esc(k.country || '')}</span>
+      ${category ? `<span class="badge badge-blue">${esc(category)}</span>` : ''}
+    </div>
+    <div class="life-detail-content">${esc(k.content || '').replace(/\n/g, '<br>')}</div>
+    <div class="notice">更新时间：${esc(fmt(k.update_time))}</div>`);
+}
+
+async function viewLifeStudent(countries) {
+  const catLabels = metaLabels('life_category');
+  mainEl().innerHTML = `
+    <div class="life-hero card">
+      <div class="section-head">
+        <div>
+          <h2>海外生活支持</h2>
+          <div class="muted small">紧急求助与生活知识</div>
+        </div>
+        <span class="badge badge-green">安全第一</span>
+      </div>
+    </div>
+    <div id="lifeEmergency"></div>
+    <section class="life-panel" id="lifePanelKnowledge">
+      <div class="card life-filter-card">
+        <div class="life-filter-row">
+          <label class="field life-field-country"><span>国家 / 地区</span>
+            <select id="lifeCountry" class="input-sm">
+              <option value="">全部国家</option>
+              ${countries.map((c) => `<option value="${esc(c)}" ${c === state.life.country ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+            </select>
+          </label>
+          <label class="field life-field-search"><span>搜索生活知识</span>
+            <div class="life-search-box">
+              <input id="lifeKeyword" class="input-sm" type="text" placeholder="搜索医疗、交通、租房…" value="${esc(state.life.keyword)}">
+              <button class="btn small primary" id="lifeSearchBtn">搜索</button>
+            </div>
+          </label>
+        </div>
+        <div class="chips" id="lifeCats">
+          <button class="chip ${state.life.category === '' ? 'active' : ''}" data-cat="">全部</button>
+          ${Object.entries(catLabels).map(([k, v]) => `<button class="chip ${state.life.category === k ? 'active' : ''}" data-cat="${k}">${esc(v)}</button>`).join('')}
+        </div>
+        <div class="life-result-line muted small" id="lifeResultCount"></div>
+      </div>
+      <div id="lifeList"></div>
+    </section>
+    `;
+
+  const countrySel = document.getElementById('lifeCountry');
+  if (countrySel) countrySel.addEventListener('change', () => {
+    state.life.country = countrySel.value;
+    refreshLifeResults();
+  });
+  const searchBtn = document.getElementById('lifeSearchBtn');
+  const keywordInput = document.getElementById('lifeKeyword');
+  const doSearch = () => {
+    state.life.keyword = keywordInput ? keywordInput.value.trim() : '';
+    refreshLifeResults();
+  };
+  if (searchBtn) searchBtn.addEventListener('click', doSearch);
+  if (keywordInput) keywordInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearch(); });
+  bind(mainEl(), '#lifeCats [data-cat]', 'click', (el) => {
+    state.life.category = el.dataset.cat;
+    $$('#lifeCats .chip').forEach((c) => c.classList.toggle('active', c.dataset.cat === state.life.category));
+    refreshLifeResults();
+  });
+
+  await refreshLifeResults();
+}
+
 async function viewLife() {
   const countryData = await api('GET', '/life/countries');
   const countries = countryData.items || [];
@@ -1908,6 +2000,7 @@ async function viewLife() {
     const stuCountry = state.user && state.user.student && state.user.student.abroad_country;
     if (stuCountry && countries.includes(stuCountry)) state.life.country = stuCountry;
   }
+  if (isStudent()) return viewLifeStudent(countries);
   const catLabels = metaLabels('life_category');
   const manage = isTeacher();
 
@@ -2095,7 +2188,7 @@ function renderForumList() {
           <span class="badge badge-blue">${esc(p.category_label || p.category)}</span>
           <span class="badge ${p.visibility === 'public' ? 'badge-green' : 'badge-orange'}">${p.visibility === 'public' ? '所有人可见' : '仅自己可见'}</span>
         </div>
-        ${p.is_mine ? `<div class="row" style="gap:6px"><button class="btn small" data-forum-edit="${p.id}">编辑</button><button class="btn small danger" data-forum-del="${p.id}">删除</button></div>` : ''}
+        ${(p.can_edit || p.can_delete) ? `<div class="row" style="gap:6px">${p.can_edit ? `<button class="btn small" data-forum-edit="${p.id}">编辑</button>` : ''}${p.can_delete ? `<button class="btn small danger" data-forum-del="${p.id}">删除</button>` : ''}</div>` : ''}
       </div>
       <div class="forum-meta muted small">${forumAvatar(p, 'post')} ${p.is_mine ? '' : esc(p.nickname || '社区同学')} · ${esc(forumTime(p.update_time || p.create_time))}</div>
       <div class="forum-content" data-forum-body="${p.id}">${esc(p.content).replace(/\n/g, '<br>')}</div>
@@ -2414,43 +2507,71 @@ async function refreshLifeResults() {
   if (lf.keyword) qs.set('keyword', lf.keyword);
   const q = qs.toString() ? '?' + qs.toString() : '';
   const emQs = lf.country ? '?country=' + encodeURIComponent(lf.country) : '';
-  const [em, list] = await Promise.all([
+  const [emResult, listResult] = await Promise.allSettled([
     api('GET', '/life/emergency' + emQs),
     api('GET', '/life/knowledge' + q),
   ]);
+  const em = emResult.status === 'fulfilled' ? emResult.value : null;
+  const list = listResult.status === 'fulfilled' ? listResult.value : null;
   const emBox = document.getElementById('lifeEmergency');
   if (emBox) {
-    const numbers = em.emergency_numbers || [];
-    const emItems = em.items || [];
-    emBox.innerHTML = `
-      <div class="card" style="border-left:4px solid var(--red)">
-        <h2>紧急求助信息${em.country ? ' · ' + esc(em.country) : ''}</h2>
-        ${numbers.length ? `<div class="table-wrap"><table><thead><tr><th>机构 / 类型</th><th>电话</th></tr></thead><tbody>${numbers.map((n) => `<tr><td>${esc(n.name)}</td><td><span class="r-phone">${esc(n.number)}</span></td></tr>`).join('')}</tbody></table></div>` : ''}
-        ${emItems.length ? `<div class="stack" style="margin-top:8px">${emItems.map((k) => `<div><b>${esc(k.title)}</b><div class="muted small" style="white-space:pre-wrap">${esc(k.content)}</div></div>`).join('')}</div>` : ''}
-        <div class="notice">${esc(em.disclaimer || '')}</div>
-      </div>`;
+    if (!em) {
+      emBox.innerHTML = `<div class="card life-emergency-card"><div class="alert-box warn">紧急求助信息加载失败，请稍后重试或直接联系当地紧急服务。</div></div>`;
+    } else {
+      const numbers = em.emergency_numbers || [];
+      const emItems = em.items || [];
+      emBox.innerHTML = `
+        <div class="card life-emergency-card">
+          <div class="life-emergency-head">
+            <div><h2>紧急求助信息${em.country ? ' · ' + esc(em.country) : ''}</h2>
+              <div class="muted small">遇到危险或紧急情况，请先拨打当地紧急电话</div></div>
+            <span class="badge badge-red">首屏常驻</span>
+          </div>
+          ${numbers.length ? `<div class="life-emergency-grid">${numbers.map((n) => `<a class="life-emergency-number" href="${esc(lifeTelHref(n.number))}"><span>${esc(n.name)}</span><strong>${esc(n.number)}</strong></a>`).join('')}</div>` : `<div class="muted small">暂未收录该国紧急电话，请查询当地官方渠道。</div>`}
+          ${emItems.length ? `<details class="life-emergency-details"><summary>查看应急说明</summary><div class="stack" style="margin-top:8px">${emItems.map((k) => `<div><b>${esc(k.title)}</b><div class="muted small" style="white-space:pre-wrap">${esc(k.content)}</div></div>`).join('')}</div></details>` : ''}
+          <div class="notice">${esc(em.disclaimer || '')}</div>
+        </div>`;
+    }
   }
   const listBox = document.getElementById('lifeList');
   if (listBox) {
-    const items = Array.isArray(list) ? list : [];
-    const manage = isTeacher();
-    listBox.innerHTML = items.length ? items.map((k) => `
-      <div class="item-card">
-        <div class="item-head">
-          <div><span class="item-title">${esc(k.title)}</span> <span class="badge badge-gray">${esc(k.country)}</span> <span class="badge badge-blue">${esc(k.category_label || k.category)}</span></div>
-          ${manage ? `<button class="btn small danger" data-life-del="${k.id}">删除</button>` : ''}
-        </div>
-        <div style="white-space:pre-wrap">${esc(k.content)}</div>
-        <div class="muted small" style="margin-top:6px">更新：${fmt(k.update_time)}</div>
-      </div>`).join('') : `<div class="card">${emptyHtml('未找到相关生活知识，换个国家或关键词试试')}</div>`;
-    bind(listBox, '[data-life-del]', 'click', async (el) => {
-      if (!confirm('确认删除该知识条目吗？（软删除，可不展示）')) return;
-      try {
-        await api('DELETE', `/life/knowledge/${el.dataset.lifeDel}`);
-        toast('已删除', 'ok');
-        refreshLifeResults();
-      } catch (e) { toast(e.message, 'error'); }
-    });
+    if (list === null) {
+      listBox.innerHTML = `<div class="card">${emptyHtml('生活知识加载失败，请稍后重试')}</div>`;
+    } else {
+      const items = Array.isArray(list) ? list : (list.items || []);
+      lf.knowledgeItems = items;
+      const countEl = document.getElementById('lifeResultCount');
+      if (countEl) countEl.textContent = `共 ${items.length} 条知识`;
+      const manage = isTeacher();
+      listBox.innerHTML = items.length ? items.map((k) => {
+        const content = String(k.content || '');
+        const excerpt = content.length > 160 ? content.slice(0, 160) + '…' : content;
+        return `
+        <div class="item-card life-knowledge-card">
+          <div class="item-head">
+            <div><span class="item-title">${esc(k.title)}</span> <span class="badge badge-gray">${esc(k.country)}</span> <span class="badge badge-blue">${esc(k.category_label || k.category)}</span></div>
+            ${manage ? `<button class="btn small danger" data-life-del="${k.id}">删除</button>` : ''}
+          </div>
+          <div class="life-knowledge-excerpt">${esc(excerpt).replace(/\n/g, '<br>')}</div>
+          <div class="row life-knowledge-foot">
+            <span class="muted small">更新：${fmt(k.update_time)}</span>
+            <button class="btn small" data-life-view="${k.id}">查看详情 →</button>
+          </div>
+        </div>`;
+      }).join('') : `<div class="card">${emptyHtml('未找到相关生活知识，换个国家或关键词试试')}</div>`;
+      bind(listBox, '[data-life-view]', 'click', (el) => {
+        const item = (state.life.knowledgeItems || []).find((x) => String(x.id) === String(el.dataset.lifeView));
+        if (item) openLifeKnowledgeDetail(item);
+      });
+      bind(listBox, '[data-life-del]', 'click', async (el) => {
+        if (!confirm('确认删除该知识条目吗？（软删除，可不展示）')) return;
+        try {
+          await api('DELETE', `/life/knowledge/${el.dataset.lifeDel}`);
+          toast('已删除', 'ok');
+          refreshLifeResults();
+        } catch (e) { toast(e.message, 'error'); }
+      });
+    }
   }
 }
 
@@ -2643,7 +2764,7 @@ async function viewUpsellStaff() {
   state.upsellStudents = students;
 
   let html = `
-    <div class="section-title">增值线索（CRM 对接：等待 zenan 提供接口，当前为 Mock 等待态）</div>
+    <div class="section-title">升学咨询 · CRM 跟进</div>
     <div class="card">
       ${leadItems.length ? `
         <div class="table-wrap"><table>
@@ -2657,7 +2778,9 @@ async function viewUpsellStaff() {
               <td><span class="badge ${l.status === 'pushed' ? 'badge-green' : l.status === 'opted_out' ? 'badge-gray' : l.status === 'push_failed' ? 'badge-red' : 'badge-orange'}">${esc(l.status_label || l.status)}</span></td>
               <td class="small">${esc(l.push_response || '—')}</td>
               <td>${fmt(l.create_time)}</td>
-              <td><button class="btn small primary" data-lead-push="${l.id}">推送 CRM</button></td>
+              <td>${['waiting_api','pending_push','push_failed','push_unknown'].includes(l.status)
+                ? `<button class="btn small primary" data-lead-push="${l.id}">${l.status === 'push_unknown' ? '核实原申请' : '预览线索'}</button>`
+                : esc(l.zenan_lead_id ? 'CRM #' + l.zenan_lead_id : '—')}</td>
             </tr>`).join('')}
           </tbody>
         </table></div>` : emptyHtml('暂无增值线索')}
@@ -2717,8 +2840,18 @@ async function viewUpsellStaff() {
 
   bind(document, '[data-lead-push]', 'click', async (el) => {
     try {
-      const r = await api('POST', `/upsell/leads/${el.dataset.leadPush}/push`);
-      toast(r.message || '已执行推送', r.push_result && r.push_result.success ? 'ok' : 'info');
+      const path = `/upsell/leads/${el.dataset.leadPush}/push`;
+      let r = await api('POST', path);
+      if (r.preview) {
+        const lead = r.lead;
+        const text = [lead.student_name, lead.contact, lead.interest_type, lead.intended_country,
+          r.preview.has_warnings ? 'CRM 存在风险提示，请先核实是否重复。' : '',
+          r.preview.existing_lead_id ? '确认向 CRM 档案 #' + r.preview.existing_lead_id + ' 追加咨询并保留原负责人吗？'
+            : '将由你负责跟进，确认将这条咨询及联系方式提交到 CRM 吗？'].filter(Boolean).join('\n');
+        if (!window.confirm(text)) return;
+        r = await api('POST', path + '/confirm', {request_id:r.preview.request_id});
+      }
+      toast(r.message, r.push_result && r.push_result.success ? 'ok' : 'info');
       switchView('upsell');
     } catch (e) { toast(e.message, 'error'); }
   });
@@ -3265,6 +3398,10 @@ async function renderOpsGaps(box) {
 }
 
 async function boot() {
+  if (wecomEntry) {
+    state.meta = await api('GET', '/meta').catch(() => null);
+    return enterWecom();
+  }
   const hint = document.getElementById('apiHint');
   if (hint) hint.textContent = 'API 地址：' + (API_ROOT || location.origin) + P;
   try {

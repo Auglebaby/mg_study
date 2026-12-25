@@ -1,0 +1,127 @@
+/* 复用学生首页的校园插画、纸色卡片与深绿导航。 */
+.sd-welcome-links,.sd-care-link,.care-controls,.care-month,.care-detail,.care-card h2,.care-permission {display:flex;align-items:center}
+.sd-welcome-links {gap:18px;margin-top:18px;flex-wrap:wrap}
+.sd-welcome-links .sd-ask {margin:0}
+.sd-care-link {gap:7px;font-weight:600;font-size:14px;min-height:42px}
+.sd-care-link svg,.care-card h2 svg {color:#a36b2c}
+.sp-care .sp-column {min-width:0}
+#student .sp-care .care-card {padding:22px 24px}
+#student .care-card h2 {font:700 22px/1.4 var(--serif);gap:9px;flex-wrap:wrap;letter-spacing:.03em;margin:0 0 17px}
+#student .care-card small {font:400 13px/1.6 var(--sans,sans-serif);letter-spacing:0;color:var(--muted)}
+.care-date {margin-left:auto}
+.care-card p,.care-card li {line-height:1.75;color:#40584f;overflow-wrap:anywhere}
+#student .care-card p {margin:10px 0 0;font-size:14px}
+.care-card ul {margin:0;padding:0 0 0 19px}
+.care-card li::marker {color:#a36b2c}
+.care-card li+li {margin-top:8px}
+.care-card button,.care-card a,.care-settings select {font:inherit;transition:background .15s,border-color .15s}
+.care-card button:disabled {cursor:default;opacity:.52}
+.care-card :is(button,a,select,input):focus-visible,.sp-admin .sp-tab:focus-visible {outline:3px solid #ac722c;outline-offset:2px}
+.care-moods,.care-days {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+#student .care-choice {display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;background:#f7f6ee;padding:12px 1px;min-width:0;border-radius:13px;border:1px solid transparent;color:#29493f;font-size:14px}
+.care-face {display:inline-grid;place-items:center;width:43px;aspect-ratio:1;border-radius:50%;color:#66420e;background:#f5cc74;flex:none}
+.care-face.good {color:#365844;background:#b9dfbd}
+.care-face.calm {color:#34585c;background:#bddedc}
+.care-face.low {color:#505073;background:#d4cdea}
+.care-face.upset {color:#395772;background:#becfe7}
+.care-face svg.sd-icon {width:100%;height:100%;stroke-width:2.4}
+.care-face.happy svg path {fill:currentColor}
+#student .care-prompt {margin-top:17px;color:var(--muted)}
+.care-tags,.care-controls {display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+#student .care-tag {min-height:36px;color:#415b50;font-size:14px;background:transparent;border:1px solid #d4ddd3;border-radius:24px;padding:5px 15px}
+#student :is(.care-choice,.care-tag):enabled:hover {border-color:#73988a}
+#student :is(.care-choice,.care-tag)[aria-pressed=true] {color:#0e4938;border-color:#326c59;background:#e7f2e9;box-shadow:inset 0 0 0 1px #326c59}
+.care-controls {gap:12px;margin-top:18px}
+#student .care-submit,#student .care-link {display:inline-flex;align-items:center;justify-content:center;font-size:14px;font-weight:600;border:0;min-height:42px;border-radius:10px;line-height:1.35}
+#student .care-submit {padding:10px 20px;background:#164f40;color:white}
+#student .care-submit:enabled:hover,#student a.care-submit:hover {background:#206854}
+#student .care-link {padding:4px 6px;color:#215b48;background:transparent}
+#student .care-link:hover {text-decoration:underline}
+#student .care-message:empty {display:none}
+#student .care-message {color:#22604b}
+.care-month {gap:11px;margin:-6px 0 8px}
+#student .care-month .care-link {margin-left:auto}
+#student .care-shift {border:1px solid #dce3da;border-radius:50%;color:inherit;display:grid;place-items:center;padding:0;min-height:36px;min-width:36px;background:transparent}
+.care-shift:first-child svg {transform:rotate(180deg)}
+.care-days {grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;align-items:center;text-align:center;font-variant-numeric:tabular-nums}
+.care-weekday {padding:5px 0;color:var(--muted);font-size:13px}
+#student .care-day {min-width:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:1px;min-height:43px;font-size:14px;border:1px solid transparent;border-radius:10px;background:transparent;color:#264b3f;padding:1px;line-height:1.25}
+#student .care-day.future {color:#858e88}
+#student .care-day[aria-current] {border-color:#b48542;font-weight:700}
+#student .care-day.filled {background:#eff4ec}
+#student .care-day.filled:hover,#student .care-day[aria-pressed=true] {background:#dcecdf;border-color:#39755e}
+.care-day .care-face {width:20px}
+#student .care-detail {gap:8px;min-height:41px;border-top:1px solid var(--sd-rule);padding-top:12px}
+.care-detail .care-face {width:27px}
+.care-settings {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.care-settings>*:not(label),.care-settings .care-permission {grid-column:1/-1}
+#student .care-settings label {font-size:14px;min-width:0;color:#364e44}
+#student .care-settings select {width:100%;min-height:42px;margin-top:5px;padding:6px 9px;border-radius:9px;background:#fffefa;border:1px solid #c7d5cb;color:inherit}
+#student .care-settings .care-permission {gap:8px;min-height:30px}
+#student .care-permission input {width:17px;height:17px;margin:0;min-height:0;accent-color:#164f40}
+.care-settings .care-controls {margin:0}
+.care-recall {display:block;margin-top:10px}
+#student .care-notice {color:#81512c;border-top:1px solid var(--sd-rule);padding-top:12px}
+#student .sp-admin .sp-tab {display:flex;align-items:center;border-bottom:2px solid transparent}
+#student .sp-admin .sp-tab[aria-current] {border-color:#245d48;color:#103e34}
+.sp-admin .admin-panel {grid-column:1/-1;min-height:205px}
+#student .admin-panel .ledger-heading {margin:19px 0 10px}
+#student .admin-panel .record:first-child {border-color:var(--sd-rule)}
+#student .admin-panel .record h3 {font-size:20px}
+#student .admin-panel .record {padding-block:18px;overflow-wrap:anywhere}
+#student .admin-panel .primary {background:#164f40;color:white;border-radius:10px;padding:10px 18px;font-size:15px}
+#student .admin-panel .ledger-heading select {border-radius:9px;min-height:42px;font-size:14px}
+@media (min-width:901px) and (max-width:1190px) {
+  .mast[data-student-lang] .sd-tabs {gap:9px;font-size:13px}
+  .mast[data-student-lang] .sd-tabs a {text-wrap:balance}
+}
+@media(max-width:900px) {
+  .sd-welcome-links {margin-top:5px}
+  #student .sd-care-link {min-height:36px;font-size:13px}
+  #student .sp-care .sp-hero>a:last-child {display:flex;min-height:38px;font-size:13px;margin-top:4px}
+  .sp-care .sp-column {display:contents}
+  .sp-care .sp-side>.care-card:first-child {grid-row:3}
+  .sp-care .sp-side>.care-card:last-child {grid-row:4}
+  #student .sp-care .care-card {padding:18px 16px}
+  #student .care-card h2 {font-size:20px;gap:6px;margin-bottom:13px}
+  #student .care-card .care-date {font-size:12px}
+  .care-moods {gap:5px}
+  .care-choice .care-face {width:36px}
+  #student .care-choice {font-size:13px;gap:6px;padding-block:9px}
+  #student .care-tag {padding:5px 11px;min-height:38px}
+  .care-tags,.care-controls {gap:7px}
+  #student .care-submit {padding:10px 14px}
+  #student .care-day {min-height:42px}
+  #student .admin-panel .ledger-heading {flex-wrap:wrap}
+  #student .admin-panel .ledger-heading h2 {font-size:20px}
+}
+@media(max-width:410px){
+  #student .admin-panel .ledger-heading:has(select) h2 {width:100%}
+  #student .care-card .care-date {width:100%;margin:0 0 0 26px}
+  #student .care-card .care-controls small {font-size:12px}
+  #student .care-tag {padding:5px 9px}
+}
+
+@media(min-width:901px) {
+  .mast[data-student-lang] .sd-tabs:lang(zh) {gap:clamp(10px,1vw,16px)}
+  .mast[data-student-lang] .sd-tabs:lang(zh) a {white-space:nowrap;flex:none}
+}
+@media(min-width:901px) and (max-width:1110px) {
+  .mast[data-student-lang]:has(.sd-tabs) {flex-wrap:wrap;gap:0;padding-top:10px}
+  .mast[data-student-lang]:has(.sd-tabs) #user {margin-left:auto}
+  .mast[data-student-lang] .sd-tabs {order:5;width:100%;min-height:48px;justify-content:space-between}
+}
+@media(max-width:500px) {
+  .sp-care .sp-hero p {text-wrap:balance}
+}
+
+.admin-empty {border-top:1px solid var(--sd-rule);padding:22px 0;color:var(--muted);line-height:1.75}
+.admin-empty strong {color:var(--ink)}
+#student .admin-empty p {margin-top:5px;font-size:14px}
+#student .sp-admin .admin-panel .ledger-heading h2 {font:700 22px/1.4 var(--serif)}
+
+#student .admin-panel h2[tabindex="-1"]:focus {outline:none}
+#student .care-history {margin-top:14px;font-size:14px}
+#student .care-history summary {color:#215b48;cursor:pointer;padding-block:7px}
+#student .care-history div {max-height:260px;overflow:auto}
+#student .care-history p {margin:3px 0 12px;white-space:pre-wrap}

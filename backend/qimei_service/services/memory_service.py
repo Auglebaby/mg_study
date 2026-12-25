@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 
 from config import settings
 from services.assistant_policy import local_only, no_memory, restricted_dialogue
+from services.query_phrasing import memory_list
 from exceptions import ApiError
 from models import (
     StudentChatFlow,
@@ -209,7 +210,7 @@ def _infer_kind(body: str) -> str:
 def extract_explicit_memories(content: str) -> list[tuple[str, str]]:
     """识别学生显式“记住…”语句，返回 [(kind, content)]；无法自洽或含敏感信息则忽略。"""
     text = _clean_text(content)
-    if not text or len(text) > 260 or no_memory(text):
+    if not text or len(text) > 260 or no_memory(text) or memory_list(text):
         return []
     if any(word in text for word in _HIGH_RISK_WORDS):
         return []
@@ -220,6 +221,8 @@ def extract_explicit_memories(content: str) -> list[tuple[str, str]]:
         match = pattern.match(text)
         if not match:
             continue
+        if re.match(r"^(?:你)?记住了", text) or re.search(r"(?:吗|了没|了没有)[?？。]?$", text):
+            return []
         body = match.group(1).strip(" ：:，,。.!！;；-—")
         if len(body) < 2 or len(body) > 200:
             return []
@@ -348,14 +351,17 @@ def _render_structured(structured: dict[str, list[str]]) -> str:
     return "\n".join(lines)
 
 
-def _usable_turn(message: StudentChatMessage) -> bool:
+def _usable_turn(message: StudentChatMessage, *, direct_recall: bool = False) -> bool:
+    # 只有本人明确要求复述时才允许引用闲聊原文，摘要和模型上下文仍排除闲聊。
+    if message.intent_code == "smalltalk" and not (direct_recall and message.role == "user"):
+        return False
     # 这些回复可能重复整条记忆、联系人信息或敏感业务结果。
     if message.memory_excluded or message.intent_code in {
             "memory_recall", "memory_disabled", "memory_save", "human_handover", "emergency",
-            "smalltalk", "profile_info", "feedback_submit", "refund_prompt", "refund_open",
+            "event_query", "project_query", "profile_info", "feedback_submit", "refund_prompt", "refund_open",
             "business_support", "risk_alert", "unsubscribe", "choose_request",
             "academic_query", "exam_apply", "custom_reminder", "progress_query", "fees_query",
-            "support_status", "record_privacy", "upselling", "life_interest", "admission_limits"}:
+            "consultant_query", "inquiry_progress", "support_status", "record_privacy", "upselling", "life_interest", "admission_limits"}:
         return False
     text = message.content or ""
     return bool(text and not restricted_dialogue(text) and not _contains_pii(text)
@@ -715,6 +721,73 @@ def search_memories(
     return chosen[:limit]
 
 
+_PREVIOUS_TURN = re.compile(
+    r"(?:请问|请|麻烦你)?(?:(?:你)?还?记得)?"
+    r"(?:"
+    r"(?:我刚(?:才|刚)?|刚(?:才|刚)?我|我上一个问题|我上[一1]?[条句轮次]|上[一1]?[条句轮次]我)"
+    r"(?:消息|话|问题)?(?:说|问|发|讲|提|告诉|输入|发送)?(?:了|过)?(?:你)?(?:的)?(?:是)?(?:什么|啥|哪句)(?:话|内容|问题)?"
+    r"|(?:帮我|你)?(?:复述|重复|回顾|回忆)(?:一下|一遍)?我(?:刚(?:才|刚)?(?:说|问|发)的|上[一1]?[条句])(?:消息|话|问题|内容)?"
+    r"|(?:你)?把我(?:刚(?:才|刚)?那句|上[一1]?[条句])(?:消息|话)?再说一遍"
+    r")[呢吗呀啊吧呗]*[。？！?!]*"
+)
+
+
+def _asks_previous_turn(text: str) -> bool:
+    return bool(_PREVIOUS_TURN.fullmatch(re.sub(r"\s+", "", text or "")))
+
+
+def _recent_user_messages(db: Session, student_id: int, session_id: int | None, before_id: int | None):
+    session = db.get(StudentChatSession, session_id) if session_id is not None else None
+    if session is None or session.student_id != student_id:
+        return ()
+    # 按消息顺序读取原文。摘要进度不是清除边界，也不能把本轮或并发的新消息算进来。
+    stmt = select(StudentChatMessage).where(
+        StudentChatMessage.student_id == student_id,
+        StudentChatMessage.session_id == session_id,
+        StudentChatMessage.role == "user",
+        StudentChatMessage.id > (session.memory_after_id or 0),
+    )
+    if before_id is not None:
+        stmt = stmt.where(StudentChatMessage.id < before_id)
+    return db.scalars(stmt.order_by(StudentChatMessage.id.desc()).limit(12))
+
+
+def _previous_turn_reply(
+    db: Session, student_id: int, session_id: int | None, before_id: int | None,
+) -> str:
+    empty = "这次对话里还没有上一条可以复述的消息。"
+    for row in _recent_user_messages(db, student_id, session_id, before_id):
+        # 连续追问（包括修复前走错分支的问句）仍指向原发言。遇到隐私边界就停止。
+        if not row.memory_excluded and _asks_previous_turn(row.content):
+            continue
+        if not _usable_turn(row, direct_recall=True):
+            return "为保护隐私，我不复述上一条消息的内容。"
+        return "你刚才说的是" + _quote(row.content, 300) + "。"
+    return empty
+
+
+_LIKES_QUESTION = re.compile(
+    r"(?:请问)?(?:你(?:还)?(?:记得|知道))?我(?:刚才|之前|现在|平时)?(?:最|比较|更)?"
+    r"(?:喜欢|爱)(?P<verb>喝|吃|做|看|听|玩)?(?:什么|啥|哪些)(?:东西)?[吗呢呀啊？?！!。]*"
+)
+_OWN_LIKES = re.compile(r"^我(?:现在|平时|最近|一直)?(?:最|比较|很|更|不太|不再|不)?(?:喜欢|爱)(.+)")
+
+
+def _likes_reply(db, student_id, session_id, before_id, verb):
+    # 直接引用本人的近期自述，不依赖摘要进度，也不把待确认的候选当作长期记忆。
+    for row in _recent_user_messages(db, student_id, session_id, before_id):
+        if row.intent_code == "memory_save":
+            break  # 显式保存以当前有效记忆为准，避免读回已被纠正的旧说法。
+        if not _usable_turn(row, direct_recall=True) or not _is_safe_memory(row.content):
+            continue
+        for clause in reversed(_clauses(row.content)):
+            match = _OWN_LIKES.match(clause)
+            if (match and not _is_question_clause(clause) and not is_recall_query(clause)
+                    and (not verb or match[1].startswith(verb))):
+                return "这次聊天里，你说过" + _quote(clause, 160) + "。"
+    return None
+
+
 _RECALL_PATTERNS = (
     re.compile(r"^我(?:现在|之前)?(?:喜欢|偏好)(?:什么样|怎样|哪种)的?(?:回答|回复|解释)[?？。]?$"),
     re.compile(r"你(?:还)?记得"),
@@ -737,7 +810,8 @@ def is_recall_query(content: str) -> bool:
         return False
     if extract_explicit_memories(text):
         return False
-    return any(pattern.search(text) for pattern in _RECALL_PATTERNS)
+    return (bool(memory_list(text)) or _asks_previous_turn(text) or bool(_LIKES_QUESTION.fullmatch(text))
+            or any(pattern.search(text) for pattern in _RECALL_PATTERNS))
 
 
 def recall_reply(
@@ -745,11 +819,20 @@ def recall_reply(
     student_id: int,
     session_id: int | None,
     content: str,
+    *,
+    before_id: int | None = None,
 ) -> str:
-    """本地回答回忆式问题：优先长期记忆，涉及“聊过/刚才”时补充会话摘要。"""
+    """复述只查当前会话原文。其他回忆按主题查长期记忆及会话摘要。"""
     if not settings.memory_enabled:
         return "当前记忆功能已关闭。"
-    asks_dialogue = any(word in content for word in ("聊过", "刚才", "会话", "对话"))
+    if _asks_previous_turn(content):
+        return _previous_turn_reply(db, student_id, session_id, before_id)
+    likes = _LIKES_QUESTION.fullmatch(_clean_text(content))
+    if likes:
+        local = _likes_reply(db, student_id, session_id, before_id, likes["verb"])
+        if local:
+            return local
+    asks_dialogue = not likes and any(word in content for word in ("聊过", "刚才", "会话", "对话"))
     kind_hints: list[str] = []
     if any(word in content for word in ("目标", "计划", "规划", "打算")):
         kind_hints.append("goal")
@@ -758,7 +841,10 @@ def recall_reply(
     if any(word in content for word in ("事实", "过敏", "来自", "专业", "学校", "信息")):
         kind_hints.append("fact")
 
-    raw_hits = search_memories(db, student_id, content, limit=4)
+    listing = "preference" if likes else memory_list(content)
+    if listing:
+        kind_hints = ["goal", "preference", "fact"] if listing == "all" else [listing]
+    raw_hits = [] if listing else search_memories(db, student_id, content, limit=4)
     hits: list[StudentMemory] = []
     seen_ids: set[int] = set()
     for row in raw_hits:
@@ -780,6 +866,8 @@ def recall_reply(
                 .limit(6)
             ):
                 if not _is_effective_active(row, current):
+                    continue
+                if likes and likes["verb"] and likes["verb"] not in row.content:
                     continue
                 if row.id not in seen_ids:
                     hits.append(row)

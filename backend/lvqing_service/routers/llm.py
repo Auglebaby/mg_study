@@ -19,7 +19,7 @@ def get_dify_service() -> DifyChatflowService:
     try:
         return DifyChatflowService(get_dify_settings())
     except ValueError as exc:
-        raise AppError("Dify 应用配置未就绪", code=5000, http_status=503) from exc
+        raise AppError(str(exc), code=5000, http_status=503) from exc
 
 
 @router.post("/invoke")
@@ -31,15 +31,18 @@ async def llm_invoke(
     started_at = time.perf_counter()
     success = False
     timed_out = False
+    rate_limited = False
     try:
         data = await service.invoke(req)
         success = True
     except ModelCallError as exc:
         timed_out = exc.http_status == 504
+        rate_limited = exc.http_status == 429
         code = 4001 if exc.http_status == 400 else 5000
         raise AppError(str(exc), code=code, http_status=exc.http_status) from exc
     finally:
-        request.app.state.monitor.record_llm_event(
+        monitor = request.app.state.monitor
+        monitor.record_llm_event(
             {
                 "type": "call",
                 "scene": req.scene,
@@ -49,6 +52,10 @@ async def llm_invoke(
                 "latency_ms": round((time.perf_counter() - started_at) * 1000, 2),
             }
         )
+        if rate_limited:
+            monitor.record_llm_event(
+                {"type": "rate_limited", "scene": req.scene, "model": "dify_chatflow"}
+            )
     data["scene"] = req.scene
     return ok(data)
 

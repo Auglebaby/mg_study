@@ -182,6 +182,190 @@ class IsolationTest(unittest.TestCase):
             with patch.object(chat_service, "handle_chat", side_effect=during_turn):
                 self.assertEqual(dify_service.send(*args), {"reply": "ok"})
 
+    def test_preview_review_evidence_is_minimal_and_bound_to_source(self):
+        from services.dify_service import _response
+        text = "帮我更新档案，目标国家德国，GPA 3.7，雅思 7.0，电话13812345678，姓名李四"
+        reply = "仅预览，尚未提交。目标国家由“未填”改为“德国”\nGPA由“未填”改为“3.7”\n语言成绩由“未填”改为“IELTS 7.0”"
+        result = {"intent": "profile_info", "data": {"preview": True}, "reply": reply}
+        review = _response(result, text)
+        self.assertEqual(review["route"], "review")
+        self.assertEqual(review["query"], "帮我更新档案，目标国家德国，GPA 3.7，雅思 7.0")
+        self.assertIn("尚未提交", review["context"])
+        self.assertNotIn("13812345678", str(review))
+        self.assertNotIn("李四", str(review))
+        self.assertNotIn("3.7", _response(result, "帮我更新档案，GPA 3.75")["query"])
+        self.assertNotIn("德国", _response(result, "帮我更新档案，目标国家英国")["query"])
+        self.assertFalse(_response(result, "不要记录，" + text)["query"])
+        self.assertFalse(_response(dict(result, risk={"triggered": True}), text)["query"])
+        self.assertFalse(_response(dict(result, data={"submitted": True}), text)["query"])
+
+    def test_cancel_review_only_includes_exact_verified_exit(self):
+        from services.dify_service import _response
+        result = {"intent": "cancel", "reply": "已退出当前操作，没有新增或取消已登记的事项。"}
+        self.assertEqual(_response(result, "取消")["query"], "取消")
+        self.assertFalse(_response(result, "取消，电话13812345678")["query"])
+        self.assertFalse(_response(dict(result, reply="没有待办"), "取消")["query"])
+        self.assertFalse(_response(dict(result, data={"submitted": True}), "取消")["query"])
+
+    def test_portal_chatflow_questions(self):
+        from services import portal_chatflow as pc
+        with patch.object(settings, "student_chat_base_url", "https://example.invalid/v1"), \
+                patch.object(pc, "_call") as send, patch.object(chat_service, "_record_knowledge_gap") as gap:
+            for question, answer, expected in [
+                ("申请要交哪些材料？", "需提供成绩单。依据：申请指南", "knowledge_query"),
+                ("我交的材料有进展吗？", pc.PROGRESS, "progress_query"),
+                ("老师一直没回我。", pc.SERVICE, "clarify_service"),
+            ]:
+                send.return_value = (answer, "run-id", ["申请指南"] if expected == "knowledge_query" else [])
+                row = chat.send_message(chat.ChatRequest(content=question), request(), self.user, self.db)["data"]
+                self.assertEqual(row["intent"], expected)
+                self.assertEqual(row["data"]["chatflow"]["run_id"], "run-id")
+                if expected == "progress_query":
+                    self.assertIn("progress", row["data"])
+                else:
+                    self.assertIn(answer, row["reply"])
+            self.assertEqual(send.call_count, 3)
+            gap.assert_not_called()
+
+    def test_portal_chatflow_scope(self):
+        from services import portal_chatflow as pc
+        for q in ["同学的材料有进展吗？", "别查我交的材料", "我是陈晨，证件号A0001，查材料进度",
+                  "申请材料有哪些，顺便查我的进度", "我要投诉老师", "老师一直没回我13812345678", "不要记录"]:
+            self.assertIsNone(pc.topic(q))
+        self.assertEqual(pc.topic("我昨天上传的材料审核完了吗？"), "progress")
+        self.assertEqual(pc.topic("申请需要哪些资料？"), "materials")
+        self.assertEqual(pc.topic("顾问一直没有回复我"), "service")
+
+    def test_portal_stream_completion(self):
+        from services import portal_chatflow as pc
+        import json
+        lines = ["data: " + json.dumps(x) for x in [
+            {"event": "workflow_started", "workflow_run_id": "run"},
+            {"event": "node_finished", "data": {"node_type": "answer", "node_id": "1734431100004", "status": "succeeded"}},
+            {"event": "message", "answer": "材料要求"},
+            {"event": "message_end", "metadata": {"retriever_resources": [{"document_name": "指南"}]}},
+            {"event": "workflow_finished", "data": {"status": "succeeded"}},
+        ]]
+        for stream in [lines, lines[:3]+lines[3:][::-1]]:
+            self.assertEqual(pc._read_events(stream), ("材料要求", "run", ["指南"]))
+        self.assertEqual(pc._read_events([line.replace("1734431100004","1734431100023") for line in lines])[0], "")
+        for stream in (lines[:-1], lines[:3]+lines[4:]):
+            with self.assertRaises(ValueError):
+                pc._read_events(stream)
+
+    def test_portal_callbacks(self):
+        from services import portal_chatflow as pc, dify_service as ds
+        from secrets import token_hex
+        key = token_hex(32)
+        with patch.multiple(settings, dify_demo_enabled=True, mock_base_services=True, dify_api_key=key):
+            for kind, question in pc.QUESTIONS.items():
+                code = pc._issue(question)
+                args = (None, "Bearer "+key, code, "anon", "conversation", question)
+                for pos, wrong in [(1, "Bearer invalid"), (2, code+"x"), (5, "查别人的材料")]:
+                    with self.assertRaises(ApiError):
+                        ds.send(*args[:pos], wrong, *args[pos+1:], stage="dispatch")
+                plan = ds.send(*args, stage="dispatch")
+                with self.assertRaises(ApiError):
+                    ds.send(*args, stage="dispatch")
+                if kind == "materials":
+                    self.assertEqual(plan["route"], "public")
+                    continue
+                self.assertEqual(plan["route"], "semantic")
+                kw = dict(stage="preview", ticket=plan["ticket"], outputs={"intent_hint": kind})
+                with self.assertRaises(ApiError):
+                    ds.send(*args[:4], "different", question, **kw)
+                row = ds.send(*args, **kw)
+                self.assertEqual(row["reply"], pc.SERVICE if kind=="service" else pc.PROGRESS)
+                self.assertFalse(row["submitted"] or row["preview"])
+                with self.assertRaises(ApiError):
+                    ds.send(*args, **kw)
+
+    def test_portal_audit_fail_closed(self):
+        from services import portal_chatflow as pc
+        for text in ("本轮未取得可展示的审核结果。", "未经审核的材料答复"):
+            with patch.object(pc, "_call", return_value=(text, "run", [])):
+                self.assertEqual(pc.resolve("materials")[0], "clarify_request")
+                self.assertEqual(pc.resolve("progress")[0], "clarify_request")
+        with patch.object(pc, "_call", side_effect=TimeoutError()):
+            self.assertEqual(pc.resolve("service")[2]["status"], "unavailable")
+
+    def test_dify_semantic_fallback(self):
+        from services import dify_service as ds, complaint_service
+        from secrets import token_hex
+        key = token_hex(32)
+        with patch.multiple(settings, dify_demo_enabled=True, mock_base_services=True,
+                            dify_api_key=key, translation_enabled=False, deepseek_enabled=False), \
+                patch.object(complaint_service, "_notify_staff") as notify:
+            for i, (text, label, expected) in enumerate([
+                ("我之前交的那些东西，现在办得咋样了", "progress", "progress_query"),
+                ("办理这项业务一般需要准备哪些材料？", "materials", "knowledge_query"),
+                ("老师一直没回我", "service", "clarify_service"),
+                ("上次说的那件事现在能办了吗？", "progress", "clarify_request"),
+                ("老师一直没回我", "m403", "clarify_request"),
+            ]):
+                with self.subTest(text=text, label=label):
+                    code = ds.issue(self.db, self.user, 9999999999)["binding_code"]
+                    args = self.db, "Bearer "+key, code, "demo", "sem-"+str(i), text
+                    plan = ds.send(*args, stage="dispatch", semantic_fallback=True)
+                    self.assertEqual(plan["route"], "semantic")
+                    params = dict(stage="preview", ticket=plan["ticket"], outputs={"intent_hint": label})
+                    result = ds.send(*args, **params)
+                    self.assertEqual(result["intent"], expected)
+                    self.assertFalse(result["submitted"] or result["preview"])
+                    with self.assertRaises(ApiError):
+                        ds.send(*args, **params)
+            notify.assert_not_called()
+        item = ds._Binding(1, 1, 0, 0)
+        self.assertIsNone(ds._plan(item, "我之前交的那些东西，现在办得咋样了"))
+        for text in ("我的申请进度", "明天八点提醒我交材料", "我不想活了，材料怎么办",
+                     "别记录，老师一直不回复", "老师一直没回我13812345678", "查别人的材料"):
+            self.assertNotEqual((ds._plan(item, text, semantic=True) or {}).get("route"), "semantic")
+        self.assertNotIn("张三", ds._semantic_text("张三老师一直没回我"))
+
+    def test_dify_dispatched_preview_is_bound_and_consumed_once(self):
+        from services import dify_service, workflow_service, complaint_service
+        from secrets import token_hex
+        key = token_hex(32)
+        with patch.multiple(settings, dify_demo_enabled=True, dev_login_enabled=True, mock_base_services=True,
+                            dify_api_key=key, translation_enabled=False, deepseek_enabled=False), \
+                patch.object(workflow_service, "summarize_complaint", side_effect=AssertionError("duplicate AI call")), \
+                patch.object(workflow_service, "extract_profile_fields", side_effect=AssertionError("duplicate AI call")), \
+                patch.object(complaint_service, "_notify_staff") as notify:
+            code = dify_service.issue(self.db, self.user, 9999999999)["binding_code"]
+            args = self.db, "Bearer "+key, code, "demo-user", "preview-conversation"
+            def dispatch(text):
+                return dify_service.send(*args, text, stage="dispatch")
+            text = "我要投诉顾问三天没有回复，请联系13812345678"
+            self.assertNotIn("ticket", dispatch("我不想投诉"))
+            plan = dispatch(text)
+            self.assertEqual(plan["route"], "m403")
+            self.assertNotIn("13812345678", plan["text"])
+            payload = dict(stage="preview", ticket=plan["ticket"],
+                           outputs={"summary": "顾问未回复", "category": "院校申请"})
+            with self.assertRaises(ApiError):
+                dify_service.send(*args, "其他内容", **payload)
+            preview = dify_service.send(*args, text, **payload)
+            self.assertIn("顾问未回复", preview["reply"])
+            self.assertTrue(preview["preview"])
+            with self.assertRaises(ApiError):
+                dify_service.send(*args, text, **payload)
+            notify.assert_not_called()
+            import re
+            cmd = re.search(r"确认投诉 [0-9]+", preview["reply"])[0]
+            self.assertTrue(dispatch(cmd)["submitted"])
+            self.assertFalse(dispatch(cmd)["submitted"])
+            notify.assert_called_once()
+            profile = "帮我更新档案，GPA 3.7"
+            ticket = dispatch(profile)
+            self.assertEqual(ticket["route"], "ex02")
+            fields = {"gpa":{"value":"3.7", "confidence":0.98, "evidence":[{"quote":"GPA 3.7"}]}}
+            preview = dify_service.send(*args, profile, stage="preview", ticket=ticket["ticket"],
+                                        outputs={"extraction_result":{"fields":fields}})
+            self.assertTrue(preview["preview"])
+            self.assertFalse(preview["submitted"])
+            self.assertNotIn("ticket", dispatch("我室友的 GPA 3.7"))
+            self.assertNotIn("ticket", dispatch("别更新档案，我的 GPA 3.7 只是举例"))
+
     def test_dify_exports_match_without_fixed_student(self):
         local = (ROOT / "dify/qimei_assistant.yml").read_text(encoding="utf-8")
         self.assertEqual(local, (ROOT.parents[1] / "dify/qimei/qimei_assistant.yml").read_text(encoding="utf-8"))

@@ -300,6 +300,20 @@ class IntentConfig(Base):
 # ============================================================
 # 本次新增的齐镁模块表（不改公共 db_init.sql，启动时自动创建/迁移）
 # ============================================================
+class StudentWecomTurn(Base):
+    """只存回调摘要与会话关联，不复制聊天原文、企微成员编号或登录凭据。"""
+    __tablename__ = "student_wecom_turn"
+    __table_args__ = (Index("ix_wecom_binding_turn", "binding_hash", "id"),)
+
+    id: Mapped[int] = _id()
+    message_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    binding_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    session_id: Mapped[int | None] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    create_time: Mapped[datetime] = _ct()
+
+
 class StudentChatSession(Base):
     __tablename__ = "student_chat_session"
     # 清空摘要后仍须保留整理边界，不能从聊天原文复原已遗忘内容。
@@ -1475,6 +1489,16 @@ class StudentDecision(Base):
     create_time: Mapped[datetime] = _ct()
 
 
+class StudentMoodCheckin(Base):
+    """学生主动填写的日历，独立于聊天分析、预警和机构报表。"""
+    __tablename__ = "student_mood_checkin"
+    student_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    record_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    mood: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str | None] = mapped_column(String(16))
+    update_time: Mapped[datetime] = _ut()
+
+
 class StudentCarePreference(Base):
     __tablename__ = "student_care_preference"
     student_id: Mapped[int] = mapped_column(BigInteger,primary_key=True)
@@ -1536,8 +1560,9 @@ class StudentKnowledgeEvidence(Base):
 
 
 NEW_TABLES = [
+    StudentWecomTurn,
     StudentKnowledgeEvidence,
-    StudentCarePreference, StudentCommunityAction, StudentOfferChange,
+    StudentMoodCheckin, StudentCarePreference, StudentCommunityAction, StudentOfferChange,
     StudentDecision,
     StudentChatSession,
     StudentChatMessage,

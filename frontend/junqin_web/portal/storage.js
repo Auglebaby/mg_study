@@ -1,8 +1,15 @@
-// 凭证和学生会话 ID 仅限本标签页。演示期间客服历史保留报名原句和联系方式。
+// 凭证和学生会话 ID 仅限本标签页。客服历史保留报名原句和联系方式。
 const chatRoles = ['visitor', 'prospect']
 const chatTTL = 24 * 60 * 60 * 1000
 export const sessionToken = () => sessionStorage.getItem('portal:session')
-export const setSession = token => sessionStorage.setItem('portal:session', token)
+function clearLegacyPreview() {
+  sessionStorage.removeItem('portal:example:user')
+  sessionStorage.removeItem('portal:example:live')
+}
+export function setSession(token) {
+  clearLegacyPreview()
+  sessionStorage.setItem('portal:session', token)
+}
 export const readLocal = key => JSON.parse(localStorage.getItem('portal:' + key))
 export const saveLocal = (key, value) => localStorage.setItem('portal:' + key, JSON.stringify(value))
 
@@ -14,6 +21,7 @@ export function clearChat(role) {
 
 export function clearCredential() {
   sessionStorage.removeItem('portal:session')
+  clearLegacyPreview()
   clearChat('student')
 }
 

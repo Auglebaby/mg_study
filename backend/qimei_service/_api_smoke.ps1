@@ -1,4 +1,4 @@
-# 齐镁服务 API 冒烟测试（本地 uvicorn 8099）
+﻿# 齐镁服务 API 冒烟测试（本地 uvicorn 8099）
 $ErrorActionPreference = 'Stop'
 $base = 'http://127.0.0.1:8099/api/qimei'
 

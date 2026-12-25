@@ -143,7 +143,7 @@ export function createIdentity({api, safeText, accept, expire, enter}) {
         if (!signal.aborted) await accept(data)
       }))
       choice.disabled = dialog.querySelector('.close').disabled
-      choice.append(node('strong', label), node('small', hint))
+      choice.append(node('strong', label), node('small', role_code === 'student' ? '使用当前环境的业务数据，提交后会保存' : hint))
       grid.append(choice)
     }
     const link = node('a', '教职工请前往员工工作台 →')

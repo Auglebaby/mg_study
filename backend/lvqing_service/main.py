@@ -41,6 +41,7 @@ from .services.event_service import EventService
 from .services.external import ExternalClients
 from .services.handoff_service import HandoffService
 from .services.knowledge_service import KnowledgeService
+from .services.knowledge_audit import audit_knowledge_ingest
 from .services.llm_service import LlmService
 from .services.monitor_service import Monitor
 
@@ -63,11 +64,12 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     database = Database(settings)
     monitor = Monitor(settings)
     llm = LlmService(settings, monitor=monitor)
-    knowledge = KnowledgeService(settings, llm_service=llm)
+    knowledge = KnowledgeService(settings)
     customer_dify = None
     try:
         customer_dify = CustomerServiceDify(
-            get_dify_settings("DIFY_M2_CHATFLOW_API_KEY")
+            get_dify_settings("DIFY_M2_CHATFLOW_API_KEY"),
+            monitor=monitor,
         )
     except ValueError:
         logger.warning(
@@ -78,7 +80,6 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     handoff = HandoffService(settings, external)
     chat = ChatService(
         settings,
-        llm,
         knowledge,
         event,
         handoff,
@@ -88,6 +89,13 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        try:
+            knowledge.warmup_embedding()
+            logger.info("知识库向量模型已预热：%s", knowledge.embedding_model_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "知识库向量模型预热失败，检索可能不可用：%s", type(exc).__name__
+            )
         database.init()
         db = database.session()
         try:
@@ -102,12 +110,20 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 try:
                     # 仅在知识库为空时自动入库，避免每次启动重复切片
                     if db.query(KnowledgeBase).count() == 0:
-                        result = knowledge.ingest(db)
-                        logger.info(
-                            "知识库自动入库：%s 篇 / %s 切片",
-                            result.get("ingested_documents"),
-                            result.get("ingested_chunks"),
+                        audit = audit_knowledge_ingest(
+                            external,
+                            knowledge,
+                            with_embedding=True,
                         )
+                        if audit.get("audit_status") != "approved":
+                            logger.warning("知识库自动入库审计未批准，保持未写入")
+                        else:
+                            result = knowledge.ingest(db)
+                            logger.info(
+                                "知识库自动入库：%s 篇 / %s 切片",
+                                result.get("ingested_documents"),
+                                result.get("ingested_chunks"),
+                            )
                 except Exception as exc:  # noqa: BLE001
                     db.rollback()
                     logger.warning("知识库自动入库失败（可稍后调用 /knowledge/ingest）：%s", exc)
@@ -211,16 +227,23 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 "service": settings.service_name,
                 "version": settings.service_version,
                 "database": db_status,
+                "embedding": knowledge.embedding_status(),
                 "sqlite_fallback": database.fallback_used,
                 "mock_base_services": settings.mock_base_services,
                 "mock_llm": settings.mock_llm,
             }
         )
 
-    # 官网客服前端（frontend/lvqing_web）同源托管在 /web/，访问根路径自动跳转
+    # 官网客服前端（frontend/lvqing_web）同源托管在 /web/，访问根路径自动跳转；
+    # 同时挂在 /api/lvqing/web/，便于经统一网关（8000）按 /api/lvqing/* 转发访问。
     web_dir = Path(__file__).resolve().parents[2] / "frontend" / "lvqing_web"
     if (web_dir / "index.html").is_file():
         app.mount("/web", StaticFiles(directory=str(web_dir), html=True), name="lvqing_web")
+        app.mount(
+            "/api/lvqing/web",
+            StaticFiles(directory=str(web_dir), html=True),
+            name="lvqing_web_via_gateway",
+        )
 
         @app.get("/", include_in_schema=False)
         def web_home():

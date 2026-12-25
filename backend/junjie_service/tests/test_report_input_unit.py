@@ -23,8 +23,13 @@ from services.report_service import (  # noqa: E402
     ReportServiceError,
     ReportValidationError,
 )
+from services.report_permissions import Actor  # noqa: E402
 
 DAY = date(2026, 11, 2)
+
+
+def admin_actor() -> Actor:
+    return Actor(1, "测试管理员", "admin", "admin", 1, "总经办", "normal")
 
 
 def make_settings() -> Settings:
@@ -309,7 +314,7 @@ class InputRouterTests(unittest.TestCase):
             "unsubmitted_count": "11",
         }
         with patch.object(report_router, "get_m5_02_input", return_value=fixture) as func:
-            response = report_router.m5_02_dify_input(report_date=DAY, settings=make_settings())
+            response = report_router.m5_02_dify_input(report_date=DAY, settings=make_settings(), actor=admin_actor())
         func.assert_called_once()
         self.assertEqual(response["code"], 0)
         self.assertEqual(response["data"], fixture)
@@ -320,7 +325,7 @@ class InputRouterTests(unittest.TestCase):
             "get_m5_02_input",
             side_effect=ReportValidationError(4001, "时间戳倒挂"),
         ):
-            response = report_router.m5_02_dify_input(report_date=DAY, settings=make_settings())
+            response = report_router.m5_02_dify_input(report_date=DAY, settings=make_settings(), actor=admin_actor())
         self.assertEqual(response.status_code, 200)
         body = json.loads(response.body)
         self.assertEqual(body["code"], 4001)
@@ -330,7 +335,7 @@ class InputRouterTests(unittest.TestCase):
         with patch.object(
             report_router, "get_m5_02_input", side_effect=RuntimeError("boom")
         ), self.assertLogs("junjie.report.router", level="ERROR"):
-            response = report_router.m5_02_dify_input(report_date=DAY, settings=make_settings())
+            response = report_router.m5_02_dify_input(report_date=DAY, settings=make_settings(), actor=admin_actor())
         self.assertEqual(response.status_code, 500)
         body = json.loads(response.body)
         self.assertEqual(body["code"], 5000)

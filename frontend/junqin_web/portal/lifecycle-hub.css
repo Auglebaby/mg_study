@@ -172,3 +172,47 @@ body:has(#student .hub) .owl-greeting { display: none }
 .hub-select { font-size: 16px }
 .hub-drawer .hub-head .hub-action { min-width: 52px }
 .hub-drawer :is(input,textarea,select), .hub-query input { font-size: 16px }
+/* 正式学生中心 · 留学圈 */
+#student .circle-board { grid-column: 1/-1; min-width: 0 }
+#student .circle-search, #student .circle-bar, #student .circle-byline,
+#student .circle-controls, #student .circle-meta, #student .circle-pager,
+#student .circle-mine { display: flex; align-items: center; gap: 10px; flex-wrap: wrap }
+#student .circle-search { padding-bottom: 18px; border-bottom: 1px solid var(--ink) }
+#student .circle-search input { flex: 1 1 220px; min-width: 0; padding-inline: 14px }
+#student .circle-search select { max-width: 100%; min-width: 0 }
+#student .circle-search :is(input,select,button) { margin: 0; min-height: 46px; border-radius: 5px }
+#student .circle-bar { padding: 20px 0 10px }
+#student .circle-bar span { margin-right: auto; font: 700 21px/1.35 var(--serif) }
+#student .circle-mine { gap: 6px; margin: 0 8px 0 0; cursor: pointer }
+#student .circle-mine input { width: 17px; height: 17px; min-height: 0; margin: 0; accent-color: var(--ink) }
+#student .circle-notice, #student .circle-byline, #student .circle-meta { color: var(--muted); font-size: 14px }
+#student .circle-feed { margin-top: 18px }
+#student .circle-post { padding: 24px 0; border-top: 1px solid var(--line); scroll-margin-top: 18px }
+#student .circle-post h3 { font: bold 23px/1.5 var(--serif); margin: 12px 0 5px }
+#student .circle-copy { white-space: pre-wrap; max-width: 74ch; color: var(--ink); margin: 15px 0 }
+#student .circle-avatar { display: inline-grid; place-items: center; border: 1px solid var(--ink);
+  color: var(--paper); background: var(--ink); border-radius: 50%; padding: 0; width: 38px; height: 38px; font: bold 17px var(--serif) }
+#student button.circle-avatar:hover { background: var(--brick); border-color: var(--brick) }
+#student .circle-controls { margin-left: auto; gap: 2px }
+#student .circle-controls .hub-action { padding: 6px 10px; border: 0 }
+#student .circle-controls button:last-child, #student .circle-private { color: var(--brick) }
+#student .circle-meta span + span { border-left: 1px solid var(--line); padding-left: 10px; line-height: 1.2 }
+#student .circle-replies { margin: 14px 0 0 18px; border-left: 2px solid var(--line); padding-left: 18px }
+#student .circle-reply { padding: 12px 0; border-top: 1px dashed var(--line) }
+#student .circle-pager { justify-content: center }
+.bt-forum a { text-decoration: underline; text-underline-offset: 3px }
+@media (max-width: 640px) {
+  #student .circle-search { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) }
+  #student .circle-search input { width: 100%; grid-column: 1/-1 }
+  #student .circle-search button { grid-column: 1/-1 }
+  #student .circle-bar span { font-size: 18px; flex-basis: 100% }
+  #student .circle-bar { gap: 6px }
+  #student .circle-mine { font-size: 14px; margin: 0 }
+  #student .circle-controls { gap: 0 }
+  #student .circle-byline { gap: 7px }
+  #student .circle-replies { margin-left: 4px; padding-left: 10px }
+  #student .circle-post h3 { font-size: 20px }
+}
+@media (max-width: 900px) {
+  #student nav a[href="#student/forum"]:last-child { grid-column: 1/-1 }
+}

@@ -1,7 +1,7 @@
 """齐镁（qimei）服务 FastAPI 入口。
 
-启动（在 backend/qimei_service 目录下）：
-    uvicorn main:app --host 0.0.0.0 --port 8006
+本地联调由仓库的 backend/junqin_service/scripts/dev_stack.py 整包启动。
+请勿从其他工作区单独占用 8006。
 
 环境变量与配置见 config.py / .env.example。
 """

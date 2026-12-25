@@ -213,8 +213,8 @@ def main() -> int:
     d = payload.get("data", {})
     check("upsell create lead consent", status == 200 and payload.get("code") == 0 and d.get("consent_required") is False,
           str(payload)[:400])
-    check("upsell zenan waiting api", (d.get("lead", {}).get("status") == "waiting_api") or
-          (d.get("push_result") or {}).get("status") == "waiting_api", str(d)[:300])
+    check("upsell awaiting staff confirmation", (d.get("lead", {}).get("status") == "pending_push") or
+          (d.get("push_result") or {}).get("status") == "pending_push", str(d)[:300])
     status, payload = api("GET", "/upsell/leads", stu6)
     check("upsell student own leads", status == 200 and payload.get("code") == 0, str(payload)[:300])
     status, payload = api("GET", "/upsell/leads", sales)

@@ -255,6 +255,8 @@ function route(prefill, fromCard = false) {
   $('#center').replaceChildren()
   identity.reset()
   if (!returnPage && /^#student(?:\/|$)/.test(hash)) {
+    // 从总览深链登录后仍由 enter 重新核验学籍，保留原目标。
+    if (!profile && /^#student\/(overview|applications|academic|fees|life|forum|care|administration|leave|feedback)$/.test(hash)) return identity.login()
     history.replaceState(null, '', location.pathname)
     if (canEnter(profile)) return enter(null, hash)
     if (!profile) return identity.login()
@@ -264,7 +266,11 @@ function route(prefill, fromCard = false) {
     $('#public').hidden = $('#account').hidden = true
     studentView = new AbortController()
     const signal = AbortSignal.any([session.signal, studentView.signal])
-    renderStudent({ root: $('#center'), profile, token, signal, expire, node, button,
+    renderStudent({ root: $('#center'), profile, token, signal, expire, node, button, companion,
+      openEventSignup(event) {
+        if (signal.aborted || signup.open || profile?.role_code !== 'student') return
+        signupFor(event, '', true)
+      },
       back: backToSite, conversation: returnPage.conversation })
     scrollTo(0, 0)
     return
@@ -369,7 +375,10 @@ function renderEvents(items) {
   }
 }
 
-function signupFor(event, remark = '') {
+function signupFor(event, remark = '', fromStudent = false) {
+  const waitlist = fromStudent && (event.is_full || event.remaining === 0)
+  const action = waitlist ? '候补' : '报名'
+  $('#signup-title').textContent = waitlist ? '申请候补' : '活动报名'
   const signal = session.signal
   const form = registration
   const submit = $('#signup .primary')
@@ -383,7 +392,9 @@ function signupFor(event, remark = '') {
     notice.textContent = ''
   }
   $('#signup .close').onclick = () => signup.close()
-  $('#signup h3').textContent = safeText(event.event_name)
+  $('#signup h3').textContent = fromStudent
+    ? [event.event_name, event.start_time, event.location].filter(Boolean).map(v => safeText(v)).join(' · ')
+    : safeText(event.event_name)
   $('#signup .receipt').textContent = ''
   form.hidden = false
   fields.remark.value = safeText(remark).slice(0, 255)
@@ -393,8 +404,8 @@ function signupFor(event, remark = '') {
     for (const input of form.querySelectorAll('input')) input.readOnly = on
     submit.disabled = false
     edit.hidden = !on
-    submit.textContent = on ? '确认报名' : '核对报名信息'
-    notice.textContent = on ? '请核对姓名、联系方式和场次，确认后将提交报名。' : ''
+    submit.textContent = on ? '确认' + action : '核对' + action + '信息'
+    notice.textContent = on ? '请核对姓名、联系方式和场次，确认后将提交' + action + '。' : ''
   }
   edit.onclick = () => review(false)
   form.oninput = () => review(false)
@@ -423,7 +434,8 @@ function signupFor(event, remark = '') {
     } catch (error) {
       if (signal.aborted || controller.signal.aborted) return
       if (token && error.status === 401) return expire()
-      notice.textContent = '未确认报名结果，请核对信息或联系顾问确认是否已报名。'
+      const reasons = {4001:'请核对真实姓名和手机号或邮箱。',4090:'已报名该场活动，无需重复报名。',4091:'报名已截止或活动已取消。'}
+      notice.textContent = (fromStudent && reasons[error.code]) || '未确认报名结果，请核对信息或联系顾问确认是否已报名。'
     } finally {
       submit.disabled = edit.disabled = false
     }

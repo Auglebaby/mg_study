@@ -33,8 +33,8 @@ from urllib.parse import quote_plus, urlparse
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS_DIR = Path(__file__).resolve().parent
-DEFAULT_LOCAL_CONFIG = REPO_ROOT / "local_config.json"
 STATE_DIR = REPO_ROOT / "tmp" / "dev_stack"
+DEFAULT_LOCAL_CONFIG = STATE_DIR / "local_config.json"
 STATE_FILE = STATE_DIR / "state.json"
 
 BACKEND_ORDER = ("junqin", "zenan", "lvqing", "wenhao", "junjie", "qimei")
@@ -205,7 +205,15 @@ def _parse_ports(env_file: dict[str, str]) -> dict[str, int]:
 
 def _load_runtime(args: argparse.Namespace) -> dict[str, Any]:
     env_file = _read_env_file(REPO_ROOT / ".env")
-    config_arg = getattr(args, "config", "") or os.getenv("DEV_STACK_CONFIG", "")
+    # 与 Compose 保持一致，允许部署环境直接注入数据库参数。
+    for name in ("MYSQL_HOST", "MYSQL_PORT", "MYSQL_USER", "MYSQL_PASSWORD", "MYSQL_DATABASE"):
+        if name in os.environ:
+            env_file[name] = os.environ[name]
+    config_arg = (
+        getattr(args, "config", "")
+        or os.getenv("DEV_STACK_CONFIG", "")
+        or env_file.get("DEV_STACK_CONFIG", "")
+    )
     config_path = _resolve_repo_path(config_arg) if config_arg else DEFAULT_LOCAL_CONFIG
     local_cfg = _load_json(config_path)
 
@@ -428,6 +436,7 @@ def _build_specs(rt: dict[str, Any]) -> dict[str, ServiceSpec]:
         {
             "ZENAN_DB_FALLBACK": "false",
             "ZENAN_AUTH_REQUIRED": "true",
+            "ZENAN_DEV_STACK_QUICK_LOGIN": "true" if rt["quick_login"] else "false",
             "ZENAN_JUNJIE_AUDIT_URL": (
                 f"http://127.0.0.1:{ports['junjie']}/api/junjie/audit/check"
             ),
@@ -577,6 +586,7 @@ def _build_specs(rt: dict[str, Any]) -> dict[str, ServiceSpec]:
             "QIMEI_AUTO_MIGRATE": "false",
             "QIMEI_REMINDER_SCAN_ON_STARTUP": "false",
             "QIMEI_DEV_LOGIN": "false",
+            "QIMEI_LOCAL_DEMO_STACK": "true" if rt["quick_login"] and mysql_host in ("localhost", "127.0.0.1", "::1") else "false",
             "ZENAN_BASE_URL": f"http://127.0.0.1:{ports['zenan']}",
             "LVQING_BASE_URL": f"http://127.0.0.1:{ports['lvqing']}",
             "WENHAO_BASE_URL": f"http://127.0.0.1:{ports['wenhao']}",

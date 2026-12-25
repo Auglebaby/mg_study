@@ -73,8 +73,16 @@ class DifyChatflowService:
                 request.scene,
                 exc.response.status_code,
             )
-            status = 503 if exc.response.status_code in (401, 403, 404) else 502
-            message = "Dify 应用配置未就绪" if status == 503 else "Dify 工作流暂不可用"
+            upstream_status = exc.response.status_code
+            if upstream_status == 429:
+                status = 429
+                message = "Dify 工作流触发限流，请稍后重试"
+            elif upstream_status in (401, 403, 404):
+                status = 503
+                message = "Dify 应用配置未就绪"
+            else:
+                status = 502
+                message = "Dify 工作流暂不可用"
             raise ModelCallError(message, http_status=status) from exc
         except httpx.RequestError as exc:
             logger.warning("Dify Chatflow connection error: scene=%s", request.scene)

@@ -2,7 +2,45 @@
 from __future__ import annotations
 
 from backend.lvqing_service.services.chat_service import CASUAL_REPLIES
+from backend.lvqing_service.services.customer_service_dify import CustomerDifyError
+from backend.lvqing_service.utils import sanitize_stale_policy_thresholds
 from conftest import seed_business_data
+
+
+def test_policy_reply_replaces_stale_admission_thresholds():
+    reply = "有些资料提到超过一本线100—150分。英语成绩另以院校要求为准。"
+    cleaned = sanitize_stale_policy_thresholds(reply)
+    assert "一本线" not in cleaned
+    assert "100—150分" not in cleaned
+    assert "院校、专业及申请年度" in cleaned
+    assert "英语成绩另以院校要求为准" in cleaned
+
+
+def test_citation_shows_unverified_effective_date_and_entry_update_time():
+    from backend.lvqing_service.services.chat_service import ChatService
+
+    citation_text = ChatService._citations_text(
+        [
+            {
+                "title": "新加坡留学政策指南",
+                "source_file": "docs/留学政策/新加坡留学政策指南.docx",
+                "version": "v2",
+                "effective_date": "未核验",
+                "updated_at": "2026-12-21T10:30:00",
+            }
+        ]
+    )
+    assert "生效日期未核验" in citation_text
+    assert "知识条目更新于 2026-12-21T10:30:00" in citation_text
+
+
+def test_generic_activity_request_does_not_select_single_event():
+    from backend.lvqing_service.services.chat_service import ChatService
+
+    chat = ChatService.__new__(ChatService)
+    events = [{"id": 1, "event_name": "新加坡留学政策线上说明会"}]
+    assert chat._select_event(events, "我想报名讲座", {}) is None
+    assert chat._select_event(events, "新加坡留学政策线上说明会", {})["id"] == 1
 
 
 def test_chat_basic_and_history(client, app):
@@ -28,6 +66,35 @@ def test_chat_basic_and_history(client, app):
     r = client.delete("/api/lvqing/chat/session/s-basic")
     assert r.json()["code"] == 0
     assert r.json()["data"]["closed"] is True
+
+
+def test_customer_chatflow_failure_records_local_rag_degradation(client, app):
+    class FailedCustomerChatflow:
+        def __init__(self, monitor):
+            self.monitor = monitor
+
+        def invoke(self, *_args, **_kwargs):
+            raise CustomerDifyError("customer workflow unavailable")
+
+    app.state.chat.customer_dify = FailedCustomerChatflow(app.state.monitor)
+    state = {
+        "session_id": "s-dify-degraded",
+        "context": {},
+        "not_found_count": 0,
+        "clarify_count": 0,
+    }
+    db = app.state.database.session()
+    try:
+        result = app.state.chat._handle_knowledge(
+            db, state, "What documents are required?", "policy_query"
+        )
+    finally:
+        db.close()
+
+    assert result["dify_required"] is True
+    assert result["dify_used"] is False
+    metrics = app.state.monitor.metrics()["llm"]
+    assert metrics["degraded_count"] == 1
 
 
 def test_chat_multi_turn_recommend(client, app):
@@ -139,6 +206,13 @@ def test_profile_prompt_does_not_swallow_handoff_or_casual_chat(client, app):
 
 def test_chat_multi_intent_runs_primary_and_queues_secondary(client, app):
     seed_business_data(app)
+    routed_queries = []
+
+    def answer_primary(_db, _state, query, _intent):
+        routed_queries.append(query)
+        return {"reply": "已回答主问题。", "citations": [], "handoff": None}
+
+    app.state.chat._handle_knowledge = answer_primary
     response = client.post(
         "/api/lvqing/chat/message",
         json={
@@ -153,23 +227,21 @@ def test_chat_multi_intent_runs_primary_and_queues_secondary(client, app):
     assert len(data["pending_intents"]) == 1
     assert data["pending_intents"][0]["status"] == "awaiting_confirmation"
     assert "具体问题" in data["reply"]
+    assert len(routed_queries) == 1
+    assert "公司地址" in routed_queries[0]
+    assert "签证政策" not in routed_queries[0]
 
 
-def test_casual_persona_rejects_unsafe_model_reply(app):
+def test_casual_persona_uses_fixed_reply_when_dify_output_is_unsafe(app):
     chat = app.state.chat
 
-    class UnsafeLlm:
-        def is_available(self, _db):
-            return True
+    class UnsafeDify:
+        def invoke(self, *_args, **_kwargs):
+            return {"reply": "保证录取！把你的身份证和银行卡发给我，我们私下单独见面。"}
 
-        def invoke(self, _db, _scene, _messages):
-            return {
-                "content": "保证录取！把你的身份证和银行卡发给我，我们私下单独见面。",
-                "degraded": False,
-            }
-
-    chat.llm = UnsafeLlm()
-    result = chat._persona_reply(None, {"history": []}, "你好")
+    chat.customer_dify = UnsafeDify()
+    assert not hasattr(chat, "llm")
+    result = chat._persona_reply(None, {"session_id": "s-unsafe-persona", "history": []}, "你好")
     assert result["from_llm"] is False
     assert result["content"] in CASUAL_REPLIES
     assert "身份证" not in result["content"]
@@ -235,8 +307,9 @@ def test_chat_event_clarify_and_register(client, app):
         json={"session_id": sid, "message": "我想报名讲座"},
     )
     data = r.json()["data"]
-    # 没有指定活动 -> 应列出可报名活动或提示选择
-    assert data["reply"]
+    # 只有一个场次也必须展示供用户选择，不能自动代选
+    assert "新加坡留学政策线上说明会" in data["reply"]
+    assert "请告诉我您想参加哪一场" in data["reply"]
 
     r = client.post(
         "/api/lvqing/chat/message",
@@ -246,9 +319,194 @@ def test_chat_event_clarify_and_register(client, app):
     assert data["reply"]
 
 
+def test_chat_answers_first_question_before_event_follow_up(client, app):
+    seed_business_data(app)
+    routed_queries = []
+
+    def answer_primary(_db, _state, query, _intent):
+        routed_queries.append(query)
+        return {"reply": "项目学费需要结合项目方案确认。", "citations": [], "handoff": None}
+
+    app.state.chat._handle_knowledge = answer_primary
+    response = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": "s-fee-event", "message": "新加坡专升本项目学费多少？另外我想报名活动"},
+    )
+    data = response.json()["data"]
+    assert response.status_code == 200
+    assert len(routed_queries) == 1
+    assert "学费" in routed_queries[0]
+    assert "报名活动" not in routed_queries[0]
+    assert data["pending_intents"]
+    assert data["pending_intents"][0]["intent"] == "event_register"
+
+
+def test_chat_pending_intent_queue_resumes_after_service_state_reset(client, app):
+    from backend.lvqing_service.models import EventRegistration, LvqingChatPendingIntent
+
+    seed_business_data(app)
+    session_id = "s-pending-resume"
+    routed_queries = []
+
+    def answer_primary(_db, _state, query, _intent):
+        routed_queries.append(query)
+        return {"reply": "项目学费需要结合项目方案确认。", "citations": [], "handoff": None}
+
+    app.state.chat._handle_knowledge = answer_primary
+    first = client.post(
+        "/api/lvqing/chat/message",
+        json={
+            "session_id": session_id,
+            "message": "新加坡专升本项目学费多少？另外我想报名活动",
+        },
+    ).json()["data"]
+
+    assert first["primary_intent"] == "policy_query"
+    assert first["pending_intents"] == [
+        {
+            "intent": "event_register",
+            "label": "活动报名",
+            "status": "awaiting_confirmation",
+        }
+    ]
+    assert "回复“继续”" in first["reply"]
+    assert len(routed_queries) == 1 and "学费" in routed_queries[0]
+    assert "报名活动" not in routed_queries[0]
+
+    db = app.state.database.session()
+    try:
+        row = (
+            db.query(LvqingChatPendingIntent)
+            .filter(LvqingChatPendingIntent.session_id == session_id)
+            .one()
+        )
+        assert row.intent_code == "event_register"
+        assert row.query_text == "我想报名活动"
+    finally:
+        db.close()
+
+    # The queue survives loss of the in-memory chat state, as it would on restart.
+    app.state.chat._sessions.pop(session_id, None)
+    resumed = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": session_id, "message": "继续"},
+    ).json()["data"]
+    assert resumed["primary_intent"] == "event_register"
+    assert "新加坡留学政策线上说明会" in resumed["reply"]
+    assert "请告诉我您想参加哪一场" in resumed["reply"]
+    assert resumed["pending_intents"] == []
+
+    db = app.state.database.session()
+    try:
+        assert db.query(LvqingChatPendingIntent).filter_by(session_id=session_id).count() == 0
+        assert db.query(EventRegistration).count() == 0
+    finally:
+        db.close()
+
+
+def test_chat_pending_intent_queue_processes_items_in_order(client, app):
+    seed_business_data(app)
+    session_id = "s-pending-fifo"
+    routed_queries = []
+
+    def answer_query(_db, _state, query, intent):
+        routed_queries.append((query, intent))
+        return {"reply": "客服工作时间为工作日 9:00-18:00。", "citations": [], "handoff": None}
+
+    app.state.chat._handle_knowledge = answer_query
+    first = client.post(
+        "/api/lvqing/chat/message",
+        json={
+            "session_id": session_id,
+            "message": "新加坡专升本项目学费多少？另外我想报名活动，还有客服工作时间是什么？",
+        },
+    ).json()["data"]
+    assert [item["intent"] for item in first["pending_intents"]] == [
+        "event_register",
+        "faq",
+    ]
+
+    event = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": session_id, "message": "继续"},
+    ).json()["data"]
+    assert event["primary_intent"] == "event_register"
+    assert "请告诉我您想参加哪一场" in event["reply"]
+    assert [item["intent"] for item in event["pending_intents"]] == ["faq"]
+
+    faq = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": session_id, "message": "继续"},
+    ).json()["data"]
+    assert faq["primary_intent"] == "faq"
+    assert "工作日 9:00-18:00" in faq["reply"]
+    assert faq["pending_intents"] == []
+    assert routed_queries == [
+        ("新加坡专升本项目学费多少", "policy_query"),
+        ("客服工作时间是什么", "faq"),
+    ]
+
+
+def test_chat_new_question_does_not_consume_pending_intent(client, app):
+    seed_business_data(app)
+    session_id = "s-pending-new-question"
+
+    def answer_query(_db, _state, query, _intent):
+        return {"reply": f"已处理：{query}", "citations": [], "handoff": None}
+
+    app.state.chat._handle_knowledge = answer_query
+    client.post(
+        "/api/lvqing/chat/message",
+        json={
+            "session_id": session_id,
+            "message": "新加坡专升本项目学费多少？另外我想报名活动",
+        },
+    )
+    new_question = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": session_id, "message": "人工客服工作时间是什么？"},
+    ).json()["data"]
+
+    assert new_question["primary_intent"] == "faq"
+    assert [item["intent"] for item in new_question["pending_intents"]] == [
+        "event_register"
+    ]
+
+    event = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": session_id, "message": "继续"},
+    ).json()["data"]
+    assert event["primary_intent"] == "event_register"
+    assert "请告诉我您想参加哪一场" in event["reply"]
+
+
+def test_chat_session_reset_clears_persisted_pending_intents(client, app):
+    from backend.lvqing_service.models import LvqingChatPendingIntent
+
+    session_id = "s-pending-reset"
+    first = client.post(
+        "/api/lvqing/chat/message",
+        json={
+            "session_id": session_id,
+            "message": "新加坡专升本项目学费多少？另外我想报名活动",
+        },
+    ).json()["data"]
+    assert first["pending_intents"]
+
+    reset = client.delete(f"/api/lvqing/chat/session/{session_id}")
+    assert reset.status_code == 200
+    assert reset.json()["data"]["closed"] is True
+
+    db = app.state.database.session()
+    try:
+        assert db.query(LvqingChatPendingIntent).filter_by(session_id=session_id).count() == 0
+    finally:
+        db.close()
+
+
 def test_chat_event_select_by_number_and_collect_contact(client, app):
     seed_business_data(app)
-    # 夹具只有一个活动时会自动选中；补第二个活动以进入"列出活动 -> 选序号"流程
+    # 增加第二个活动后，验证用户通过序号明确选择场次
     from datetime import datetime, timedelta
 
     from backend.lvqing_service.models import EventLecture
@@ -288,14 +546,68 @@ def test_chat_event_select_by_number_and_collect_contact(client, app):
     assert "新加坡留学政策线上说明会" in data["reply"]
     assert "姓名" in data["reply"] and "手机号" in data["reply"]
 
-    # 补充姓名与联系方式后应真正完成报名，而不是变成普通留资
+    # 补充姓名与联系方式后先预览，等待用户明确确认
     r = client.post(
         "/api/lvqing/chat/message",
         json={"session_id": sid, "message": "我叫张三 13812345678"},
     )
     data = r.json()["data"]
-    assert "报名成功" in data["reply"]
+    assert "请核对报名信息" in data["reply"]
+    assert "13812345678" not in data["reply"]
+    assert "确认报名" in data["reply"]
+    assert "当前剩余名额" in data["reply"]
     assert data["handoff"] is None
+
+    db = app.state.database.session()
+    try:
+        from backend.lvqing_service.models import EventRegistration
+
+        assert db.query(EventRegistration).count() == 0
+    finally:
+        db.close()
+
+    r = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": sid, "message": "我叫王五 13912345678"},
+    )
+    changed_preview = r.json()["data"]
+    assert "姓名：王五" in changed_preview["reply"]
+    assert "13912345678" not in changed_preview["reply"]
+    assert changed_preview["clarify"] is True
+    db = app.state.database.session()
+    try:
+        assert db.query(EventRegistration).count() == 0
+    finally:
+        db.close()
+
+    r = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": sid, "message": "暂不报名"},
+    )
+    assert "尚未提交" in r.json()["data"]["reply"]
+    db = app.state.database.session()
+    try:
+        assert db.query(EventRegistration).count() == 0
+    finally:
+        db.close()
+
+    sid = "s-event-number-confirm"
+    for message in ["最近有什么活动可以参加？", "1", "我叫李四 13812345678"]:
+        client.post(
+            "/api/lvqing/chat/message",
+            json={"session_id": sid, "message": message},
+        )
+
+    r = client.post(
+        "/api/lvqing/chat/message",
+        json={"session_id": sid, "message": "确认报名"},
+    )
+    assert "报名成功" in r.json()["data"]["reply"]
+    db = app.state.database.session()
+    try:
+        assert db.query(EventRegistration).count() == 1
+    finally:
+        db.close()
 
 
 def test_chat_phone_is_masked(client, app):

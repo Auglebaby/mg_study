@@ -7,6 +7,10 @@ class Chat(BaseModel):
     conversation_id: str | None = Field(default=None, max_length=128)
 
 
+class ResetChat(BaseModel):
+    conversation_id: str | None = Field(default=None, max_length=128)
+
+
 class Command(BaseModel):
     query: str = Field(max_length=4000)
     action: str = Field(max_length=64)

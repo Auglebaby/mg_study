@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
-import { clearChat, clearSession, customerTurn, readChat, saveChat, setSession } from '../storage.js'
+import { clearChat, clearSession, customerTurn, readChat, saveChat, setSession, sessionToken } from '../storage.js'
 
 function memoryStorage() {
   const items = new Map()
@@ -15,6 +15,17 @@ beforeEach(() => {
   for (const key of ['sessionStorage', 'localStorage']) {
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: memoryStorage() })
   }
+})
+
+test('登录和恢复会话时清除旧演示标记，保留无关设置', () => {
+  sessionStorage.setItem('portal:example:user', '7')
+  sessionStorage.setItem('portal:example:live', '0')
+  sessionStorage.setItem('unrelated', 'keep')
+  setSession('new')
+  assert.equal(sessionToken(), 'new')
+  assert.equal(sessionStorage.getItem('portal:example:user'), null)
+  assert.equal(sessionStorage.getItem('portal:example:live'), null)
+  assert.equal(sessionStorage.getItem('unrelated'), 'keep')
 })
 
 const history = Array.from({ length: 11 }, (_, i) => ({

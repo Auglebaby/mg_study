@@ -5,6 +5,49 @@ from __future__ import annotations
 from backend.lvqing_service.services.monitor_service import Monitor
 
 
+def test_api_error_rate_triggers_after_minimum_sample(settings):
+    settings.alert_min_requests = 2
+    settings.alert_error_rate = 0.5
+    monitor = Monitor(settings)
+
+    monitor.record_request("GET", "/health", 200, 20)
+    monitor.record_request("POST", "/api/lvqing/llm/invoke", 503, 10)
+
+    alerts = monitor.alerts()
+    assert len(alerts) == 1
+    assert alerts[0]["rule"] == "api_error_rate"
+
+
+def test_alert_read_rechecks_rate_after_last_success(settings):
+    settings.alert_min_requests = 2
+    settings.alert_error_rate = 0.5
+    monitor = Monitor(settings)
+
+    monitor.record_request("GET", "/api/lvqing/example", 503, 10)
+    monitor.record_request("GET", "/api/lvqing/example", 200, 10)
+
+    alerts = monitor.alerts()
+    assert [alert["rule"] for alert in alerts] == ["api_error_rate"]
+    assert len(monitor.alerts(include_acked=True)) == 1
+
+
+def test_degraded_fallback_is_counted(settings):
+    monitor = Monitor(settings)
+
+    monitor.record_llm_event(
+        {
+            "type": "degraded",
+            "scene": "m2_customer_service",
+            "model": "dify_customer_chatflow",
+            "fallback": "local_rag",
+        }
+    )
+
+    llm = monitor.metrics()["llm"]
+    assert llm["degraded_count"] == 1
+    assert llm["calls"] == 0
+
+
 def test_slow_success_triggers_latency_alert(settings):
     settings.alert_min_requests = 2
     settings.alert_p95_latency_ms = 100

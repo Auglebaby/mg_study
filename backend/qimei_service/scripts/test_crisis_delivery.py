@@ -140,6 +140,45 @@ class CrisisDeliveryTest(unittest.TestCase):
         self.assertFalse(self.rows(StudentHumanHandover))
         self.assertFalse(self.rows(StudentNotifyOutbox))
 
+    def test_audit_token_is_scoped_and_not_forwarded(self):
+        with patch.multiple(settings, audit_service_token="fixture-audit",
+                            junjie_base_url="http://127.0.0.1:8005",
+                            wenhao_notify_key="fixture-notify", wenhao_base_url="http://127.0.0.1:8004"):
+            for url, expected in [
+                ("http://127.0.0.1:8005/api/junjie/audit/check", "fixture-audit"),
+                ("http://127.0.0.1:8005/api/junjie/audit/other", None),
+                ("http://127.0.0.1:8004/api/wenhao/notify/send", None),
+            ]:
+                with self.assertRaises(OSError):
+                    self.original_post(url, {})
+                req = self.http.call_args.args[0]
+                self.assertEqual(req.get_header("X-audit-token"), expected)
+                self.assertNotIn("X-audit-token", req.headers)
+                if expected:
+                    self.assertIsNone(req.get_header("X-service-key"))
+            self.http.reset_mock()
+            for address in ["http://remote.invalid", "https://name@remote.invalid", "https://remote.invalid/?x=1"]:
+                with patch.object(settings, "junjie_base_url", address), self.assertRaises(ValueError):
+                    self.original_post(address + "/api/junjie/audit/check", {})
+            with patch.object(settings, "audit_service_token", ""), self.assertRaises(ValueError):
+                self.original_post(settings.junjie_base_url + "/api/junjie/audit/check", {})
+            self.http.assert_not_called()
+
+    def test_real_audit_403_cannot_approve_or_hide_pending(self):
+        from io import BytesIO
+        url = settings.junjie_base_url.rstrip("/") + "/api/junjie/audit/check"
+        with patch.multiple(settings, mock_base_services=False, audit_service_token="fixture-audit"), \
+                patch.object(base.clients, "_post_json", self.original_post):
+            for status, code in [("pending", "audit_pending"), ("rejected", "audit_rejected"),
+                                 ("approved", "audit_unavailable"), (None, "audit_unavailable")]:
+                reply = {"code": 4003, "data": {"audit_status": status, "audit_log_id": 41} if status else None}
+                self.http.side_effect = HTTPError(url, 403, "blocked", {}, BytesIO(json.dumps(reply).encode()))
+                result = self.ask("我要退费")
+                self.assertEqual(result["data"]["reason"], code)
+                self.assertFalse(result["risk"]["teacher_notified"])
+                self.assertFalse(self.rows(StudentHumanHandover))
+                self.assertFalse(self.rows(StudentNotifyOutbox))
+
     def test_service_key_only_on_notify(self):
         with patch.object(settings, "wenhao_notify_key", "fixture"), \
                 patch.object(settings, "wenhao_base_url", "http://127.0.0.1:8004"):

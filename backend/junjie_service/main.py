@@ -8,18 +8,27 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from common import CODE_INTERNAL, CODE_PARAM, fail, ok
 from config import Settings, load_settings
 from db import ping_database
+from routers.assistant import router as assistant_router
 from routers.audit import router as audit_router
+from routers.daily_management import router as daily_management_router
+from routers.audit_console import router as audit_console_router
+from routers.voice_draft import router as voice_draft_router
+from routers.daily_report import router as daily_report_router
 from routers.org import router as org_router
+from routers.org_directory import router as org_directory_router
 from routers.report import router as report_router
+from routers.report_ai import router as report_ai_router
 from routers.report_ext import router as report_ext_router
 from services.report_service import ReportServiceError
 from services.report_scheduler import (
@@ -72,7 +81,29 @@ app = FastAPI(
 app.include_router(org_router, prefix="/api/junjie")
 app.include_router(audit_router, prefix="/api/junjie")
 app.include_router(report_router, prefix="/api/junjie")
+app.include_router(report_ai_router, prefix="/api/junjie")
 app.include_router(report_ext_router, prefix="/api/junjie")
+# 个人台账的静态路径 /me/ledger 必须先于 /me/{report_date} 注册，避免被动态日期段吞掉。
+app.include_router(daily_management_router, prefix="/api/junjie")
+app.include_router(daily_report_router, prefix="/api/junjie")
+app.include_router(assistant_router, prefix="/api/junjie")
+app.include_router(org_directory_router, prefix="/api/junjie")
+app.include_router(audit_console_router, prefix="/api/junjie")
+app.include_router(voice_draft_router, prefix="/api/junjie")
+
+# 俊杰前端与工作台扩展作为同源静态资源由本服务托管，不代理或改写其他成员的服务。
+# dist 由 npm run build 生成；测试或尚未构建时 check_dir=False，避免影响后端启动。
+FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend" / "junjie_web"
+app.mount(
+    "/api/junjie/ui/integration",
+    StaticFiles(directory=str(FRONTEND_DIR / "integration"), check_dir=False),
+    name="junjie-ui-integration",
+)
+app.mount(
+    "/api/junjie/ui/app",
+    StaticFiles(directory=str(FRONTEND_DIR / "dist"), html=True, check_dir=False),
+    name="junjie-insight-app",
+)
 
 
 @app.get("/", include_in_schema=False)

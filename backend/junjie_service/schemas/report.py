@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
 
 REPORT_TYPES = (
     "customer_ops",
@@ -81,6 +81,64 @@ class ReportPreviewRequest(BaseModel):
         description="数据范围（sys_organization.org_name）；当前 daily_summary 仅支持全公司（不传）",
     )
     template_config: TemplateConfig | None = Field(default=None)
+
+
+class AIReportDraftRequest(BaseModel):
+    """四份通用报告的 AI 草稿请求；身份、口径和上游配置均由服务端决定。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    report_type: Literal[
+        "customer_ops",
+        "daily_summary",
+        "weekly_summary",
+        "complaint_weekly",
+    ]
+    report_date: date = Field(..., description="报告观察日（YYYY-MM-DD）")
+
+
+class DailyReportSaveRequest(BaseModel):
+    """员工本人日报的草稿/确认提交载荷；身份与状态只由服务端决定。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    raw_text: StrictStr | None = Field(
+        default=None,
+        max_length=4000,
+        description="单框日报原文；与旧版三栏互斥。可含任意段落与换行，由服务端按原文保存",
+    )
+    structured_sections: dict | None = Field(
+        default=None,
+        description="可选：用户明确采用的 AI 整理建议（五类字符串数组），仅与 raw_text 一并提交；原文保持不变",
+    )
+    content: StrictStr = Field(
+        default="", max_length=4000, description="旧版三栏：今日完成的工作，每行一项"
+    )
+    risks: StrictStr = Field(
+        default="", max_length=4000, description="问题与风险，每行一项；没有可留空"
+    )
+    next_plan: StrictStr = Field(
+        default="", max_length=4000, description="明日计划，每行一项；没有可留空"
+    )
+    expected_update_time: StrictStr | None = Field(
+        default=None, max_length=128, description="编辑已有记录时必填；取自最近一次保存返回的不透明 update_time 修订值"
+    )
+
+
+class DailyReportWithdrawRequest(BaseModel):
+    """仅本人撤回今天已提交日报；必须带上次读到的修订令牌。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expected_update_time: StrictStr = Field(
+        ..., min_length=1, max_length=128, description="已提交日报的当前修订令牌"
+    )
+
+
+class OnboardingChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: StrictStr = Field(..., min_length=1, max_length=1000, description="希望向入职指引询问的问题")
 
 
 class ScheduleCreateRequest(BaseModel):

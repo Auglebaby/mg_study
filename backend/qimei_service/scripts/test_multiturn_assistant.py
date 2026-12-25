@@ -32,6 +32,57 @@ class MultiTurnTest(unittest.TestCase):
         self.send("确认设置")
         self.assertEqual(self.rows(m.StudentCustomReminder)[0].remind_at, item.deadline-timedelta(days=1))
 
+    def test_exam_time_and_lead_followup(self):
+        result = self.send("提醒我明早9点考试")
+        preview = result["data"]["preview"]
+        self.assertEqual(preview["title"], "考试")
+        self.assertIn("09:00:00", preview["local_time"])
+        self.assertIn("提前", result["reply"])
+        self.assertIn("08:30:00", self.send("提前30分钟")["reply"])
+        self.assertIn("08:00:00", self.send("改成提前一小时")["reply"])
+        self.assertFalse(self.rows(m.StudentCustomReminder))
+        self.send("确认设置")
+        rows = self.rows(m.StudentCustomReminder)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].remind_at.hour, 8)
+        self.assertEqual(rows[0].title, "考试")
+        self.send("确认设置")
+        self.assertEqual(len(self.rows(m.StudentCustomReminder)), 1)
+        due = rows[0].remind_at
+        with patch.object(chat.academic_service, "notify_send", return_value={"send_status":"sent"}) as notify:
+            scan = chat.academic_service.scan_custom_reminders
+            self.assertEqual(scan(self.db, current=due-timedelta(seconds=1))["sent"], 0)
+            self.assertEqual(scan(self.db, current=due)["sent"], 1)
+            self.assertEqual(scan(self.db, current=due)["sent"], 0)
+            notify.assert_called_once()
+            self.assertEqual(notify.call_args.kwargs["user_id"], self.student.user_id)
+
+    def test_exam_offset_and_cancel(self):
+        for text in ("提醒我明早9点考试，提前半小时", "明早9点考试，提前30分钟提醒我", "设明早9点考试提醒"):
+            p = self.send(text, new=True)["data"]["preview"]
+            self.assertEqual(p["title"], "考试")
+            self.assertIn("08:30" if "提前" in text else "09:00", p["local_time"])
+            self.send("放弃")
+        self.assertFalse(self.rows(m.StudentCustomReminder))
+
+    def test_invalid_offset_never_confirms_stale_time(self):
+        self.send("提醒我明早9点考试")
+        self.assertNotIn("preview", self.send("提前999小时")["data"])
+        self.send("确认设置")
+        self.assertFalse(self.rows(m.StudentCustomReminder))
+
+    def test_exam_needs_date_and_preserves_time_zone(self):
+        result = self.send("设8点考试提醒")
+        self.assertIn("日期", result["reply"])
+        self.assertNotIn("preview", result["data"])
+        p = self.send("明天柏林时间上午8点")["data"]["preview"]
+        self.assertEqual(p["timezone"],"Europe/Berlin")
+        self.assertEqual(p["title"],"考试")
+        p = self.send("提前十分钟")["data"]["preview"]
+        self.assertIn("07:50",p["local_time"])
+        self.assertEqual(p["timezone"],"Europe/Berlin")
+        self.assertFalse(self.rows(m.StudentCustomReminder))
+
     def test_relative_exam_and_stale(self):
         item = self.deadline("exam", title="德福笔试")
         self.send("德国考试时间")
@@ -131,10 +182,45 @@ class MultiTurnTest(unittest.TestCase):
             self.assertIn("English",ai.call_args.args[0][0]["content"])
             self.assertEqual(r["reply_language"],"en")
 
+    def test_local_grammar_edit_preserves_reference(self):
+        with patch.multiple(settings, mock_base_services=False, public_model_enabled=True,
+                            deepseek_enabled=True, deepseek_api_key="synthetic",
+                            memory_external_enabled=True, model_session_only=True, memory_enabled=True), \
+                patch.object(chat, "deepseek_chat", return_value={
+                    "ok": True, "reply": "I borrowed a book. The librarian lent me a dictionary."
+                }) as ai:
+            self.send("用这两个词各写一句英语例句。")
+            self.send("只把第二句改成一般疑问句，保留中文翻译。")
+            prompt = ai.call_args.args[0][0]["content"]
+            self.assertIn("The librarian lent me a dictionary.", prompt)
+            self.assertIn("保留原句的人称", prompt)
+
     def test_business_not_replayed(self):
         self.deadline(title="私有课题")
         self.send("我的论文什么时候截止")
         self.assertNotIn("私有课题",memory_service.build_context_pack(self.db,self.student,session_id=self.sid)["text"])
+
+    def test_session_only_context(self):
+        with patch.multiple(settings, mock_base_services=False, public_model_enabled=True,
+                            deepseek_enabled=True, deepseek_api_key="synthetic",
+                            memory_external_enabled=True, model_session_only=True, memory_enabled=True), \
+                patch.object(chat, "deepseek_chat", return_value={"ok":True, "reply":"分组背单词。"}) as ai, \
+                patch.object(memory_service, "build_context_pack", side_effect=AssertionError("不可读取长期记忆")):
+            self.deadline(title="私有课题")
+            self.send("我的论文什么时候截止")
+            self.send("如何背单词")
+            self.send("我只有十分钟，能帮我安排一下吗？")
+            prompt = ai.call_args.args[0][0]["content"]
+            self.assertIn("分组背单词",prompt)
+            self.assertNotIn("私有课题",prompt)
+            self.assertNotIn("我的论文",prompt)
+            self.assertTrue(ai.call_args.kwargs["trusted_context"])
+            self.send("如何做笔记",new=True)
+            self.assertNotIn("分组背单词", ai.call_args.args[0][0]["content"])
+            ai.reset_mock()
+            for text in ("我叫测试同学，帮我排个计划", "我的申请进度", "我不想活了", "不要记住我的问题"):
+                self.assertIsNone(chat._deepseek_fallback(self.db,self.student,text,reason="unmatched_question"))
+            ai.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -18,17 +18,63 @@ logger = logging.getLogger("lvqing.customer_dify")
 class CustomerDifyError(Exception):
     """A safe-to-log customer-service workflow error."""
 
+    def __init__(self, message: str, http_status: int = 502) -> None:
+        super().__init__(message)
+        self.http_status = http_status
+
 
 class CustomerServiceDify:
     def __init__(
         self,
         settings: DifySettings,
         transport: httpx.BaseTransport | None = None,
+        monitor=None,
     ) -> None:
         self.settings = settings
         self.transport = transport
+        self.monitor = monitor
 
     def invoke(
+        self,
+        query: str,
+        *,
+        session_id: str,
+        conversation_id: str | None = None,
+    ) -> dict[str, Any]:
+        started_at = time.monotonic()
+        success = False
+        timed_out = False
+        rate_limited = False
+        try:
+            result = self._invoke(query, session_id=session_id, conversation_id=conversation_id)
+            success = True
+            return result
+        except CustomerDifyError as exc:
+            timed_out = "超时" in str(exc)
+            rate_limited = exc.http_status == 429
+            raise
+        finally:
+            if self.monitor is not None:
+                self.monitor.record_llm_event(
+                    {
+                        "type": "call",
+                        "scene": "m2_customer_service",
+                        "model": "dify_customer_chatflow",
+                        "success": success,
+                        "timeout": timed_out,
+                        "latency_ms": round((time.monotonic() - started_at) * 1000, 2),
+                    }
+                )
+                if rate_limited:
+                    self.monitor.record_llm_event(
+                        {
+                            "type": "rate_limited",
+                            "scene": "m2_customer_service",
+                            "model": "dify_customer_chatflow",
+                        }
+                    )
+
+    def _invoke(
         self,
         query: str,
         *,
@@ -62,11 +108,20 @@ class CustomerServiceDify:
             logger.warning("Customer Dify Chatflow timed out")
             raise CustomerDifyError("客服知识工作流调用超时") from exc
         except httpx.HTTPStatusError as exc:
+            rate_limited = exc.response.status_code == 429
             logger.warning(
                 "Customer Dify Chatflow returned HTTP %s",
                 exc.response.status_code,
             )
-            raise CustomerDifyError("客服知识工作流暂不可用") from exc
+            message = (
+                "客服知识工作流触发限流，请稍后重试"
+                if rate_limited
+                else "客服知识工作流暂不可用"
+            )
+            raise CustomerDifyError(
+                message,
+                http_status=429 if rate_limited else 502,
+            ) from exc
         except httpx.RequestError as exc:
             logger.warning("Customer Dify Chatflow connection failed")
             raise CustomerDifyError("客服知识工作流暂不可用") from exc
@@ -121,6 +176,13 @@ class CustomerServiceDify:
                 "version": resource.get("document_version"),
                 "effective_date": None,
             }
+            doc_metadata = resource.get("doc_metadata")
+            if not isinstance(doc_metadata, dict):
+                doc_metadata = {}
+            for field in ("effective_date", "updated_at"):
+                value = resource.get(field) or doc_metadata.get(field)
+                if isinstance(value, str) and value.strip():
+                    citation[field] = value.strip()
             if isinstance(resource.get("score"), (int, float)):
                 citation["score"] = float(resource["score"])
             citations.append(citation)

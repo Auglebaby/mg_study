@@ -43,8 +43,11 @@ def test_handoff_status_ticket_contact_ack(client):
         json={"contact": "13812345678", "name": "张三"},
     )
     data = r.json()["data"]
-    assert data["lead"] is not None
-    assert data["lead_id"]
+    # Attaching contact details updates the handoff ticket only. CRM lead
+    # creation is handled by the chat preview and explicit confirmation flow.
+    assert data["lead"] is None
+    assert data["lead_id"] is None
+    assert data["ticket"]["contact"] == "138****5678"
     assert "13812345678" not in str(r.json())
 
     r = client.post(f"/api/lvqing/handoff/tickets/{ticket_id}/ack")

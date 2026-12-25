@@ -24,6 +24,9 @@ def test_projects_list_and_recommend(client, app):
     assert data["slots"]["country"] == "新加坡"
     first = data["recommendations"][0]
     assert "新加坡" in first["project_name"]
+    assert first["reasons"]
+    assert data["disclaimer"]
+    assert data["lead_prompt"]
 
 
 def test_recommend_missing_slots(client, app):
@@ -31,8 +34,108 @@ def test_recommend_missing_slots(client, app):
     r = client.post("/api/lvqing/recommend", json={})
     assert r.json()["code"] == 0
     data = r.json()["data"]
-    # 缺教育/国家时应给出澄清而非崩溃
-    assert "clarify" in data or "missing_slots" in data or data["recommendations"] is not None
+    assert data["need_more_info"] is True
+    assert data["missing"] == ["education", "country"]
+    assert "学历" in data["question"]
+    assert "国家" in data["question"]
+    assert data["recommendations"] == []
+
+
+def test_recommendation_only_claims_timeline_match_with_project_evidence(client, app):
+    seed_business_data(app)
+    request = {
+        "education": "高中",
+        "country": "新加坡",
+        "timeline": "2027年秋季",
+    }
+
+    without_schedule = client.post("/api/lvqing/recommend", json=request).json()["data"]
+    item = without_schedule["recommendations"][0]
+    assert not any("相关时间安排" in reason for reason in item["reasons"])
+    assert any("未注明与「2027年秋季」匹配" in risk for risk in item["risks"])
+
+    db = app.state.database.session()
+    try:
+        project = (
+            db.query(CourseProject)
+            .filter(CourseProject.project_name == "新加坡国际本科直通车计划")
+            .one()
+        )
+        project.description += " 项目计划于2027年秋季开学。"
+        db.commit()
+    finally:
+        db.close()
+
+    with_schedule = client.post("/api/lvqing/recommend", json=request).json()["data"]
+    item = with_schedule["recommendations"][0]
+    assert any("项目资料注明「2027年秋季」相关时间安排" in reason for reason in item["reasons"])
+    assert not any("未注明与「2027年秋季」匹配" in risk for risk in item["risks"])
+
+
+def test_recommendation_flags_project_with_unknown_price_for_budget_check(client, app):
+    seed_business_data(app)
+    db = app.state.database.session()
+    try:
+        db.add(
+            CourseProject(
+                project_name="新加坡高中升学咨询项目",
+                category="国际本科",
+                description="面向高中毕业生的新加坡升学规划。",
+                target_audience="高中",
+                price=None,
+                duration="待确认",
+                tags=["新加坡", "高中"],
+                status=1,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    result = client.post(
+        "/api/lvqing/recommend",
+        json={"education": "高中", "country": "新加坡", "budget_max": 100000},
+    ).json()["data"]
+    unknown_price = next(item for item in result["recommendations"] if item["price"] is None)
+    assert any("未标明总费用" in risk for risk in unknown_price["risks"])
+
+
+def test_recommendation_uses_major_when_project_data_supports_it(client, app):
+    seed_business_data(app)
+    db = app.state.database.session()
+    try:
+        project = (
+            db.query(CourseProject)
+            .filter(CourseProject.project_name == "新加坡国际本科直通车计划")
+            .one()
+        )
+        project.description += " 可衔接计算机专业方向。"
+        db.commit()
+    finally:
+        db.close()
+
+    result = client.post(
+        "/api/lvqing/recommend",
+        json={"education": "高中", "country": "新加坡", "major": "计算机"},
+    ).json()["data"]
+    item = result["recommendations"][0]
+    assert any("专业方向「计算机」相关" in reason for reason in item["reasons"])
+
+
+def test_recommendation_applies_country_alias_and_budget_as_hard_filters(client, app):
+    seed_business_data(app)
+    australia = client.post(
+        "/api/lvqing/recommend",
+        json={"education": "本科", "country": "澳洲", "budget_max": 100000},
+    ).json()["data"]
+    assert australia["slots"]["country"] == "澳洲"
+    assert all("新加坡" not in item["project_name"] for item in australia["recommendations"])
+
+    over_budget = client.post(
+        "/api/lvqing/recommend",
+        json={"education": "高中", "country": "新加坡", "budget_max": 50000},
+    ).json()["data"]
+    assert over_budget["recommendations"] == []
 
 
 def test_project_not_found(client):

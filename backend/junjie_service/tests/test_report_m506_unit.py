@@ -35,12 +35,16 @@ from services import report_scheduler as sched  # noqa: E402
 from services import report_workflow as wf  # noqa: E402
 from services.report_permissions import (  # noqa: E402
     Actor,
+    DASHBOARD_TYPES,
+    SHARED_DASHBOARD_TYPES,
     actor_from_row,
     can_access_report,
     can_generate_report,
     can_modify_schedule,
+    can_view_shared_report,
     can_view_schedule,
     normalize_scope,
+    visible_dashboard_types,
 )
 from services.report_service import METRIC_META, ReportServiceError  # noqa: E402
 
@@ -291,11 +295,84 @@ class PermissionTests(unittest.TestCase):
         self.assertFalse(can_modify_schedule(TEACH_TEAM, {"report_type": "daily_summary"}))
 
     def test_employee_and_student_denied(self):
+        self.assertFalse(can_generate_report(EMPLOYEE, "daily_summary", None))
+        self.assertFalse(can_view_schedule(EMPLOYEE, {"report_type": "daily_summary"}))
+        self.assertFalse(can_modify_schedule(EMPLOYEE, {"report_type": "daily_summary"}))
         for actor in (EMPLOYEE, STUDENT):
-            self.assertFalse(can_generate_report(actor, "daily_summary", None))
-            self.assertFalse(can_access_report(actor, {"report_type": "daily_summary", "is_formal": 1, "is_current": 1}, "view"))
-            self.assertFalse(can_view_schedule(actor, {"report_type": "daily_summary"}))
-            self.assertFalse(can_modify_schedule(actor, {"report_type": "daily_summary"}))
+            # 仅有 formal/current 标志不是共享发布；必须 completed 且类型在共享白名单。
+            self.assertFalse(
+                can_access_report(
+                    actor, {"report_type": "daily_summary", "is_formal": 1, "is_current": 1}, "view"
+                )
+            )
+            self.assertFalse(
+                can_access_report(
+                    actor,
+                    {"report_type": "daily_summary", "status": "completed", "is_formal": 0, "is_current": 1},
+                    "view",
+                )
+            )
+            self.assertFalse(
+                can_access_report(
+                    actor,
+                    {"report_type": "daily_summary", "status": "completed", "is_formal": 1, "is_current": 0},
+                    "view",
+                )
+            )
+            self.assertFalse(can_view_shared_report(actor, {"report_type": "daily_summary"}))
+
+    def test_shared_readonly_scope_for_employees_and_team_leaders(self):
+        for actor in (EMPLOYEE, TEACH_TEAM, PSYCH_TEAM):
+            for report_type in ("daily_summary", "weekly_summary"):
+                for scope in (None, actor.department):
+                    report = {
+                        "report_type": report_type,
+                        "status": "completed",
+                        "is_formal": 1,
+                        "is_current": 1,
+                        "department_scope": scope,
+                    }
+                    with self.subTest(actor=actor.id, report_type=report_type, scope=scope):
+                        self.assertTrue(can_view_shared_report(actor, report))
+                        self.assertTrue(can_access_report(actor, report, "view"))
+                        for action in ("export", "generate", "confirm"):
+                            self.assertFalse(can_access_report(actor, report, action))
+                for field, bad_value in (("status", "failed"), ("is_formal", 0), ("is_current", 0)):
+                    report = {
+                        "report_type": report_type,
+                        "status": "completed",
+                        "is_formal": 1,
+                        "is_current": 1,
+                        "department_scope": None,
+                        field: bad_value,
+                    }
+                    self.assertFalse(can_access_report(actor, report, "view"))
+                other = {
+                    "report_type": report_type,
+                    "status": "completed",
+                    "is_formal": 1,
+                    "is_current": 1,
+                    "department_scope": "其他部门",
+                }
+                self.assertFalse(can_access_report(actor, other, "view"))
+                for report_type in ("customer_ops", "complaint_weekly", "psych_weekly"):
+                    restricted = {
+                        "report_type": report_type,
+                        "status": "completed",
+                        "is_formal": 1,
+                        "is_current": 1,
+                        "department_scope": None,
+                    }
+                    self.assertFalse(can_view_shared_report(actor, restricted))
+                    self.assertFalse(can_access_report(actor, restricted, "view"))
+
+    def test_shared_dashboard_types_are_minimal_and_readonly(self):
+        self.assertEqual(visible_dashboard_types(ADMIN), DASHBOARD_TYPES)
+        self.assertEqual(visible_dashboard_types(MANAGER), {"customer_ops", "weekly_summary", "complaint_weekly"})
+        for actor in (EMPLOYEE, TEACH_TEAM, PSYCH_TEAM):
+            self.assertEqual(visible_dashboard_types(actor), SHARED_DASHBOARD_TYPES)
+            self.assertEqual(visible_dashboard_types(actor), {"weekly_summary"})
+        self.assertEqual(visible_dashboard_types(STUDENT), frozenset())
 
     def test_normalize_scope(self):
         for value in (None, "", "   ", "*", "ALL", "all", "全公司"):
@@ -426,7 +503,7 @@ class NotificationTests(unittest.TestCase):
         with patch.object(
             nc.urllib.request,
             "urlopen",
-            return_value=FakeHTTPResponse(b'{"code":0,"message":"ok","data":{"id":1}}'),
+            return_value=FakeHTTPResponse(b'{"code":0,"message":"ok","data":{"log_id":1,"send_status":"sent","deliveries":[{"log_id":1,"channel":"system","send_status":"sent","mock":false}]}}'),
         ) as urlopen:
             result = nc.send_notification(
                 settings,
@@ -440,10 +517,11 @@ class NotificationTests(unittest.TestCase):
             )
         self.assertEqual(result["status"], "sent")
         self.assertEqual(result["response"]["code"], 0)
+        self.assertEqual(result["log_id"], 1)
         request = urlopen.call_args.args[0]
         self.assertEqual(request.full_url, "http://127.0.0.1:8004/api/wenhao/notify/send")
         self.assertEqual(request.get_method(), "POST")
-        self.assertEqual(request.headers.get("Authorization"), "Bearer secret-token")
+        self.assertEqual({k.lower(): v for k, v in request.headers.items()}.get("x-service-key"), "secret-token")
         payload = json.loads(request.data.decode("utf-8"))
         self.assertEqual(payload["user_id"], 2)
         self.assertEqual(payload["notification_type"], "report_failed")
@@ -953,11 +1031,30 @@ class WorkflowOperationTests(unittest.TestCase):
                 TEACH_TEAM,
                 [
                     "report_type IN (%s,%s)",
-                    "department_scope = %s",
-                    "is_formal = 1 AND is_current = 1",
+                    "status = 'completed' AND is_formal = 1 AND is_current = 1",
+                    "(department_scope IS NULL OR department_scope = %s)",
                     "ORDER BY id DESC LIMIT %s OFFSET %s",
                 ],
-                [TEACH_TEAM.department],
+                ["daily_summary", "weekly_summary", TEACH_TEAM.department],
+            ),
+            (
+                EMPLOYEE,
+                [
+                    "report_type IN (%s,%s)",
+                    "status = 'completed' AND is_formal = 1 AND is_current = 1",
+                    "(department_scope IS NULL OR department_scope = %s)",
+                    "ORDER BY id DESC LIMIT %s OFFSET %s",
+                ],
+                ["daily_summary", "weekly_summary", EMPLOYEE.department],
+            ),
+            (
+                PSYCH_TEAM,
+                [
+                    "report_type IN (%s,%s)",
+                    "OR (report_type IN (%s) AND department_scope = %s AND status = 'completed' AND is_formal = 1 AND is_current = 1)",
+                    "ORDER BY id DESC LIMIT %s OFFSET %s",
+                ],
+                ["daily_summary", "weekly_summary", PSYCH_TEAM.department, "psych_weekly", PSYCH_TEAM.department],
             ),
         ]:
             with self.subTest(actor=actor.id):
@@ -977,9 +1074,24 @@ class WorkflowOperationTests(unittest.TestCase):
         cur = FakeCursor(make_handler(recorder))
         with patch.object(wf, "db_cursor", cursor_provider(cur)):
             with self.assertRaises(ReportServiceError) as ctx:
-                wf.list_reports(settings, EMPLOYEE)
+                wf.list_reports(settings, STUDENT)
             self.assertEqual(ctx.exception.code, 4003)
         self.assertEqual(recorder, [])
+        # 客户端过滤参数只能收窄，不能把只读范围改成草稿、历史版或敏感类型。
+        recorder_ro = []
+        cur_ro = FakeCursor(make_handler(recorder_ro))
+        with patch.object(wf, "db_cursor", cursor_provider(cur_ro)):
+            result = wf.list_reports(settings, EMPLOYEE, report_type="psych_weekly", is_formal=0)
+        self.assertEqual(result["items"], [])
+        sql, params = recorder_ro[1]
+        self.assertIn("report_type IN (%s,%s) AND status = 'completed' AND is_formal = 1 AND is_current = 1", sql)
+        self.assertIn("(department_scope IS NULL OR department_scope = %s)", sql)
+        self.assertIn("report_type = %s", sql)
+        self.assertIn("is_formal = %s", sql)
+        self.assertEqual(
+            params,
+            ("daily_summary", "weekly_summary", EMPLOYEE.department, "psych_weekly", 0, 20, 0),
+        )
         with patch.object(wf, "db_cursor", cursor_provider(cur)):
             for kwargs in (
                 {"page": 0},
@@ -1016,6 +1128,100 @@ class WorkflowOperationTests(unittest.TestCase):
             params,
             ("daily_summary", "completed", 1, 1, date(2026, 11, 1), date(2026, 11, 30), 5, 5),
         )
+
+    def test_shared_detail_aggregates_named_metrics_and_rebuilds_html_for_readonly_roles(self):
+        settings = make_settings()
+        built = build_sample_payload()
+        row = full_report_row(report_content=json.dumps(built["content"], ensure_ascii=False), report_html=built["html"])
+        self.assertIn("林班主任", built["html"])
+        self.assertIn("林班主任", json.dumps(built["snapshot"], ensure_ascii=False))
+
+        def reader(_settings):
+            @contextmanager
+            def _cm():
+                yield FakeCursor(lambda sql, params, cursor: row if "FROM report_generation WHERE id = %s" in sql else [])
+
+            return _cm()
+
+        for actor in (EMPLOYEE, TEACH_TEAM, PSYCH_TEAM):
+            with self.subTest(actor=actor.id), patch.object(wf, "db_cursor", reader):
+                detail = wf.get_report_detail(settings, actor, 31)
+                rendered = json.dumps(detail, ensure_ascii=False, default=str)
+                self.assertNotIn("林班主任", rendered)
+                self.assertNotIn("user_id\": 3", rendered)
+                self.assertEqual(detail["permissions"], {
+                    "can_view": True,
+                    "can_export": False,
+                    "can_confirm": False,
+                    "can_rerun": False,
+                    "personal_details_redacted": True,
+                })
+                self.assertIn("仅展示聚合指标", detail["report_content"]["shared_view_note"])
+                for key in ("report_content", "sql_stats"):
+                    metrics = (
+                        detail[key]["summary"]["metrics"] if key == "report_content" else detail[key]["metrics"]
+                    )
+                    metric = next(
+                        m for m in metrics if m["metric_key"] == "unsubmitted_list"
+                    )
+                    self.assertEqual(metric["value"], 1)
+                    self.assertIs(metric["detail_redacted"], True)
+                self.assertTrue(detail["report_html"])
+                self.assertNotIn("林班主任", detail["report_html"])
+                # 数字指标仍保留原值；列表不是被删空而是保留真实人数。
+                numeric = next(
+                    m for m in detail["report_content"]["summary"]["metrics"] if m["metric_key"] == "due_count"
+                )
+                self.assertEqual(numeric["value"], 11)
+
+        for actor in (ADMIN, MANAGER):
+            with self.subTest(full_access_actor=actor.id), patch.object(wf, "db_cursor", reader):
+                detail = wf.get_report_detail(settings, actor, 31)
+                self.assertIn("林班主任", json.dumps(detail["report_content"], ensure_ascii=False))
+                self.assertEqual(detail["report_html"], built["html"])
+                self.assertNotIn("personal_details_redacted", detail["permissions"])
+
+        for actor in (EMPLOYEE, TEACH_TEAM):
+            with self.subTest(export_actor=actor.id), patch.object(wf, "db_cursor", reader):
+                with self.assertRaises(ReportServiceError) as ctx:
+                    wf.export_report(settings, actor, 31, "pdf")
+                self.assertEqual(ctx.exception.code, 4003)
+
+        # 历史版即使被直接按 id 找到，也必须在权限层拒绝；不能只依赖列表过滤。
+        historical = full_report_row(is_current=0)
+        cur = FakeCursor(lambda sql, params, cursor: historical if "FROM report_generation WHERE id = %s" in sql else [])
+        with patch.object(wf, "db_cursor", cursor_provider(cur)):
+            with self.assertRaises(ReportServiceError) as ctx:
+                wf.get_report_detail(settings, EMPLOYEE, 31)
+            self.assertEqual(ctx.exception.code, 4003)
+
+    def test_shared_list_items_do_not_embed_raw_personnel_lists(self):
+        settings = make_settings()
+        row = full_report_row()
+
+        def handler(sql, params, cursor):
+            if "SELECT COUNT(*) AS total" in sql:
+                return {"total": 1}
+            return [row]
+
+        cur = FakeCursor(handler)
+        with patch.object(wf, "db_cursor", cursor_provider(cur)):
+            result = wf.list_reports(settings, EMPLOYEE)
+        self.assertEqual(result["total"], 1)
+        item = result["items"][0]
+        self.assertNotIn("林班主任", json.dumps(item, ensure_ascii=False, default=str))
+        self.assertNotIn("report_html", item)
+        self.assertNotIn("sql_stats", item)
+        self.assertIn("仅展示聚合指标", item["report_content"]["shared_view_note"])
+        metric = next(
+            m for m in item["report_content"]["summary"]["metrics"] if m["metric_key"] == "unsubmitted_list"
+        )
+        self.assertEqual(metric["value"], 1)
+        # 管理角色不因普通员工的新只读逻辑而被降级。
+        cur_mgr = FakeCursor(handler)
+        with patch.object(wf, "db_cursor", cursor_provider(cur_mgr)):
+            manager_result = wf.list_reports(settings, MANAGER)
+        self.assertIn("林班主任", json.dumps(manager_result["items"][0]["report_content"], ensure_ascii=False))
 
     def test_export_report_formal_current_bytes_and_filename(self):
         settings = make_settings()

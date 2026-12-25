@@ -1,6 +1,7 @@
-import { api } from './api.js'
+import { api } from './api.js?v=20261223-full-demo-v6'
 import { resetSession, sessionSignal, sessionToken } from './storage.js'
 import { button, el, field, mask } from './ui.js'
+import { DEMO_PROFILE, DEMO_TOKEN, enterFullDemo, exitFullDemo, isFullDemo } from './demo-api.mjs?v=20261223-full-demo-v6'
 
 export const roles = {
   employee: '员工', team_leader: '班主任', manager: '部门经理', admin: '管理员'
@@ -23,12 +24,18 @@ function accept(profile, token, enter) {
 }
 
 async function logout() {
+  const wasFullDemo = isFullDemo()
+  exitFullDemo()
   const token = sessionToken()
   resetSession()
   history.replaceState(null, '', location.pathname)
   account.replaceChildren(home)
   main.replaceChildren('正在退出…')
   try {
+    if (wasFullDemo) {
+      location.replace(location.pathname)
+      return
+    }
     await api('/api/junqin/auth/logout', { token, method: 'POST' })
     location.replace(location.pathname)
   } catch (error) {
@@ -36,7 +43,15 @@ async function logout() {
   }
 }
 
+export async function leaveFullDemo() {
+  exitFullDemo()
+  resetSession()
+  history.replaceState(null, '', location.pathname)
+  location.replace(location.pathname)
+}
+
 export async function start(enter) {
+  if (isFullDemo()) return accept(DEMO_PROFILE, DEMO_TOKEN, enter)
   const token = sessionToken()
   let feedback = ''
   const ticket = new URLSearchParams(location.search).get('wecom_ticket')
@@ -115,6 +130,13 @@ export async function start(enter) {
       sms ? el('div', 'code-entry', field('六位验证码', secret), send) : field('密码', secret))
   }
   mode(false)
+  const fullDemo = button(el('strong', '', '全量演示数据'), () => {
+    if (busy) return
+    enterFullDemo()
+    accept(DEMO_PROFILE, DEMO_TOKEN, enter)
+  })
+  fullDemo.append(el('small', '', '完整浏览全部页面 · 所有数据与办理结果均为模拟'))
+  form.after(el('section', 'demo-login full-demo-login', el('h2', '', '演示模式 · 浏览完整系统'), fullDemo))
   const demo = el('div')
   api('/api/junqin/auth/options', { signal }).catch(() => null).then(config => {
     const identities = config?.demo_identities?.workbench
@@ -131,6 +153,7 @@ export async function start(enter) {
   function pending(state) {
     busy = state
     for (const control of form.elements) control.disabled = state
+    fullDemo.disabled = state
     for (const control of demo.children) control.disabled = state
   }
 

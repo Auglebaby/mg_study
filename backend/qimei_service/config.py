@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -77,14 +78,15 @@ class Settings:
 
     # --- 跨组接口 ---
     mock_base_services = _env_bool("MOCK_BASE_SERVICES", True)
+    local_demo_stack = _env_bool("QIMEI_LOCAL_DEMO_STACK", False)
+    audit_service_token = _env("AUDIT_SERVICE_TOKEN", "").strip()
     audit_system_operator_id = _env("QIMEI_AUDIT_SYSTEM_OPERATOR_ID", "").strip()
     forum_moderation_ready = _env_bool("QIMEI_FORUM_MODERATION_READY", False)
     lvqing_base_url = _env("LVQING_BASE_URL", "http://127.0.0.1:8003").rstrip("/")
-    wenhao_notify_key = _env("QIMEI_WENHAO_NOTIFY_KEY", "").strip()
+    wenhao_notify_key = _env("QIMEI_WENHAO_NOTIFY_KEY", _env("WENHAO_NOTIFY_KEY", "")).strip()
     wenhao_base_url = _env("WENHAO_BASE_URL", "http://127.0.0.1:8004").rstrip("/")
     junjie_base_url = _env("JUNJIE_BASE_URL", "http://127.0.0.1:8005").rstrip("/")
     zenan_base_url = _env("ZENAN_BASE_URL", "http://127.0.0.1:8002").rstrip("/")
-    zenan_lead_push_path = _env("ZENAN_LEAD_PUSH_PATH", "/api/zenan/crm/lead")
     http_timeout = float(_env("QIMEI_HTTP_TIMEOUT", "8"))
     # --- 多语言助手：翻译（Google 公开接口 → MyMemory 公开接口，无需 Key） ---
     translation_enabled = _env_bool("QIMEI_TRANSLATION_ENABLED", False)
@@ -108,15 +110,24 @@ class Settings:
     deepseek_daily_limit = int(_env("QIMEI_DEEPSEEK_DAILY_LIMIT", "30"))
 
     # --- 鉴权 ---
-    jwt_secret = _env("JWT_SECRET", "qimei-dev-secret-change-me")
+    jwt_secret = _env("JWT_SECRET", "").strip() or secrets.token_urlsafe(48)
     jwt_exp_minutes = int(_env("JWT_EXPIRE_MINUTES", "1440"))
     dev_login_enabled = _env_bool("QIMEI_DEV_LOGIN", True)
     # 统一身份：请求头 X-Session-Token 经 backend/shared/auth_client.py 校验；本地开发登录保留为降级
     shared_auth_enabled = _env_bool("QIMEI_SHARED_AUTH_ENABLED", True)
     dify_demo_enabled = _env_bool("QIMEI_DIFY_DEMO_ENABLED", False)
     dify_api_key = _env("QIMEI_DIFY_KEY", "").strip()
+    # 门户只读 Chatflow 客户端。应用调用凭据与回调凭据分开。
+    student_chat_base_url = _env("QIMEI_STUDENT_CHAT_BASE_URL", "").rstrip("/")
+    student_chat_api_key = _env("QIMEI_STUDENT_CHAT_API_KEY", "").strip()
+    student_chat_ca = _env("QIMEI_STUDENT_CHAT_CA", "").strip()
     # --- Dify 通用工作流：M4-03 投诉摘要、EX-02 数字档案信息抽取 ---
     workflow_ssl_verify = _env_bool("QIMEI_WORKFLOW_SSL_VERIFY", True)
+    m008_base_url = _env("QIMEI_M008_BASE_URL", "").strip().rstrip("/")
+    m008_api_key = _env("QIMEI_M008_API_KEY", "").strip()
+    m008_timeout = float(_env("QIMEI_M008_TIMEOUT", "20"))
+    wecom_bridge_key = _env("QIMEI_WECOM_BRIDGE_KEY", "").strip()
+    wecom_push_enabled = _env_bool("QIMEI_WECOM_PUSH_ENABLED", False)
     m403_enabled = _env_bool("QIMEI_M403_ENABLED", False)
     m403_base_url = _env("QIMEI_M403_BASE_URL", "").strip().rstrip("/")
     m403_api_key = _env("QIMEI_M403_API_KEY", "").strip()
@@ -166,7 +177,11 @@ class Settings:
     memory_retention_days = int(_env("QIMEI_MEMORY_RETENTION_DAYS", "365"))
     # 隐私策略已获批准：允许 DeepSeek 兜底发送脱敏后的记忆上下文与兜底问题本身
     # （仍禁止高危、业务写操作、PII 外发；设为 false 可恢复旧的白名单模式）
-    memory_external_enabled = _env_bool("QIMEI_MEMORY_EXTERNAL_ENABLED", True)
+    # 仅当轮模式优先于其他配置，避免环境中遗留的记忆开关扩大外发范围。
+    current_question_only = _env_bool("QIMEI_CURRENT_QUESTION_ONLY", False)
+    memory_external_enabled = not current_question_only and _env_bool("QIMEI_MEMORY_EXTERNAL_ENABLED", True)
+    # 仅在已批准的环境开启。此模式禁止外发档案、长期记忆、摘要及业务记录。
+    model_session_only = current_question_only or _env_bool("QIMEI_MODEL_SESSION_ONLY", False)
     memory_external_max_chars = int(_env("QIMEI_MEMORY_EXTERNAL_MAX_CHARS", "4000"))
 
 

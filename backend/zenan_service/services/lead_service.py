@@ -15,7 +15,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import inspect, or_, select
 from sqlalchemy.orm import Session
 
 from backend.zenan_service.config import Settings
@@ -96,8 +96,13 @@ _NL_STOPWORDS = [
     "帮我", "查一下", "查询", "查一下客户", "查客户", "看一下", "看看", "找一下", "找",
     "最近的", "最近", "跟进记录", "跟进情况", "跟进历史", "跟进", "记录", "情况",
     "的所有", "所有", "全部", "列表", "名单", "档案", "详情",
-    "信息", "资料", "当前状态", "状态", "客户档案", "怎么样", "有哪些", "是谁",
+    "信息", "资料", "当前状态", "状态", "客户档案", "怎么样", "有哪些", "是谁", "线索",
 ]
+# 查询里的英文状态词不是姓名（如「德国 contacting 的线索」）；只用于从姓名候选里剔除，不参与状态解析。
+_NON_NAME_TOKENS = (
+    "contacting", "qualified", "signed", "lost", "new",
+    "pending", "rejected", "approved", "lead", "leads", "crm",
+)
 _NAME_PREFIXES = (
     "帮我查一下", "帮我查询", "帮我查", "帮我", "请帮我", "请",
     "查一下", "查询", "查查", "查下", "查", "找一下", "找",
@@ -824,9 +829,11 @@ class LeadService:
                         "match_result": profile.match_result,
                     }
             latest_report = None
-            report_stmt = select(CustomerReport)
-            if lead.customer_profile_id:
-                report_stmt = report_stmt.where(
+            # 仅部署基础 CRM 时可选的研判报告模块可能尚未建表。
+            report_available = not lead.customer_profile_id or inspect(session.connection()).has_table(
+                CustomerReport.__tablename__)
+            if lead.customer_profile_id and report_available:
+                report_stmt = select(CustomerReport).where(
                     CustomerReport.subject_type == "formal",
                     CustomerReport.subject_id == int(lead.customer_profile_id),
                 )
@@ -858,6 +865,7 @@ class LeadService:
                     else None,
                     "profile": profile_summary,
                     "latest_report": latest_report,
+                    "report_available": report_available,
                     "follow_ups": self._follow_ups(session, int(lead.id)),
                     "status_history": self.status_history(session, int(lead.id)),
                 }
@@ -1028,8 +1036,15 @@ def parse_natural_query(query: str) -> dict[str, Any]:
             break
     for stop in _NL_STOPWORDS:
         text = text.replace(stop, " ")
+    for token in _NON_NAME_TOKENS:
+        text = re.sub(rf"(?<![A-Za-z]){token}(?![A-Za-z])", " ", text, flags=re.IGNORECASE)
     text = _strip_name_scaffolding(text)
     name_candidates = re.findall(r"[\u4e00-\u9fa5A-Za-z·]{2,20}", text)
+    name_candidates = [
+        item
+        for item in name_candidates
+        if item.strip() and item.strip().lower() not in _NON_NAME_TOKENS
+    ]
     if name_candidates:
         candidate = name_candidates[0].strip()
         if candidate and len(candidate) <= 20:

@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 from config import Settings
 from db import db_cursor
 from schemas.report_dashboard import DashboardConfig
-from services.report_permissions import Actor, MANAGER_REPORT_TYPES
+from services.report_permissions import Actor, visible_dashboard_types
 from services.report_registry import (
     REGISTRY_SCHEMA_VERSION,
     evaluate_metrics,
@@ -58,9 +58,7 @@ def _require_admin(actor: Actor) -> None:
 
 
 def _require_view(actor: Actor, report_type: str) -> None:
-    if actor.is_admin:
-        return
-    if actor.is_manager and report_type in MANAGER_REPORT_TYPES:
+    if report_type in visible_dashboard_types(actor):
         return
     raise ReportServiceError(CODE_FORBIDDEN, "当前账号无权查看看板")
 
@@ -174,12 +172,12 @@ def list_dashboards(
     if report_type is not None:
         if report_type not in {"customer_ops", "weekly_summary", "complaint_weekly", "psych_weekly"}:
             raise ReportServiceError(CODE_PARAM, "不支持的 report_type", {"report_type": report_type})
-    if not actor.is_admin and not actor.is_manager:
+    allowed = tuple(sorted(visible_dashboard_types(actor)))
+    if not allowed:
         raise ReportServiceError(CODE_FORBIDDEN, "当前账号无权查看看板")
     clauses: list[str] = ["config_kind = 'dashboard'"]
     params: list[Any] = []
-    if actor.is_manager and not actor.is_admin:
-        allowed = tuple(sorted(MANAGER_REPORT_TYPES))
+    if not actor.is_admin:
         clauses.append(f"report_type IN ({','.join(['%s'] * len(allowed))})")
         params.extend(allowed)
     if report_type is not None:

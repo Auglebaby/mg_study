@@ -138,7 +138,7 @@ def test_all_zenan_business_routes_attach_the_actor_dependency(tmp_path):
     app = create_app(_settings(tmp_path))
     paths = []
     included = [route for route in app.routes if type(route).__name__ == "_IncludedRouter"]
-    assert len(included) == 14  # 13 个业务 router + extraction 的 1 个兼容 router
+    assert len(included) == 16  # 15 个业务 router + extraction 的 1 个兼容 router
     for wrapper in included:
         context = wrapper.include_context
         assert context.prefix == ""
@@ -150,7 +150,8 @@ def test_all_zenan_business_routes_attach_the_actor_dependency(tmp_path):
             for route in wrapper.original_router.routes
             if isinstance(route, APIRoute) and route.path.startswith("/api/zenan/")
         )
-    assert len(paths) == 80
+    assert "/api/zenan/leads/student-progress" in paths
+    assert len(paths) == 92
 
 
 def test_authenticated_role_replaces_spoofed_role_in_compliance_route(monkeypatch, tmp_path):

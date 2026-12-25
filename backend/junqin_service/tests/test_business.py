@@ -8,6 +8,7 @@ import pytest
 from app.core.config import settings
 from app.core.db import transaction
 from app.repositories.clean import clean
+from app.services import business
 
 API = "/api/junqin"
 LEAVE = API + "/leave/requests"
@@ -20,6 +21,12 @@ FORM = {
     "end_time": "2027-01-04T12:00",
     "reason": "复诊",
 }
+
+
+def test_leave_return_supports_auxiliary_table(monkeypatch):
+    monkeypatch.setattr(business, "leave_status_has_returned", lambda db: False)
+    monkeypatch.setattr(business.repo, "has_leave_return_table", lambda db: True)
+    assert business.leave_return_supported(object()) is True
 
 
 def ok(res):
@@ -219,6 +226,7 @@ def test_chat_draft_and_followups(client, headers):
         "query": "提交住宿建议",
     }
     before = ok(client.get(TICKET, headers=student))
+    assert all("lr_return_time" not in item for item in before)
     reply = ok(client.post(COMMAND, json=data, headers=student))
     assert "确认" in reply["answer"] and "13900000001" not in reply["answer"]
     assert ok(client.get(TICKET, headers=student)) == before
@@ -350,6 +358,7 @@ def test_scores(client, headers):
         assert client.post(SCORE, headers=headers(role), json=body).status_code == 403
     assert client.post(SCORE, headers=headers("teacher2"), json=body).status_code == 404
     row = ok(client.post(SCORE, headers=t, json=body))
+    assert "lr_return_time" not in row
     path = f"{SCORE}/{row['id']}"
     assert client.post(SCORE, headers=t, json=body).status_code == 409
     edit = {"version": 1, "score": 96.5, "remark": "复核卷面"}

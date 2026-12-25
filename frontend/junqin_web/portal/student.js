@@ -1,11 +1,14 @@
 import { api } from './api.js'
 import { safeText } from './storage.js'
 import { renderButler } from './butler.js'
-import { renderLifecycle } from './lifecycle-hub.js'
+import { renderLifecycle, renderAdminHeader, loadStudentHeader } from './lifecycle-hub.js'
+import { mountHomeNav } from './student-home.js'
+import { installStudentChat } from './student-dock.js'
+import { installStudentLanguage } from './student-language.js'
 
 const domains = [
   ['overview','总览'], ['butler','AI 留学管家'], ['applications','申请与文书','M4'], ['academic','学业与考务','M4'],
-  ['fees','费用与授权','M4'], ['life','生活与成长','M4']
+  ['fees','费用与授权','M4'], ['care','心理关怀','M4'], ['administration','行政服务'], ['life','生活与成长','M4'], ['forum','留学圈','M4']
 ]
 const pages = [
   ['overview', '总览'],
@@ -47,33 +50,43 @@ function publicMessage(row) {
 }
 
 export function studentPage(hash, navigation = domains, available = pages) {
+  if (/^#student\/forum\/[1-9]\d{0,15}$/.test(hash)) hash = address('forum')
   return [...navigation, ...available].find(([key]) => address(key) === hash) || pages[0]
 }
 
-export function renderStudent({ root, profile, token, signal, expire, node, button, back, conversation }) {
+export function renderStudent({ root, profile, token, signal, expire, node, button, back, conversation, companion, openEventSignup }) {
   const can = action => profile.capabilities.includes(action)
   const available = pages.filter(([, , module, permission]) =>
     (!module || profile.visible_modules.includes(module)) && (!permission || can(permission)))
   const hasHub = profile.visible_modules.includes('M4')
-  const navigation = hasHub ? domains : available
-  const [page, label] = studentPage(location.hash, navigation, available)
+  const services = available.filter(([key]) => key === 'leave' || key === 'feedback')
+  const navigation = hasHub ? domains.filter(([key]) => key !== 'administration' || services.length) : available
+  const route = studentPage(location.hash, navigation, available)
+  const [page, label] = route[0] === 'administration' ? services[0] : route
+  const admin = hasHub && services.some(([key]) => key === page)
+  const allowedPages=[...new Set([...available,...navigation].map(([key])=>key))]
   if (page === 'butler') {
-    return renderButler({ root, token, signal, back, expire, conversation, pages: available.map(([key]) => key) })
+    return renderButler({ root, token, signal, back, expire, pages:allowedPages, conversation, openEventSignup })
   }
-  if (location.hash !== address(page)) history.replaceState(null, '', address(page))
+  const topic = page === 'forum' ? location.hash.match(/^#student\/forum\/([1-9]\d{0,15})$/)?.[1] : null
+  if (!topic && location.hash !== address(page)) history.replaceState(null, '', address(page))
 
   const center = node('section')
   center.id = 'student'
-  const heading = node('h1', '正式学生中心')
-  const nav = node('nav')
-  nav.setAttribute('aria-label', '学生中心')
-  const parent = { leave:'academic', scores:'academic', feedback:'life', progress:'applications' }
-  const active = hasHub ? parent[page] || page : page
-  for (const [key, title] of navigation) {
-    const link = node('a', title)
-    link.href = address(key)
-    if (active === key) link.setAttribute('aria-current', 'page')
-    nav.append(link)
+  const links = available.filter(([key]) => ['leave','feedback','scores','progress'].includes(key))
+  const mount = key => {
+    const bell = mountHomeNav(center, navigation, links.filter(([k])=>!['leave','feedback'].includes(k)), signal, key)
+    installStudentLanguage(center, signal)
+    installStudentChat({root,signal,token,conversation,expire,pages:allowedPages,companion,openEventSignup})
+    return bell
+  }
+  if (hasHub && domains.some(([key]) => key === page)) {
+    center.className = 'student-home'
+    const content = node('div')
+    center.append(content)
+    root.replaceChildren(center)
+    const updateBell = mount(page)
+    return renderLifecycle(content, {page, label, topic, profile, token, signal, publicMessage, links, expire, updateBell, conversation})
   }
   const bar = node('div', null, 'ledger-heading')
   const title = node('h2', page === 'overview' ? '我的留学进度' : label)
@@ -82,15 +95,34 @@ export function renderStudent({ root, profile, token, signal, expire, node, butt
   const message = node('div', null, 'notice')
   message.setAttribute('role', 'status')
   const content = node('div')
-  center.append(heading, nav)
-  if (hasHub && page === 'overview') {
-    const entry = node('a', null, 'butler-entry')
-    entry.href = address('butler')
-    entry.append(node('strong', 'AI 留学管家'), node('span', '请假、反馈、查成绩，聊天中就能办'), node('b', '开始对话 →'))
-    center.append(entry)
-  }
-  center.append(bar, message, content)
   root.replaceChildren(center)
+  if (hasHub) {
+    center.className = 'student-home'
+    const sheet = node('div',null,'hub sd-grid sp-page sp-admin')
+    const panel = node('section',null,'sd-card admin-panel')
+    panel.append(bar,message,content)
+    center.append(sheet)
+    const updateBell = mount(page)
+    const props = {page,services,profile,token,signal,publicMessage,updateBell}
+    if (admin) {
+      renderAdminHeader(sheet,props)
+      if (page === 'feedback') title.textContent = '售后反馈'
+    } else {
+      loadStudentHeader(sheet,props)
+    }
+    sheet.append(panel)
+  } else {
+    const nav = node('nav')
+    nav.setAttribute('aria-label','学生中心')
+    for (const [key,name] of navigation) {
+      const link = node('a',name)
+      link.href = address(key)
+      if (page === key) link.setAttribute('aria-current','page')
+      nav.append(link)
+    }
+    center.append(node('h1','正式学生中心'),nav,bar,message,content)
+    installStudentLanguage(center,signal)
+  }
   title.focus({ preventScroll: true })
 
   // 每栏独立读取。学业服务鉴权或连接失败时，仍可使用本站业务。
@@ -211,21 +243,27 @@ export function renderStudent({ root, profile, token, signal, expire, node, butt
   }
 
   function records(target, items) {
-    if (!items.length) target.append(node('p', leave ? '没有符合条件的请假记录。' : '暂无反馈记录。'))
+    if (!items.length) {
+      const empty = node('div', null, 'admin-empty')
+      empty.append(node('strong', leave ? '没有符合条件的请假记录。' : '暂无反馈记录。'))
+      if (!leave) empty.append(node('p','提交后可在这里查看受理进度、补充材料，并对处理结果评分。'))
+      target.append(empty)
+    }
     for (const item of items) {
       const row = node('article', null, 'record')
       const body = node('div')
       const state = (leave ? leaveStates : ticketStates)[item.status]
       const name = leave ? leaveTypes[item.leave_type] : item.title || ticketTypes[item.ticket_type]
-      body.append(node('small', (leave ? '请假单' : '工单') + ' #' + item.id + '　' + date(item.create_time)),
-        node('h3', name))
+      const heading = node('h3', name)
+      if (!leave && item.title) heading.translate = false
+      body.append(node('small', (leave ? '请假单' : '工单') + ' #' + item.id + '　' + date(item.create_time)), heading)
       if (leave) {
         body.append(node('strong', date(item.start_time) + ' 至 ' + date(item.end_time)),
           node('p', item.reason))
-        if (item.approval_comment) body.append(node('p', '回复　' + item.approval_comment))
+        if (item.approval_comment) body.append(recordReply('回复', item.approval_comment))
       } else {
         body.append(node('small', item.category), node('p', item.content))
-        if (item.solution) body.append(node('p', '处理结果　' + item.solution))
+        if (item.solution) body.append(recordReply('处理结果', item.solution))
         if (item.satisfaction != null) body.append(node('strong', '已评价　' + item.satisfaction + ' 分'))
       }
       const actions = node('div', null, 'record-actions')
@@ -244,6 +282,14 @@ export function renderStudent({ root, profile, token, signal, expire, node, butt
       row.append(body, actions)
       target.append(row)
     }
+  }
+
+  function recordReply(label, content) {
+    const line = node('div', label + '　')
+    const value = node('span', content)
+    value.translate = false
+    line.append(value)
+    return line
   }
 
   function options(select, labels) {
@@ -369,7 +415,7 @@ export function renderStudent({ root, profile, token, signal, expire, node, butt
         if (error.status === 401) return expire()
         if (error.status === 409) {
           dialog.close()
-          message.textContent = '记录或办理条件已变化，请查看最新列表并重新核对。'
+          message.textContent = error.reason ? safeText(error.reason) : '记录或办理条件已变化，请查看最新列表并重新核对。'
           refresh()
           message.scrollIntoView({ block: 'nearest' })
           return
@@ -399,12 +445,6 @@ export function renderStudent({ root, profile, token, signal, expire, node, butt
     reset()
   }
 
-  if (hasHub && domains.some(([key]) => key === page)) {
-    return renderLifecycle(content, {
-      page, profile, token, signal, publicMessage,
-      links: available.filter(([key]) => ['leave','feedback','scores','progress'].includes(key))
-    })
-  }
   if (page === 'overview') return overview()
   if (leave || page === 'feedback') {
     if (leave) {

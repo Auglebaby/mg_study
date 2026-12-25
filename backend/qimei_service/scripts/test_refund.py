@@ -45,6 +45,31 @@ class Refund(unittest.TestCase):
         self.assertEqual([n.user_id for n in self.rows(StudentNotifyOutbox)], [21])
         self.assertFalse(self.rows(StudentPsychAlert))
 
+    def test_explicit_request_after_simulation(self):
+        first = self.send("我要退费")
+        self.assertEqual(first["risk"]["handover"]["dispatch_status"], "simulation")
+        original, = self.rows(StudentHumanHandover)
+        with patch.object(settings, "mock_base_services", False):
+            self.post.reset_mock()
+            self.send("确定")
+            self.send("退费政策是什么", fresh=True)
+            self.post.assert_not_called()
+            self.post.side_effect = [TimeoutError()]
+            blocked = self.send("我要退费", fresh=True)
+            self.assertEqual(blocked["data"]["reason"], "audit_unavailable")
+            self.assertEqual(len(self.rows(StudentNotifyOutbox)), 1)
+            self.post.reset_mock()
+            self.post.side_effect = [fixture.APPROVED, fixture.SENT,
+                                     fixture.ok(send_status="sent", log_id=9, retry_count=0)]
+            for _ in range(2):
+                result = self.send("我要退费", fresh=True)
+                self.assertTrue(result["risk"]["teacher_notified"])
+                self.assertEqual(result["risk"]["handover"]["handover_id"], original.id)
+            self.assertEqual(self.post.call_count, 3)
+            self.assertTrue(self.post.call_args_list[0].args[0].endswith("/audit/check"))
+            self.assertEqual(self.post.call_args_list[1].args[1]["notification_type"], "refund_alert")
+            self.assertEqual(len(self.rows(StudentHumanHandover)), 1)
+
     def test_inquiry_and_confirmation(self):
         for text in ("可以退费吗", "退费需要满足什么条件？", "我能申请退款吗", "怎么退费", "我下个月才到期，现在申请退费来得及吗？"):
             with self.subTest(text=text):
@@ -136,6 +161,40 @@ class Refund(unittest.TestCase):
         self.send("退费需要什么条件")
         self.send("帮我查申请进度")
         self.assertFalse(self.send("确定")["risk"]["triggered"])
+
+    def test_refund_evidence_scope_and_minimization(self):
+        with patch.object(settings, "mock_base_services", False):
+            self.post.side_effect = [fixture.APPROVED, fixture.APPROVED, fixture.SENT,
+                                     fixture.ok(send_status="sent", log_id=9, retry_count=0)]
+            self.send("我要退费，私人备注不要外发")
+            audits = [c.args[1]["payload"] for c in self.post.call_args_list[:2]]
+            for item in audits:
+                self.assertNotIn("私人备注", str(item))
+                self.assertIsNone(item["before"])
+                self.assertEqual(item["scope"]["action"], "insert")
+                self.assertEqual(item["scope"]["max_rows"], 1)
+                self.assertTrue(item["permission_check"]["operator_is_student_owner"])
+                self.assertEqual(item["after"]["status"], "pending")
+                self.assertFalse(item["confirmation"]["confirmed"])
+                self.assertTrue(item["request"]["message_id"])
+                self.assertEqual(item["request"]["intent"], "refund")
+            self.assertEqual(audits[0]["after"]["risk_type"], "refund")
+            self.assertEqual(audits[1]["after"]["handover_user_id"], 21)
+            self.assertTrue(audits[1]["permission_check"]["recipient_is_active_staff"])
+            self.assertEqual(audits[1]["request"], audits[0]["request"])
+
+    def test_only_confirmation_in_the_same_session_provides_consent(self):
+        with patch.object(settings, "mock_base_services", False):
+            self.send("可以退费吗？")
+            self.post.assert_not_called()
+            self.post.side_effect = [fixture.APPROVED, fixture.APPROVED, fixture.SENT,
+                                     fixture.ok(send_status="sent", log_id=9, retry_count=0)]
+            self.send("确认转接")
+            for call in self.post.call_args_list[:2]:
+                evidence = call.args[1]["payload"]
+                self.assertTrue(evidence["confirmation"]["confirmed"])
+                self.assertEqual(evidence["confirmation"]["action"], "support_followup")
+                self.assertNotIn("request_phrase", evidence["request"])
 
     def test_receipt_and_follow(self):
         with patch.object(settings, "mock_base_services", False):

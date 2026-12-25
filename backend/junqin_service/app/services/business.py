@@ -22,6 +22,20 @@ from app.services.integration import enqueue
 VIEWS = {LEAVE: "leave", TICKET: "feedback", SCORE: "scores"}
 
 
+def leave_status_has_returned(db) -> bool:
+    """返回数据库是否允许把请假状态写成 returned。"""
+    db.execute("SHOW COLUMNS FROM student_admin_service LIKE 'status'")
+    column = db.fetchone()
+    if not column:
+        return False
+    column_type = str(column.get("Type", "")).lower()
+    return not (column_type.startswith("enum(") and "'returned'" not in column_type)
+
+
+def leave_return_supported(db) -> bool:
+    return leave_status_has_returned(db) or repo.has_leave_return_table(db)
+
+
 def now():
     return datetime.now(timezone(timedelta(hours=8))).replace(
         tzinfo=None, microsecond=0
@@ -247,12 +261,21 @@ def leave_end(db, user, item_id, data, cancel, *, confirmed=False):
     require(user, "student", "admin")
     row = load(db, user, LEAVE, item_id, data.version)
     expected, target = ("pending", "cancelled") if cancel else ("approved", "returned")
-    if not cancel and row["status"] == expected:
-        # 团队基线的四值枚举尚未迁移时，即使非严格 SQL 模式也不能写入空状态。
-        db.execute("SHOW COLUMNS FROM student_admin_service LIKE 'status'")
-        column_type = db.fetchone()["Type"].lower()
-        if column_type.startswith("enum(") and "'returned'" not in column_type:
-            raise HTTPException(409, "当前数据库尚未开通销假，请联系管理员核对状态枚举")
+    has_return_table = repo.has_leave_return_table(db) if not cancel else False
+    status_has_returned = leave_status_has_returned(db) if not cancel else False
+    if (
+        not cancel
+        and row["status"] == expected
+        and not (has_return_table or status_has_returned)
+    ):
+        raise HTTPException(409, "当前数据库尚未开通销假，请联系管理员核对状态枚举")
+    if not cancel and has_return_table:
+        db.execute(
+            "SELECT id FROM student_leave_return WHERE leave_id=%s LIMIT 1",
+            (item_id,),
+        )
+        if db.fetchone():
+            raise HTTPException(409, "该请假单已完成销假")
     extra = {"cancel_reason": data.cancel_reason} if cancel else {"return_time": now()}
     payload = data.model_dump()
     if not cancel:
@@ -282,7 +305,28 @@ def leave_end(db, user, item_id, data, cancel, *, confirmed=False):
         confirmed=confirmed,
         invalid="" if row["status"] == expected else "当前状态不支持此操作",
     )
-    repo.change(db, LEAVE, row, dict(status=target, **extra))
+    if not cancel and has_return_table:
+        try:
+            db.execute(
+                """INSERT INTO student_leave_return
+                (leave_id, student_id, operator_id, return_time, remark)
+                VALUES (%s, %s, %s, %s, %s)""",
+                (
+                    item_id,
+                    row["student_id"],
+                    user["user_id"],
+                    extra["return_time"],
+                    getattr(data, "remark", None),
+                ),
+            )
+        except IntegrityError as exc:
+            if getattr(exc, "args", [None])[0] == 1062:
+                raise HTTPException(409, "该请假单已完成销假") from exc
+            raise
+    fields = dict(extra)
+    if cancel or status_has_returned:
+        fields["status"] = target
+    repo.change(db, LEAVE, row, fields)
     repo.finish_todo(db, LEAVE, item_id, cancel)
     inform(
         db,

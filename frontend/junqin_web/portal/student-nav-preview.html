@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <link rel="icon" href="data:,">
+  <title>学生中心 · 导航设计预览</title>
+  <style>body{margin:0;background:#f7f5ed}iframe{border:0;display:block;width:100%;height:100dvh}
+    @media(min-width:601px) {
+      body.phone {display:grid;min-height:100dvh;place-items:center;background:#e3e9e2}
+      .phone iframe {width:390px;height:min(844px,calc(100dvh - 32px));border:6px solid #17382f;border-radius:30px;box-shadow:0 18px 60px #103e352b}
+    }
+  </style>
+</head>
+<body>
+  <!-- 仅模拟屏幕尺寸，导航和业务均由正式门户渲染。 -->
+  <iframe title="学生中心导航预览 · 真实业务"></iframe>
+  <script type="module">
+    const frame=document.querySelector('iframe')
+    if(new URLSearchParams(location.search).get('device')==='mobile') document.body.classList.add('phone')
+    frame.src='./#student/care'
+  </script>
+</body>
+</html>
