@@ -51,17 +51,39 @@ def students(db, user, sid=None):
     return rows[0]
 
 
+def has_leave_return_table(db):
+    db.execute(
+        """SELECT 1 FROM information_schema.tables
+        WHERE table_schema=DATABASE() AND table_name='student_leave_return' LIMIT 1"""
+    )
+    return db.fetchone() is not None
+
+
 def records(db, user, table, *, item_id=None, key=None, lock=False, filters=None):
     clause, args = scope(user, table)
+    join = ""
     if table == LEAVE:
         clause += " AND b.service_type='leave'"
+        has_return = has_leave_return_table(db)
+        if has_return:
+            join = " LEFT JOIN student_leave_return lr ON lr.leave_id=b.id"
         if filters:
             # 筛选与给定日期相交的请假，保留跨日申请。
             for field in ("status", "leave_type", "student_id"):
                 value = getattr(filters, field)
                 if value is not None:
-                    clause += f" AND b.{field}=%s"
-                    args += (value,)
+                    if field == "status" and value == "returned":
+                        clause += (
+                            " AND (b.status='returned' OR lr.id IS NOT NULL)"
+                            if has_return
+                            else " AND b.status='returned'"
+                        )
+                    elif field == "status" and value == "approved" and has_return:
+                        clause += " AND b.status=%s AND lr.id IS NULL"
+                        args += (value,)
+                    else:
+                        clause += f" AND b.{field}=%s"
+                        args += (value,)
             if filters.start_date:
                 clause += " AND b.end_time >= %s"
                 args += (filters.start_date,)
@@ -74,16 +96,23 @@ def records(db, user, table, *, item_id=None, key=None, lock=False, filters=None
     if key:
         clause += " AND b.idempotency_key=%s"
         args += (key,)
+    return_column = ",lr.return_time AS lr_return_time" if join else ""
     db.execute(
         f"""SELECT b.*,u.real_name AS student_name,i.user_id AS student_user_id,
-            i.class_teacher_id
+            i.class_teacher_id{return_column}
         FROM {table} b JOIN student_info i ON i.id=b.student_id
         JOIN sys_user u ON u.id=i.user_id LEFT JOIN sys_user teacher ON teacher.id=i.class_teacher_id
+        {join}
         WHERE {clause} ORDER BY b.id DESC {"FOR UPDATE OF b" if lock else ""}""",
         args,
     )
     rows = db.fetchall()
     for row in rows:
+        if table == LEAVE and join:
+            if row.get("lr_return_time") is not None:
+                row["return_time"] = row["lr_return_time"] or row.get("return_time")
+                row["status"] = "returned"
+            row.pop("lr_return_time", None)
         if table == TICKET:
             links = json.loads(row.get("attachment_urls") or "[]")
             row["attachment_urls"] = (

@@ -3,6 +3,7 @@
 import json
 import secrets
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 
 import httpx
@@ -1012,6 +1013,21 @@ def test_customer_continuation_extracts_unanswered_subquestion():
     assert continued and query == "英国签证需要哪些材料"
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "第四年费用问题请单独发我。",
+        "第四年费用请单独提。",
+        "请单独问第四年费用。",
+        "请再发一次第四年费用问题。",
+        "两个问题请分别提出。",
+    ],
+)
+def test_customer_continuation_after_m2_requests_separate_question(answer):
+    history = [Turn(query="前三年学费多少？第四年费用怎么算？", answer=answer)]
+    assert portal._continuation_query("继续", history) == ("第四年费用怎么算", True)
+
+
 def test_student_chat_transactions(client, headers):
     student = headers("student")
 
@@ -1046,6 +1062,56 @@ def test_student_chat_transactions(client, headers):
     assert feedback["pending_action"]["action_type"] == "feedback_create"
     assert "摘要" in feedback["preview"] and "18800007081" not in str(feedback)
     assert not ask("取消操作", feedback["pending_action"]).get("pending_action")
+
+
+def test_student_natural_leave_notifies_teacher_once(client, headers):
+    student = headers("student")
+    teacher = ok(client.get(ME, headers=headers("team_leader")))["user_id"]
+    path = API + "/leave/requests"
+
+    def receipts():
+        with transaction() as db:
+            return db.execute(
+                """SELECT id FROM notification_log WHERE user_id=%s
+                AND related_type='student_admin_service' AND title='请假申请待审批'""",
+                (teacher,),
+            )
+
+    before = receipts()
+    count = len(ok(client.get(path, headers=student)))
+    tomorrow = datetime.now(timezone(timedelta(hours=8))).date() + timedelta(days=1)
+    reply = ok(
+        client.post(
+            CHAT,
+            headers=student,
+            json={"query": "我腿受伤了，明天请一天病假去医院看骨科"},
+        )
+    )
+    card = reply["pending_action"]
+    assert reply["route"] == "student_service" and card["stage"] == "awaiting_confirm"
+    fields = card["fields"]
+    assert fields["请假类型"] == "病假"
+    assert fields["开始时间"] == f"{tomorrow}T09:00:00"
+    assert fields["结束时间"] == f"{tomorrow}T18:00:00"
+    assert "腿受伤" in fields["事由"] and "看骨科" in fields["事由"]
+    assert len(ok(client.get(path, headers=student))) == count and receipts() == before
+    confirm = {"query": "确认提交", "pending_action": card}
+    result = ok(client.post(CHAT, headers=student, json=confirm))
+    row = ok(client.get(path, headers=student))[0]
+    assert f"#{row['id']}。" in result["answer"] and row["status"] == "pending"
+    assert row["approver_id"] == teacher and row["reason"] == fields["事由"]
+    assert client.post(CHAT, headers=student, json=confirm).status_code == 409
+    assert receipts() == before + 1
+    with transaction() as db:
+        assert (
+            db.execute(
+                """SELECT id FROM ai_audit_log WHERE target_table='student_admin_service'
+            AND target_id=%s AND audit_status='approved'
+            AND payload_snapshot->>'$.confirmed_by_human'='1'""",
+                (row["id"],),
+            )
+            == 1
+        )
 
 
 def test_visitor_cookie_renews(client, headers, m2):

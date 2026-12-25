@@ -45,6 +45,8 @@ class Settings(BaseSettings):
     signup_draft_key: str = Field(default="", repr=False)
     lvqing_port: int = 8003
     lvqing_base_url: str = ""
+    qimei_port: int = 8006
+    qimei_base_url: str = ""
     junjie_port: int = 8005
     wenhao_port: int = 8004
     primary_model: str = "qwen-plus"
@@ -97,6 +99,9 @@ class Settings(BaseSettings):
             self.mock_base_services = self.integration_dependency_mode == "LOCAL_MOCK"
         self.lvqing_base_url = (
             self.lvqing_base_url or f"http://127.0.0.1:{self.lvqing_port}"
+        )
+        self.qimei_base_url = (
+            self.qimei_base_url or f"http://127.0.0.1:{self.qimei_port}"
         )
         self.audit_url = (
             self.audit_url

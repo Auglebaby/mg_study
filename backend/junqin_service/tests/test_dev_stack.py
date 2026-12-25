@@ -1,3 +1,4 @@
+import json
 from argparse import Namespace
 
 from scripts import dev_stack
@@ -36,6 +37,29 @@ def test_mock_defaults_to_env_without_local_config(monkeypatch):
     assert not dev_stack._resolve_mock_mode(Namespace(mock=None), {}, True)
     assert dev_stack._resolve_mock_mode(Namespace(mock=True), {}, True)
     assert not dev_stack._resolve_mock_mode(Namespace(mock=False), {}, False)
+
+
+def test_default_local_config_is_under_ignored_state_dir():
+    assert dev_stack.DEFAULT_LOCAL_CONFIG == (
+        dev_stack.REPO_ROOT / "tmp" / "dev_stack" / "local_config.json"
+    )
+
+
+def test_load_runtime_reads_config_path_from_root_env(tmp_path, monkeypatch):
+    config_path = tmp_path / "private" / "dev-config.json"
+    config_path.parent.mkdir()
+    config_path.write_text(json.dumps({"db_name": "local_dev"}), encoding="utf-8")
+    (tmp_path / ".env").write_text(
+        f"DEV_STACK_CONFIG={config_path}\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(dev_stack, "REPO_ROOT", tmp_path)
+    monkeypatch.delenv("DEV_STACK_CONFIG", raising=False)
+
+    runtime = dev_stack._load_runtime(Namespace(config="", mock=None))
+
+    assert runtime["config_path"] == config_path
+    assert runtime["db_name"] == "local_dev"
+    assert runtime["mock"] is False
 
 
 def test_root_env_keys_fill_service_specs_without_runtime_secrets():

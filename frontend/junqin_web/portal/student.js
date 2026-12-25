@@ -415,7 +415,7 @@ export function renderStudent({ root, profile, token, signal, expire, node, butt
         if (error.status === 401) return expire()
         if (error.status === 409) {
           dialog.close()
-          message.textContent = '记录或办理条件已变化，请查看最新列表并重新核对。'
+          message.textContent = error.reason ? safeText(error.reason) : '记录或办理条件已变化，请查看最新列表并重新核对。'
           refresh()
           message.scrollIntoView({ block: 'nearest' })
           return

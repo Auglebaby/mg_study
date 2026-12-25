@@ -312,7 +312,8 @@ function createDrawer(root, actions, session, { navigate, expire }) {
         delete chat.pending_action
         saveChat(role, chat, userId)
       }
-      reply.textContent = error.status === 409 ? '预览已失效，请重新办理。' : '暂时未能获取回答，请核实办理结果。'
+      const reason = [409, 403, 422, 503].includes(error.status) ? safeText(error.reason) : ''
+      reply.textContent = reason || (error.status === 409 ? '预览已失效，请重新办理。' : '暂时未能获取回答，请核实办理结果。')
       if (!input.value) {
         input.value = query
         nextIntent = intent

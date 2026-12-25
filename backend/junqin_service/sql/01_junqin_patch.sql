@@ -162,3 +162,18 @@ CREATE TABLE IF NOT EXISTS integration_sync_log (
     KEY idx_sync_connector (connector_code, status),
     KEY idx_sync_business (biz_type, biz_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+CREATE TABLE IF NOT EXISTS student_leave_return (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    leave_id BIGINT UNSIGNED NOT NULL,
+    student_id BIGINT UNSIGNED NOT NULL,
+    operator_id BIGINT UNSIGNED NOT NULL,
+    return_time DATETIME NOT NULL,
+    remark VARCHAR(255) DEFAULT NULL,
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_leave_return_leave (leave_id),
+    KEY idx_leave_return_student (student_id, return_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
