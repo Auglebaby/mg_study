@@ -80,6 +80,22 @@ def test_root_env_keys_fill_service_specs_without_runtime_secrets():
     assert specs["junjie"].env["AUDIT_SERVICE_TOKEN"] == "audit"
 
 
+def test_database_environment_overrides_dotenv(monkeypatch, tmp_path):
+    monkeypatch.setattr(dev_stack, "REPO_ROOT", tmp_path)
+    (tmp_path / ".env").write_text("MYSQL_PORT=3306\nMYSQL_DATABASE=old\n")
+    monkeypatch.setenv("MYSQL_PORT", "3308")
+    monkeypatch.setenv("MYSQL_DATABASE", "override_db")
+    monkeypatch.setenv("MYSQL_HOST", "mysql")
+    monkeypatch.setenv("MYSQL_USER", "tester")
+    monkeypatch.setenv("MYSQL_PASSWORD", "synthetic:fixture")
+    runtime = dev_stack._load_runtime(Namespace(config="", mock=True))
+    specs = dev_stack._build_specs(runtime)
+    for name in ("junqin", "zenan", "lvqing", "wenhao", "junjie", "qimei"):
+        env = specs[name].env
+        assert env["MYSQL_DATABASE"] == "override_db"
+        assert "tester:synthetic%3Afixture@mysql:3308/override_db" in env["DB_DSN"]
+
+
 def test_parser_accepts_exclusive_mock_switches():
     parser = dev_stack.build_parser()
     assert parser.parse_args(["start", "--mock"]).mock is True

@@ -205,6 +205,10 @@ def _parse_ports(env_file: dict[str, str]) -> dict[str, int]:
 
 def _load_runtime(args: argparse.Namespace) -> dict[str, Any]:
     env_file = _read_env_file(REPO_ROOT / ".env")
+    # 与 Compose 保持一致，允许部署环境直接注入数据库参数。
+    for name in ("MYSQL_HOST", "MYSQL_PORT", "MYSQL_USER", "MYSQL_PASSWORD", "MYSQL_DATABASE"):
+        if name in os.environ:
+            env_file[name] = os.environ[name]
     config_arg = (
         getattr(args, "config", "")
         or os.getenv("DEV_STACK_CONFIG", "")

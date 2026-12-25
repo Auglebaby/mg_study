@@ -103,16 +103,36 @@ cmd /c "mysql -u root -p --default-character-set=utf8mb4 < sql\base_sql"
 ### 4.2 Docker MySQL 执行
 
 仓库的 `docker-compose.yml` 启动的是容器 `education_service_mysql`；首次启动会自动按顺序执行 `docs/db_init.sql` 和 `docs/db_seed.sql`。
-如果要用本目录脚本灌库：
+首次部署时，在仓库根目录复制 `.env.example` 为 `.env`，填写 `MYSQL_PASSWORD`，使用与建库脚本一致的 `MYSQL_DATABASE=education_service`。确认 `MYSQL_PORT` 可用。如单独配置 `DB_DSN`，请同步用户、密码、端口和库名，连接串中的特殊字符需要 URL 编码。运行 `docker compose config -q` 和 `docker compose up -d --wait mysql`。
+
+**仅用于刚完成上述基础初始化的新库**。在仓库根目录打开 Git Bash，补齐六个服务的表结构、日报修订、结构化建议、审计复核与入职交接。以下命令从容器内读取凭据，遇错即停。
 
 ```bash
-docker exec -i education_service_mysql mysql -u root -p --default-character-set=utf8mb4 < sql/base_sql
-docker exec -i education_service_mysql mysql -u root -p --default-character-set=utf8mb4 < sql/base_seed
+(
+  set -e
+  for file in sql/*_ddl.sql backend/junjie_service/migrations/20261221_*.sql; do
+    echo "$file"
+    docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --default-character-set=utf8mb4 -uroot education_service' < "$file"
+  done
+)
 ```
 
-Windows 下同样在 Git Bash / cmd 中执行（PowerShell 用 `cmd /c "docker exec -i ... < sql\base_sql"`）。
+已有数据卷不会重复执行初始化。升级旧库时先备份并核对已执行的增量，尤其是 `ALTER TABLE` 加列脚本，避免重复执行。遇错时先检查已建表和列，再从缺失部分继续。成员演示种子按需单独导入，不能在已有业务数据的库上重灌基础种子。
 
-> 是否需要覆盖容器初始化挂载的 `docs/*.sql`，由团队决定；本目录脚本默认用于本地 MySQL 或手动导入。不要擅自改 `docker-compose.yml` 和 `docs/`。
+Compose 只负责 MySQL。安装网关与六个服务的依赖后，先初始化文浩模块的互斥记录。请在已激活文浩服务 Python 环境的 PowerShell 中从仓库根目录执行，确保当前进程的 `DB_DSN` 环境变量指向上述库。该命令直接读取进程环境，不会自动加载根目录的 `.env`。缺少外部知识库时会跳过 FAQ 导入，详见 `backend/wenhao_service/README.md`。
+
+```powershell
+if (-not $env:DB_DSN) { throw "请先为当前会话设置 DB_DSN" }
+Push-Location backend
+try {
+    python -m wenhao_service --install
+    if ($LASTEXITCODE -ne 0) { throw "文浩模块初始化失败" }
+} finally {
+    Pop-Location
+}
+```
+
+回到仓库根目录，用 PowerShell 执行 `./backend/junqin_service/scripts/start_all_services.ps1 -Action start -Mock -NoQuickLogin -NoCvm -NoDifyTunnel` 做本地验证。统一启动器支持用同名环境变量覆盖根目录的 `MYSQL_*` 参数。真实联调按各服务 README 配置鉴权、审计、通知及 Dify，再切换到 `-NoMock`。CVM 目标按需通过 `-CvmTarget` 传入，密钥留在部署环境。
 
 ### 4.3 导入后检查
 
@@ -143,7 +163,7 @@ SELECT COUNT(*) AS registration_count FROM event_registration; -- 100
 - 生成方式：脚本生成，固定随机种子 `20261217`，可复现；日期集中在 2026-10 至 2027-01，均为北京时间。
 - 人物信息、手机号、邮箱、微信 openid 均为虚构测试数据，不得用于生产或对外展示。
 - 账号基线：`sys_user` 70 个（1 admin + 11 employee + 58 student），保留原始 `docs/db_seed.sql` 中的 7 个用户 id：1 `admin`、2 `manager_zhang`、3 `teacher_lin`、4 `sales_chen`、5 `stu_zhangmingyu`、6 `stu_lixinyi`、7 `stu_wanghaoyu`。其余员工 id 为 8–15，学生 id 为 16–70。
-- **密码说明**：`sys_user.password_hash` 目前是占位字符串，对应明文 `Test@<TEST_PASSWORD>` 仅作为约定说明，**不是可校验的 bcrypt/argon2 哈希**。做登录接口验收前，需要用真实的 `bcrypt`/`argon2` 哈希替换测试账号密码，不要直接把占位值交给密码校验库。
+- **密码说明**：`sys_user.password_hash` 目前是测试占位字符串，**不是可校验的 bcrypt/argon2 哈希**。做登录接口验收前，需要用真实的 `bcrypt`/`argon2` 哈希替换测试账号密码，不要直接把占位值交给密码校验库。
 - 各表测试数据行数：
 
 | 表 | 行数 | 表 | 行数 |
