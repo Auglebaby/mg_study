@@ -36,7 +36,7 @@ class AssistantTest(unittest.TestCase):
     def test_no_external_network_in_mock(self):
         language.normalize_input("my personal billing information", "en")
         language.format_reply("个人账单", "en")
-        life_service.resolve_ip_country("8.8.8.8")
+        life_service.resolve_ip_country("192.0.2.1")
         agent_tools_service.handle(self.db, self.student, "柏林天气", "weather")
         with patch.object(settings, "deepseek_api_key", "synthetic"):
             clients.deepseek_chat([{"role": "user", "content": "什么是光合作用"}])

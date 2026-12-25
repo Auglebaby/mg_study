@@ -123,7 +123,7 @@ python -B backend/junqin_service/scripts/dev_stack.py status
 | `QIMEI_WENHAO_NOTIFY_KEY` | 回退到 `WENHAO_NOTIFY_KEY` | 本机通知中心的 `X-Service-Key`。只在指定通知接口使用。 |
 | 自带写操作路径 | /api/zenan/write-ops | 跟随 ZENAN_BASE_URL，旧单步路径已移除 |
 | `QIMEI_DEV_LOGIN` | `true` | 是否开启演示账号免密登录 |
-| `JWT_SECRET` / `JWT_EXPIRE_MINUTES` | 演示值 / 1440 | JWT 签发 |
+| `JWT_SECRET` / `JWT_EXPIRE_MINUTES` | 未配置时使用进程随机密钥（重启失效，多进程和正式环境须在 .env 配置同一随机密钥） / 1440 | JWT 签发 |
 | `QIMEI_AUTO_MIGRATE` | `true` | 启动自动迁移 |
 | `QIMEI_REMINDER_SCAN_ON_STARTUP` | `false` | 启动是否扫描考务提醒 |
 | `QIMEI_UPSELL_COOLDOWN_DAYS` | `3` | 增值推荐询问冷却天数 |

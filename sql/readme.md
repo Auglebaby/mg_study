@@ -143,7 +143,7 @@ SELECT COUNT(*) AS registration_count FROM event_registration; -- 100
 - 生成方式：脚本生成，固定随机种子 `20261217`，可复现；日期集中在 2026-10 至 2027-01，均为北京时间。
 - 人物信息、手机号、邮箱、微信 openid 均为虚构测试数据，不得用于生产或对外展示。
 - 账号基线：`sys_user` 70 个（1 admin + 11 employee + 58 student），保留原始 `docs/db_seed.sql` 中的 7 个用户 id：1 `admin`、2 `manager_zhang`、3 `teacher_lin`、4 `sales_chen`、5 `stu_zhangmingyu`、6 `stu_lixinyi`、7 `stu_wanghaoyu`。其余员工 id 为 8–15，学生 id 为 16–70。
-- **密码说明**：`sys_user.password_hash` 目前是占位字符串，对应明文 `Test@123456` 仅作为约定说明，**不是可校验的 bcrypt/argon2 哈希**。做登录接口验收前，需要用真实的 `bcrypt`/`argon2` 哈希替换测试账号密码，不要直接把占位值交给密码校验库。
+- **密码说明**：`sys_user.password_hash` 目前是占位字符串，对应明文 `Test@<TEST_PASSWORD>` 仅作为约定说明，**不是可校验的 bcrypt/argon2 哈希**。做登录接口验收前，需要用真实的 `bcrypt`/`argon2` 哈希替换测试账号密码，不要直接把占位值交给密码校验库。
 - 各表测试数据行数：
 
 | 表 | 行数 | 表 | 行数 |

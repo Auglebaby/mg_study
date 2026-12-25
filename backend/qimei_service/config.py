@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -109,7 +110,7 @@ class Settings:
     deepseek_daily_limit = int(_env("QIMEI_DEEPSEEK_DAILY_LIMIT", "30"))
 
     # --- 鉴权 ---
-    jwt_secret = _env("JWT_SECRET", "qimei-dev-secret-change-me")
+    jwt_secret = _env("JWT_SECRET", "").strip() or secrets.token_urlsafe(48)
     jwt_exp_minutes = int(_env("JWT_EXPIRE_MINUTES", "1440"))
     dev_login_enabled = _env_bool("QIMEI_DEV_LOGIN", True)
     # 统一身份：请求头 X-Session-Token 经 backend/shared/auth_client.py 校验；本地开发登录保留为降级

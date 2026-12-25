@@ -2,7 +2,7 @@
 
 > 依据：`镁学AI系统_公网入口与全员功能测试用例` 工作表「泽楠_客户研判与写安全」ZN-01~ZN-10。
 > 实测对象：本地 `127.0.0.1:8002`（分支 `feat/zenan`，HEAD `5b952dd`，真实 Dify EX-01~EX-09 + 真实 MySQL `education_service_demo`）。
-> 注意：公网 `http://121.4.80.136` 运行的代码含鉴权（`X-Session-Token`），不带 token 返回 401；本地 8002 分支暂无鉴权层。公网 `/health` 的 `upstreams.zenan=true`。
+> 注意：公网 `http://<CVM_PUBLIC_IP>` 运行的代码含鉴权（`X-Session-Token`），不带 token 返回 401；本地 8002 分支暂无鉴权层。公网 `/health` 的 `upstreams.zenan=true`。
 
 ## 一、测试结果总表
 
@@ -38,7 +38,7 @@
 ### ZN-01 健康检查
 ```powershell
 Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8002/health
-Invoke-WebRequest -UseBasicParsing http://121.4.80.136/health
+Invoke-WebRequest -UseBasicParsing http://<CVM_PUBLIC_IP>/health
 ```
 
 ### ZN-02 多格式输入与画像抽取
