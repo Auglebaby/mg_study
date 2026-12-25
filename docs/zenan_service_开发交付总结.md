@@ -21,6 +21,7 @@
 | M3-01 意向客户录入 | 文本/语音预览（EX-08 解析）、`crm.lead.create`（重复默认阻断、回执、create 历史） | `docs/模块功能使用说明/M3-01_意向客户录入_使用说明.md` |
 | M3-02 意向客户查询 | 条件列表、自然语言规则查询 + EX-07 补漏、详情聚合、角色可见范围 | `docs/模块功能使用说明/M3-02_意向客户查询_使用说明.md` |
 | M3-03 状态更新与历史 | `crm.lead.update_status` 严格状态机、高风险理由、完整状态历史 | `docs/模块功能使用说明/M3-03_状态更新与历史_使用说明.md` |
+| M3-01 补充（三件补齐） | 按线索查适配产品 `GET /api/zenan/leads/{id}/recommendation`；批量导入 `link_lead`/`owner_employee_id`/`allow_duplicate` 与 `POST /api/zenan/batch/jobs/{id}/to-leads`（幂等转线索，走 M3-12 网关）；最小演示前端 `frontend/zenan_web/` + 网关挂载 `/zenan_web/` | `docs/模块功能使用说明/M3-01_线索适配产品与批量转线索_使用说明.md`；演示脚本 `docs/zenan_演示脚本_20261220.md`、固定样例 `docs/样例数据/zenan_演示导入样例.csv` |
 
 ## 2. 关键选择与理由
 
@@ -50,13 +51,16 @@
 ## 4. 验证与环境
 
 - 分支 `feat/zenan`，最新提交见 `git log -1`（EX-06~09 增强与 M1-04/M1-06 统一推荐入口之后）；之前依次为 `af083b3`（M3-01/02/03 客户服务）、`5c54b60`（M1-10）、`3877293`（M1-09）、M1-08/M1-07/M1-06/M1-04+M1-05、M1-03 二期 `3f0232f` 等。
-- 全量单测：`python -m pytest backend/zenan_service/tests -q` → **180 passed**。
-- 真实环境：本地后端运行在 `127.0.0.1:8002`（`--env-file backend/zenan_service/.env`），`/health` 显示 `audit_mode=dify`、`llm_extract_mode=dify`、`leads=enabled`，各模块开关均 enabled。
-- 真实 MySQL 冒烟数据已清理；数据库基线：线索 80 条、写操作日志 0 条。
+- 全量单测：`python -m pytest backend/zenan_service/tests -q` → **191 passed**（新增 `tests/test_lead_enhancements.py` 10 项）。
+- 真实环境：本地后端运行在 `127.0.0.1:8002`（`--env-file backend/zenan_service/.env`），统一网关运行在 `127.0.0.1:8000`（挂载 `/junqin_web/`、`/wechat_app/`、`/zenan_web/`）；`/health` 显示 `audit_mode=dify`、`llm_extract_mode=dify`、`leads=enabled`，`upstreams.zenan=true`。
+- 真实联调已验证：经网关 8000 访问 `/zenan_web/` 页面与接口；`GET /api/zenan/leads/1/recommendation` 返回 `lead_formal_profile` 与推荐产品；CSV 上传 `link_lead=true` 首次 EX-01 判 `pending`（confidence 0.82）→ `status=pending_audit` 不建线索，随后 `POST /batch/jobs/{id}/to-leads` 重试经审计通过创建线索（`write_operation_log executed/approved`、`ai_audit_log approved`）。
+- 真实 MySQL 冒烟数据已清理；数据库基线：线索 80 条、写操作日志 0 条、审计日志 100 条、批量任务 0 条。
 
 ## 5. 已知边界（供后续迭代）
 
-- 前端页面/确认卡片、聊天编排层的工具封装不在本服务；`confirm`/`cancel` 由编排层或管理员调用。
+- 聊天编排层的工具封装不在本服务；`confirm`/`cancel` 由编排层或管理员调用。
+- 演示前端 `frontend/zenan_web/` 仅用于演示/联调：无登录态，操作人由下拉选择（对应演示库 `sys_user`）；操作记录只存前端内存，刷新即清空。
+- 批量转线索依赖真实写操作网关与 EX-01 审计；审计 `pending`/`rejected` 不会建线索，需重试或人工处理。
 - 批量任务不跨进程、不重启续跑；任务历史无自动清理；批量接口未接登录态鉴权（沿用现有路由风格）。
 - 历史快照/证据自动清理未做；M1-03 画像动作补偿 `reversible=false`。
 - 聊天自然语言查询已接 EX-07 补漏（规则优先、权限服务端强制）；PDF 仅支持文字版不做 OCR；输入文件/音频不落盘。

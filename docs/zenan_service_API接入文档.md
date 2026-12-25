@@ -146,7 +146,7 @@ LLM 助手（只能调用 preview，只读）
 `/preview` 返回的 `data` 关键字段：`request_id`、`status`、`operation_kind`（normal/compensate）、`summary`、`changes`（`[{field,label,before,after}]`）、`warnings`、`risk_level`、`action_type`、`requires_reason`、`reversible`、`confirm_token`（只在 preview 出现一次）、`confirm_ttl_seconds`、`confirm_expire_at`。
 `/confirm` 返回的 `data` 关键字段：`status`、`audit_status`、`audit_model`、`audit_reason`、`audit_violations`、`audit_log_id`、`result`（业务结果）、`duplicate`、`error_message`。
 
-### 2.3 已注册 Action（8 个）
+### 2.3 已注册 Action（11 个）
 
 `GET /api/zenan/write-ops/catalog` 可拿到每个 Action 的完整 `input_schema`（机器可读，以此为准）。以下为当前清单：
 
@@ -157,11 +157,14 @@ LLM 助手（只能调用 preview，只读）
 | `crm.lead.upsert_from_report` | `crm_lead` | `report_id`、`owner_employee_id` | 仅 `subject_type=formal` 且报告 `eligibility=matched`；已有未合并线索只改 owner，否则新建线索；employee 只能分配给自己 |
 | `crm.lead.merge` | `crm_lead` | `source_lead_id`、`target_lead_id` | 高风险、需 reason、`reversible=false`；来源线索保留并写合并日志，跟进记录迁移到目标 |
 | `profile.field.update` | `profile_evidence` | `subject_type`、`subject_id`、`field_key`、`value` | 人工改画像字段并锁定（`high`，需 reason，`reversible=false`；已锁定且同值拒绝） |
+| `profile.fields.update` | `profile_evidence` | `subject_type`、`subject_id`、`fields` | 人工批量改画像字段并锁定（`fields` 为 `field_key→新值` 对象；空值跳过；`high`，需 reason，`reversible=false`；学生中心「编辑画像字段」弹窗使用） |
 | `profile.merge` | `potential_customer_profile` | `potential_id`、`formal_profile_id` | 潜在画像合并到正式画像；scope 声明 3 表；`high`，需 reason，`reversible=false` |
 | `profile.rule.update` | `profile_rule` | `rule_id`、`rule_content` | 仅 admin/manager；`high`，需 reason；自动 patch 规则版本并校验 |
 | `profile.review.decide` | `profile_review` | `review_id`、`review_decision`、`review_note` | 仅 admin/manager/team_leader；`medium`；`overridden` 需 `override_result_json` |
+| `potential.claim` | `crm_lead` + `potential_claim` | `potential_id` | 顾问从潜在客户池认领学员：生成归属本人的 `crm_lead` 并记认领行；重复认领/已被认领 → 409；存在同名/同联系方式线索时只在 `warnings` 提示不阻断；员工 `owner_employee_id` 只能是自己 |
+| `student.intake.confirm` | `customer_source` + `profile_evidence` | `source_id`、`fields` | 确认快速录入：将抽取草稿的 `fields` 写入 `customer_source.parse_result`、追加 `employee_verified` 证据（人工改动字段加锁）并重算画像缓存；`medium`，无需 reason；缺姓名/联系方式仅 warning；`reversible=false` |
 
-（以上仅列核心字段，`crm.lead.create` 还有 `gender/age/education_level/intended_country/intended_major/background_info/source_channel/remark/owner_employee_id/allow_duplicate`；`profile.rule.update` 还有 `rule_name/match_prompt/priority/change_summary`；`profile.review.decide` 还有 `is_misjudgment/override_result_json`。）
+（以上仅列核心字段，`crm.lead.create` 还有 `gender/age/education_level/intended_country/intended_major/background_info/source_channel/remark/owner_employee_id/allow_duplicate`；`profile.rule.update` 还有 `rule_name/match_prompt/priority/change_summary`；`profile.review.decide` 还有 `is_misjudgment/override_result_json`；`profile.fields.update` 的 `fields` 仅接受 22 个标准字段之一，值按字段口径归一化，空值视为不修改；`student.intake.confirm` 的 `fields` 同样仅接受 22 个标准字段，空值跳过；来源记录尚无抽取结果时返回 4001。学生中心编辑画像字段用 `profile.fields.update`（一次提交多字段），`profile.field.update` 仍保留供单字段调用。）
 
 ### 2.4 示例
 
@@ -411,7 +414,33 @@ CRM 回写走 `crm.lead.upsert_from_report`（见 2.3）。错误：参数/未�
 错误：重复线索未允许 → 409/4090（用 `allow_duplicate=true` 或先查重合并）；跟进人非员工/必填缺失等 → 400/4001；越权 → 403/4030；列表/详情不可见范围由服务端强制。
 注意：列表/详情/历史响应中的手机号等已经过脱敏中间件，预览返回的 `write_op.params` 里若接触手机号也可能是掩码，**构造写操作时要用原始明文**。
 
-### 3.12 其他
+### 3.12 潜在客户池与认领（顾问）
+
+前缀 `/api/zenan/pool`（operator_role 限 `admin/manager/team_leader/employee`）：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | ``（集合路径） | 潜在客户池列表：`level`（`high_intent/intervene/watch/unreached`）、`keyword`（姓名/联系方式）、`claim_status`（`available/claimed/mine/blocked`）、`mine`、`operator_id`、`operator_role`、`limit`（≤200）、`offset`。返回 `counts{total,by_level,available,claimed,mine}`、`levels`（4 级标签+颜色）、`items[]`（`potential_id`、`customer_name`、`contact_info`（已脱敏）、`source_channel`、`threshold_level`、`level_label`、`composite_score`、`dimension_scores`、`has_competitor_flag`、`formatted_create_time`、`claim_status`、`claim_block_reason`、`claimed_by`、`claimed_by_name`、`claimed_at`、`claim_id`、`lead_id`、`lead_status`）。employee 可见全部池，但只能认领自己可见为 available 的亮点 |
+| GET | `/{potential_id}` | 单条详情：列表字段 + `fields`（画像证据字段，含 `value`、`is_manual_lock` 等）、`lead`（入口线索）、`dimensions`（维度分值）、`claim`（认领记录） |
+
+认领写入不直接 POST：先 `POST /api/zenan/write-ops/preview`，`action_id="potential.claim"`，`params={"potential_id": 22}`（可选 `owner_employee_id`）；用户确认后 `POST /api/zenan/write-ops/confirm`。成功 `data.result` 含 `claim_id`、`lead_id`、`receipt_no`（`RL-xxxxxx`）、`potential_id`、`status`、`owner_employee_id`、`customer_name`、`created_at`。重复认领或他人已认领 → 409/4090；员工指定他人为 owner → 403/4030；`operator_role=student` → 400/4001。
+
+### 3.13 学生中心（顾问一站式工作台）
+
+前缀 `/api/zenan/students`（`operator_role` 限 `admin/manager/team_leader/employee`，`student` 角色被拒 400/4001）：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/meta` | 字段分组、字段标签、学历枚举等表单元信息 |
+| GET | ``（集合路径） | 学生名单（潜在画像 + 可见正式学员）：`keyword`、`level`、`claim`（`available/claimed/mine/blocked`）、`operator_id`、`operator_role`、`limit`（1–200，默认 200）。返回 `data.total`、`data.counts{total,by_level,available,claimed,mine}`、`data.items[]`（`subject_type`、`subject_id`、`potential_id`、`customer_name`、`contact_info` 已脱敏、`threshold_level`、`level_label`、`composite_score`、`claim_status`、`claim_block_reason`、`claimed_by`/`claimed_by_name`/`claimed_at`、`claim_id`、`lead_id`、`lead_status` 等） |
+| GET | `/{subject_type}/{subject_id}` | 档案聚合：`subject_type` ∈ `potential/formal`；返回 `data.student`（含 `can_edit`、`fields`、`missing_fields`、`dimensions`、`portrait_confidence`、`warnings`）+ `recommendation`（`recommendations`、`other_products`、`next_questions`、`disclaimer`、`subject` 等） |
+| POST | `/{subject_type}/{subject_id}/chat` | 紫南辅导员对话：体 `{operator_id, operator_role, message, history:[{role,content}]}`；返回回复与画像/推荐摘要 |
+| POST | `/quick-intake/text` | 快速录入文本：体 `{content, operator_id, operator_role, source_channel?}`；**只保存抽取草稿**，返回 `source_id`、`fields[{field_key,label,value,status,confidence,missing}]`、`missing_fields`、`ambiguous_fields`、`warnings`、`needs_review`、`meta` |
+| POST | `/quick-intake/file` | 快速录入文件（multipart）：`file`（txt/md/docx/pdf；Excel 请走批量导入，语音请用浏览器转写）、`operator_id`、`operator_role`、`source_channel?`；同样只返回草稿 |
+
+确认写入走网关：`student.intake.confirm`，`params={"source_id": <快速录入返回的 source_id>, "fields": {field_key: 值}}`；确认后写入来源记录、证据与画像缓存，并自动认领该潜在画像。编辑字段用 `profile.fields.update`，认领用 `potential.claim`。
+
+### 3.14 其他
 
 - `GET /health`：服务健康检查与模块开关。
 - `GET /openapi.json`、`GET /docs`、`GET /redoc`：接口机器规范与文档。
@@ -470,6 +499,7 @@ CRM 回写走 `crm.lead.upsert_from_report`（见 2.3）。错误：参数/未�
 
 - 各模块使用说明：`docs/模块功能使用说明/`
   - EX-01、M3-12、M1-01-M1-02、M1-03（含机制详细说明）、M1-04、M1-05、M1-06、M1-07、M1-08、M1-09、M1-10、M3-01、M3-02、M3-03
+  - 紫南学生中心 / 潜在客户池：`docs/模块功能使用说明/zenan_潜在客户池与单页工作台_使用说明.md`（v2，2026-12-22）
 - 开发 README：`backend/zenan_service/README.md`（每个接口的详细字段与示例、配置项、启动/验证）
 - 使用说明规范：`docs/模块功能使用说明/使用说明文档规范.md`
 - 机器可读：`http://127.0.0.1:8002/openapi.json`
@@ -478,6 +508,6 @@ CRM 回写走 `crm.lead.upsert_from_report`（见 2.3）。错误：参数/未�
 
 ## 7. 维护约定
 
-- 新增/修改接口时同步更新本文件对应章节、`backend/zenan_service/README.md`、对应模块使用说明，并跑 `python -m pytest backend/zenan_service/tests -q`（当前 165 项）。
+- 新增/修改接口时同步更新本文件对应章节、`backend/zenan_service/README.md`、对应模块使用说明，并跑 `python -m pytest backend/zenan_service/tests -q`（当前 249 项）。
 - 新增写操作 Action 时必须注册到 `ActionRegistry`、在 `write_ops/catalog` 可见，并在 2.3 表补一行；`scope` 必须如实声明受影响表。
 - 本文档字段以运行中的 `/openapi.json` 与代码 schema 为准；若发现不一致，以代码 + OpenAPI 为准并提 issue/更新文档。

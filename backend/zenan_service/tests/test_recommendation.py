@@ -117,8 +117,26 @@ def test_recommend_filters_not_matched_and_product_lines(env):
     )
     assert res.status_code == 200
     data = res.json()["data"]
-    assert [item["product_line"] for item in data["recommendations"]] == ["中德精英人才共建计划"]
-    assert data["recommendations"][0]["eligibility"] != "matched"
+    # ZN-09：external 视角不展示「不符合」产品，也不暴露原始评分/适配等级
+    assert data["recommendations"] == []
+    assert all(item["eligibility"] != "not_matched" for item in data["other_products"])
+    assert "match_degree" not in data["recommendations"][0] if data["recommendations"] else True
+    assert all("match_degree" not in item and "match_label" not in item for item in data["other_products"])
+
+    internal_res = client.post(
+        "/api/zenan/recommendation/recommend",
+        json={
+            "fields": {"age": 17, "education": "senior_high_graduated"},
+            "product_lines": ["中德精英人才共建计划"],
+            "include_not_matched": True,
+            "view": "internal",
+        },
+    )
+    assert internal_res.status_code == 200
+    internal_data = internal_res.json()["data"]
+    assert [item["product_line"] for item in internal_data["recommendations"]] == ["中德精英人才共建计划"]
+    assert internal_data["recommendations"][0]["eligibility"] != "matched"
+    assert "match_degree" in internal_data["recommendations"][0]
 
     bad = client.post(
         "/api/zenan/recommendation/recommend",

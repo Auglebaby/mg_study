@@ -96,8 +96,13 @@ _NL_STOPWORDS = [
     "帮我", "查一下", "查询", "查一下客户", "查客户", "看一下", "看看", "找一下", "找",
     "最近的", "最近", "跟进记录", "跟进情况", "跟进历史", "跟进", "记录", "情况",
     "的所有", "所有", "全部", "列表", "名单", "档案", "详情",
-    "信息", "资料", "当前状态", "状态", "客户档案", "怎么样", "有哪些", "是谁",
+    "信息", "资料", "当前状态", "状态", "客户档案", "怎么样", "有哪些", "是谁", "线索",
 ]
+# 查询里的英文状态词不是姓名（如「德国 contacting 的线索」）；只用于从姓名候选里剔除，不参与状态解析。
+_NON_NAME_TOKENS = (
+    "contacting", "qualified", "signed", "lost", "new",
+    "pending", "rejected", "approved", "lead", "leads", "crm",
+)
 _NAME_PREFIXES = (
     "帮我查一下", "帮我查询", "帮我查", "帮我", "请帮我", "请",
     "查一下", "查询", "查查", "查下", "查", "找一下", "找",
@@ -1028,8 +1033,15 @@ def parse_natural_query(query: str) -> dict[str, Any]:
             break
     for stop in _NL_STOPWORDS:
         text = text.replace(stop, " ")
+    for token in _NON_NAME_TOKENS:
+        text = re.sub(rf"(?<![A-Za-z]){token}(?![A-Za-z])", " ", text, flags=re.IGNORECASE)
     text = _strip_name_scaffolding(text)
     name_candidates = re.findall(r"[\u4e00-\u9fa5A-Za-z·]{2,20}", text)
+    name_candidates = [
+        item
+        for item in name_candidates
+        if item.strip() and item.strip().lower() not in _NON_NAME_TOKENS
+    ]
     if name_candidates:
         candidate = name_candidates[0].strip()
         if candidate and len(candidate) <= 20:

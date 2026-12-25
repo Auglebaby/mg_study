@@ -188,7 +188,8 @@ class RecommendationService:
 
         products = list(evaluation.get("products") or [])
         ranked = self._sort_products(products)
-        if not include_not_matched:
+        # 对外视角只展示正向/中性结果：不符合（not_matched）不进入推荐，也不进入其他产品。
+        if view == "external" or not include_not_matched:
             filtered = [item for item in ranked if item.get("eligibility") != "not_matched"]
         else:
             filtered = ranked
@@ -200,10 +201,14 @@ class RecommendationService:
             for product in top
         ]
         other_products = [
-            self._summary_item(product) for product in rest
-        ] + [
-            self._summary_item(product) for product in ranked if product not in filtered
+            self._summary_item(product, view=view) for product in rest
         ]
+        if view == "internal":
+            other_products += [
+                self._summary_item(product, view=view)
+                for product in ranked
+                if product not in filtered
+            ]
 
         next_questions: list[str] = []
         for item in recommendations:
@@ -234,16 +239,19 @@ class RecommendationService:
         return data
 
     # ------------------------------------------------------------------
-    def _summary_item(self, product: dict[str, Any]) -> dict[str, Any]:
-        return {
+    def _summary_item(self, product: dict[str, Any], *, view: str = "internal") -> dict[str, Any]:
+        item: dict[str, Any] = {
             "product_line": product.get("product_line"),
             "eligibility": product.get("eligibility"),
             "eligibility_label": product.get("eligibility_label"),
-            "match_degree": product.get("fit_score"),
-            "match_label": product.get("tier_label"),
             "confidence": product.get("fit_confidence"),
             "coverage": product.get("coverage"),
         }
+        if view == "internal":
+            # 原始分值与适配等级只给内部/报告使用；对外视图不暴露。
+            item["match_degree"] = product.get("fit_score")
+            item["match_label"] = product.get("tier_label")
+        return item
 
     def _build_item(
         self,
@@ -331,8 +339,6 @@ class RecommendationService:
             "overview": catalog.get("overview"),
             "eligibility": product.get("eligibility"),
             "eligibility_label": product.get("eligibility_label"),
-            "match_degree": product.get("fit_score"),
-            "match_label": product.get("tier_label"),
             "confidence": product.get("fit_confidence"),
             "coverage": product.get("coverage"),
             "recommended_tracks": recommended_tracks,
@@ -340,6 +346,10 @@ class RecommendationService:
             "reasons": reasons,
             "next_questions": product.get("next_questions") or [],
         }
+        if view == "internal":
+            # 对外视角不返回原始权重评分（fit_score/match_degree）和适配等级（tier_label/match_label）。
+            item["match_degree"] = product.get("fit_score")
+            item["match_label"] = product.get("tier_label")
         if include_details:
             item["product_detail"] = {
                 "target_students": catalog.get("target_students"),

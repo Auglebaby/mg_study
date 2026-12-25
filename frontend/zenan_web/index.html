@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#2b5cff" />
+  <title>紫南 · 留学顾问工作台（演示）</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">紫</div>
+      <div>
+        <div class="brand-name">紫南 · 留学顾问工作台</div>
+        <div class="brand-sub">最小演示前端（演示数据 / 走真实后端接口）</div>
+      </div>
+    </div>
+    <div class="operator-box">
+      <label>当前操作人
+        <select id="operatorSelect"></select>
+      </label>
+      <span id="apiHint" class="muted small"></span>
+    </div>
+  </header>
+
+  <nav class="tabs" id="navTabs">
+    <button class="tab active" data-tab="leads">线索列表</button>
+    <button class="tab" data-tab="import">批量导入</button>
+    <button class="tab" data-tab="ops">操作记录</button>
+  </nav>
+
+  <main class="content">
+    <!-- 线索列表 -->
+    <section id="view-leads" class="view">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>意向客户线索</h2>
+          <div class="filters">
+            <input id="leadName" type="text" placeholder="姓名" />
+            <input id="leadPhone" type="text" placeholder="手机号" />
+            <select id="leadStatus">
+              <option value="">全部状态</option>
+              <option value="new">新线索</option>
+              <option value="contacting">跟进中</option>
+              <option value="qualified">已确认意向</option>
+              <option value="signed">已签约</option>
+              <option value="lost">已流失</option>
+            </select>
+            <button id="leadSearchBtn" class="btn primary">查询</button>
+            <button id="leadResetBtn" class="btn ghost">重置</button>
+          </div>
+        </div>
+        <div id="leadSummary" class="muted small"></div>
+        <table class="table" id="leadTable">
+          <thead>
+            <tr>
+              <th>ID</th><th>姓名</th><th>联系方式</th><th>意向国家</th>
+              <th>状态</th><th>跟进人</th><th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="leadTableBody"></tbody>
+        </table>
+        <div id="leadPager" class="pager"></div>
+      </div>
+
+      <!-- 线索详情 + 适配产品 -->
+      <div id="leadDetail" class="panel" hidden>
+        <div class="panel-head">
+          <h2 id="detailTitle">线索详情</h2>
+          <button id="detailCloseBtn" class="btn ghost">关闭</button>
+        </div>
+        <div id="detailBasic" class="detail-grid"></div>
+
+        <div class="section-head">
+          <h3>适配产品（按画像规则动态推荐）</h3>
+          <div class="row">
+            <label class="muted small">视角
+              <select id="recView">
+                <option value="external">对外（顾问可用）</option>
+                <option value="internal">内部（含权重/缺失字段）</option>
+              </select>
+            </label>
+            <button id="recBtn" class="btn primary">查看适配产品</button>
+          </div>
+        </div>
+        <div id="recBox" class="rec-box"><div class="muted small">点击「查看适配产品」加载推荐结果。</div></div>
+
+        <div class="section-head">
+          <h3>更新线索状态（走写操作网关：预案 → 确认 → 审计 → 写库）</h3>
+        </div>
+        <div class="status-form">
+          <label>目标状态
+            <select id="statusTarget">
+              <option value="contacting">contacting（跟进中）</option>
+              <option value="qualified">qualified（已确认意向）</option>
+              <option value="signed">signed（已签约）</option>
+              <option value="lost">lost（已流失）</option>
+            </select>
+          </label>
+          <label>变更原因（signed/lost 必填）
+            <input id="statusReason" type="text" placeholder="例如：客户已确认签约意向" />
+          </label>
+          <label id="lostReasonWrap" hidden>流失原因（lost 必填）
+            <input id="lostReason" type="text" placeholder="例如：预算不足" />
+          </label>
+          <button id="statusPreviewBtn" class="btn primary">生成变更预案</button>
+        </div>
+        <div id="confirmCardHost"></div>
+      </div>
+    </section>
+
+    <!-- 批量导入 -->
+    <section id="view-import" class="view" hidden>
+      <div class="panel">
+        <div class="panel-head">
+          <h2>批量导入（Excel / CSV）</h2>
+        </div>
+        <p class="muted small">
+          每一行作为一条抽取任务；勾选「抽取后自动创建线索」后，每条抽取成功会走写操作网关（预案 → 自动确认 → 独立审计 → 写库）。
+          不勾选则只写入信息源与画像，不创建线索。
+        </p>
+        <div class="import-form">
+          <label>表格文件（.xlsx / .csv）
+            <input id="importFile" type="file" accept=".xlsx,.xls,.csv" />
+          </label>
+          <label class="check">
+            <input id="importLinkLead" type="checkbox" checked />
+            抽取后自动创建线索（link_lead）
+          </label>
+          <label>跟进员工 ID（可选；employee 角色留空=自己）
+            <input id="importOwnerId" type="number" min="1" placeholder="例如 2" />
+          </label>
+          <label class="check">
+            <input id="importAllowDup" type="checkbox" />
+            允许重复线索（allow_duplicate）
+          </label>
+          <div class="row">
+            <button id="importBtn" class="btn primary">上传并开始抽取</button>
+            <span id="importHint" class="muted small"></span>
+          </div>
+        </div>
+        <div id="importResult" class="import-result"></div>
+      </div>
+    </section>
+
+    <!-- 操作记录 -->
+    <section id="view-ops" class="view" hidden>
+      <div class="panel">
+        <div class="panel-head">
+          <h2>写操作记录（最近确认卡片）</h2>
+          <button id="opsRefreshBtn" class="btn ghost">刷新</button>
+        </div>
+        <p class="muted small">展示本次会话中由前端生成并确认/取消的写操作预案。</p>
+        <div id="opsList"></div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

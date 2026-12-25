@@ -17,13 +17,14 @@ function failure(path, method, status, payload) {
     message = '操作未获放行。' + (reason && !/[<>{}]|token|secret|stack|sql|api[_ -]?key/i.test(reason)
       ? mask(reason).slice(0, 160) : '请核对审批内容与审计服务状态。')
   }
-  return Object.assign(new Error(message), { status, code: payload?.code })
+  return Object.assign(new Error(message), { status, code: payload?.code, data: payload?.data, payload })
 }
 
 export async function api(path, {
   body, method = body !== undefined ? 'POST' : 'GET', signal = sessionSignal(), token = sessionToken()
 } = {}) {
   const url = new URL(path, location.origin)
+  const form = typeof FormData !== 'undefined' && body instanceof FormData
   if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method) ||
       (method === 'GET' && body !== undefined) || url.username || url.password ||
       url.origin !== location.origin || !/^\/api\/(junqin|wenhao|zenan|junjie|qimei)\//.test(url.pathname)) {
@@ -31,11 +32,11 @@ export async function api(path, {
   }
   const headers = { Accept: 'application/json' }
   if (token) headers['X-Session-Token'] = token
-  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  if (body !== undefined && !form) headers['Content-Type'] = 'application/json'
   let response, payload
   try {
     response = await fetch(url, {
-      method, headers, body: JSON.stringify(body), cache: 'no-store', redirect: 'error',
+      method, headers, body: body === undefined ? undefined : form ? body : JSON.stringify(body), cache: 'no-store', redirect: 'error',
       signal: AbortSignal.any([signal, AbortSignal.timeout(path.endsWith('/chat') ? 90000 : 30000)])
     })
     payload = await response.json().catch(() => null)
@@ -46,4 +47,34 @@ export async function api(path, {
   signal.throwIfAborted()
   if (!response.ok || payload?.code !== 0) throw failure(path, method, response.status, payload)
   return payload.data
+}
+
+export async function blobApi(path, {
+  body, method = body !== undefined ? 'POST' : 'GET', signal = sessionSignal(), token = sessionToken()
+} = {}) {
+  const url = new URL(path, location.origin)
+  if (!['GET', 'POST'].includes(method) || url.origin !== location.origin || !/^\/api\/zenan\//.test(url.pathname)) {
+    throw new Error('接口地址无效。')
+  }
+  const headers = { Accept: 'application/json' }
+  if (token) headers['X-Session-Token'] = token
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  let response
+  try {
+    response = await fetch(url, {
+      method, headers, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store', redirect: 'error',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(30000)])
+    })
+  } catch {
+    signal.throwIfAborted()
+    throw failure(path, method, 0)
+  }
+  signal.throwIfAborted()
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null)
+    throw failure(path, method, response.status, payload)
+  }
+  const blob = await response.blob()
+  const match = /filename\*?=(?:UTF-8''|"?)([^";\r\n]+)/i.exec(response.headers.get('Content-Disposition') || '')
+  return { blob, filename: match ? decodeURIComponent(match[1]) : '' }
 }

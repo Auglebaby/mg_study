@@ -475,3 +475,18 @@ class BatchJobItem(Base):
     finished_at = Column(DateTime, nullable=True)
     create_time = Column(DateTime, nullable=False, default=datetime.now, server_default=func.now())
     update_time = Column(DateTime, nullable=False, default=datetime.now, onupdate=datetime.now, server_default=func.now())
+
+
+class PotentialClaim(Base):
+    """潜在客户池认领记录：一位潜在学员只能被认领一次（M3-03 池）。"""
+
+    __tablename__ = "potential_claim"
+    __table_args__ = MYSQL_TABLE_ARGS
+
+    id = Column(BigIntPK, primary_key=True, autoincrement=True)
+    potential_id = Column(BigInt, nullable=False, unique=True)
+    employee_id = Column(BigInt, nullable=False, index=True)
+    lead_id = Column(BigInt, nullable=True)
+    status = Column(String(16), nullable=False, default="claimed")
+    create_time = Column(DateTime, nullable=False, default=datetime.now, server_default=func.now())
+    update_time = Column(DateTime, nullable=False, default=datetime.now, onupdate=datetime.now, server_default=func.now())

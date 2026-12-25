@@ -484,6 +484,49 @@ def test_dify_asr_client_calls_audio_to_text(tmp_path: Path):
     assert b"RIFFfake" in seen["body"]
 
 
+def test_text_extract_freeform_profile(tmp_path: Path):
+    """无标签自由文本：姓名/性别/院校/专业/意向专业/意向学位/预算/时间线都要抽出来。"""
+    text = (
+        "周予安，男，21岁，手机号13900001111，邮箱zhouyuan@example.com，"
+        "目前就读于南京信息工程大学软件工程本科，GPA为3.4/4.0，雅思成绩6.5。"
+        "他计划于2027年秋季申请新加坡和德国的人工智能或数据科学方向硕士，"
+        "预算约为20—30万人民币/年。该咨询信息由家长通过官网留下，"
+        "家长表示孩子目前读大三，希望申请新加坡和德国的硕士，专业方向为人工智能或数据科学。"
+    )
+    client = TestClient(create_app(settings=make_settings(tmp_path)))
+    resp = client.post("/api/zenan/extraction/extract", json={"text": text})
+    assert resp.status_code == 200, resp.text
+    fields = resp.json()["data"]["fields"]
+    assert fields["name"]["value"] == "周予安"
+    assert fields["gender"]["value"] == "M"
+    assert fields["school"]["value"] == "南京信息工程大学"
+    assert fields["major"]["value"] == "软件工程"
+    assert fields["education"]["value"] == "bachelor_student"
+    assert fields["gpa"]["value"] == pytest.approx(3.4)
+    assert fields["gpa_scale"]["value"] == 4
+    assert fields["ielts"]["value"] == pytest.approx(6.5)
+    assert fields["intended_country"]["value"] == "新加坡"
+    assert fields["intended_major"]["value"] == "人工智能、数据科学"
+    assert fields["intended_major"]["raw_value"] == "人工智能或数据科学"
+    assert fields["intended_degree"]["value"] == "master"
+    assert fields["budget"]["value"]["min_rmb"] == 200000
+    assert fields["budget"]["value"]["max_rmb"] == 300000
+    assert fields["budget"]["value"]["period"] == "year"
+    assert fields["timeline"]["value"] == "2027-09"
+    assert fields["source_channel"]["value"] == "official_web"
+
+
+def test_normalize_education_and_intended_major_variants():
+    # LLM 可能把本科在读表述成「本科（大三在读）」或「目前读大三」。
+    assert normalize_field("education", "本科（大三在读）")[0] == "bachelor_student"
+    assert normalize_field("education", "目前读大三")[0] == "bachelor_student"
+    assert normalize_field("education", "本科毕业")[0] == "bachelor_graduated"
+    # 意向专业多个方向统一顿号；「计算机科学与技术」是专业名，不能被拆开。
+    assert normalize_field("intended_major", "人工智能或数据科学")[0] == "人工智能、数据科学"
+    assert normalize_field("intended_major", "人工智能,数据科学")[0] == "人工智能、数据科学"
+    assert normalize_field("intended_major", "计算机科学与技术")[0] == "计算机科学与技术"
+
+
 def test_ex02_dsl_matches_backend_contract():
     import json
 
@@ -512,3 +555,34 @@ def test_ex02_dsl_matches_backend_contract():
     # 后端约定的输入键与 prompt 里的证据/不编造要求都在 DSL 中
     assert "extraction_result" in str(nodes["1734500104001"]["outputs"])
     assert "evidence" in str(nodes["1734500103001"]["prompt_template"])
+
+
+def test_ex02_normalizer_strips_reasoning_and_parses_last_json():
+    import json
+
+    import yaml
+
+    root = Path(__file__).resolve().parents[3]
+    dsl = yaml.safe_load((root / "dify" / "zenan" / "EX-02_profile_extract.yml").read_text(encoding="utf-8"))
+    nodes = {n["id"]: n["data"] for n in dsl["workflow"]["graph"]["nodes"]}
+    scope: dict = {}
+    exec(nodes["1734500104001"]["code"], scope)  # noqa: S102
+    llm_output = (
+        "<think>\n先分析文本，注意 JSON 里可能有 {花括号}，不要输出占位符。\n</think>\n"
+        '```json\n{"fields":{"name":{"value":"周予安","raw_value":"周予安","confidence":0.95,'
+        '"evidence":[{"quote":"周予安，男"}]},"intended_major":{"value":["人工智能","数据科学"],'
+        '"raw_value":["人工智能","数据科学"],"confidence":0.9,"evidence":[]}}}\n```'
+    )
+    result = scope["main"](llm_output)
+    parsed = json.loads(result["extraction_result"])
+    assert parsed["fields"]["name"]["value"] == "周予安"
+    assert parsed["fields"]["intended_major"]["raw_value"] == "人工智能、数据科学"
+    # 推理过程后紧跟注释再跟 JSON（未包裹 think 标签）也必须能解析。
+    result = scope["main"](
+        "分析完成：字段 value 写成 {name: 周予安}，下面是 JSON：\n"
+        '{"fields":{"name":{"value":"周予安","raw_value":"周予安","confidence":0.95}}}'
+    )
+    assert json.loads(result["extraction_result"])["fields"]["name"]["value"] == "周予安"
+    # 没有任何字段对象时明确失败，避免静默返回空结果。
+    with pytest.raises(ValueError):
+        scope["main"]("<think>只有推理，没有答案</think>")

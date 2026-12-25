@@ -251,36 +251,100 @@ workflow:
                 "location", "core_demand", "profile_summary",
             }
 
+            _REASONING_TAGS = ("think", "thinking", "reasoning")
 
-            def main(llm_text: str) -> dict:
-                text = (llm_text or "").strip()
-                text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.I)
+
+            def _strip_reasoning(text: str) -> str:
+                text = (text or "").strip()
+                # 去掉成对的推理块；Dify 的 deepseek 推理节点可能把 <think> 一起写进 text。
+                text = re.sub(
+                    r"<(?:think|thinking|reasoning)>.*?</(?:think|thinking|reasoning)>",
+                    "",
+                    text,
+                    flags=re.S | re.I,
+                )
+                # 兼容只闭合没开头 / 未成对的推理块：从最后一个推理闭合标签之后开始。
+                lower = text.lower()
+                end = -1
+                for tag in _REASONING_TAGS:
+                    pos = lower.rfind("</" + tag + ">")
+                    if pos > end:
+                        end = pos + len("</" + tag + ">")
+                if end >= 0:
+                    text = text[end:]
+                # 去掉 ```json 围栏。
+                text = re.sub(r"^```(?:json)?\s*", "", text.strip(), flags=re.I)
                 text = re.sub(r"\s*```$", "", text)
-                parsed = None
+                return text.strip()
+
+
+            def _iter_json_objects(text: str):
+                decoder = json.JSONDecoder()
+                pos = 0
+                while pos < len(text):
+                    start = text.find("{", pos)
+                    if start < 0:
+                        return
+                    try:
+                        obj, end = decoder.raw_decode(text, start)
+                    except Exception:
+                        pos = start + 1
+                        continue
+                    if isinstance(obj, dict):
+                        yield obj
+                    pos = end
+
+
+            def _parse(text: str) -> dict:
+                candidates = []
                 try:
                     parsed = json.loads(text)
+                    if isinstance(parsed, dict):
+                        candidates.append(parsed)
                 except Exception:
-                    start = text.find("{")
-                    end = text.rfind("}")
-                    if start >= 0 and end > start:
-                        try:
-                            parsed = json.loads(text[start:end + 1])
-                        except Exception:
-                            parsed = None
-                if not isinstance(parsed, dict):
-                    parsed = {}
+                    pass
+                if not candidates:
+                    candidates = list(_iter_json_objects(text))
+                valid = []
+                for obj in candidates:
+                    if isinstance(obj.get("fields"), dict) or any(key in ALLOWED for key in obj):
+                        valid.append(obj)
+                if not valid:
+                    raise ValueError("LLM 输出不是合法 JSON，未找到字段对象")
+                with_fields = [obj for obj in valid if isinstance(obj.get("fields"), dict)]
+                return with_fields[-1] if with_fields else valid[-1]
+
+
+            def main(llm_text: str) -> dict:
+                text = _strip_reasoning(llm_text)
+                parsed = _parse(text)
                 raw_fields = parsed.get("fields") if isinstance(parsed.get("fields"), dict) else parsed
                 fields = {}
                 for key, item in raw_fields.items():
-                    if key not in ALLOWED or not isinstance(item, dict):
+                    if key not in ALLOWED:
                         continue
-                    value = item.get("value")
-                    raw_value = item.get("raw_value")
+                    if isinstance(item, dict):
+                        value = item.get("value")
+                        raw_value = item.get("raw_value")
+                        confidence_in = item.get("confidence")
+                        evidence = item.get("evidence")
+                    else:
+                        value = item
+                        raw_value = item
+                        confidence_in = 0.6
+                        evidence = []
                     has_value = value is not None and not (isinstance(value, str) and not value.strip())
-                    has_raw = isinstance(raw_value, str) and raw_value.strip()
+                    if isinstance(value, (list, tuple, dict)):
+                        has_value = bool(value)
+                    has_raw = raw_value is not None and not (isinstance(raw_value, str) and not raw_value.strip())
                     if not has_value and not has_raw:
                         continue
-                    evidence = item.get("evidence")
+                    if isinstance(raw_value, (list, tuple)):
+                        raw_value = "、".join(str(v) for v in raw_value if v is not None and str(v).strip())
+                    elif isinstance(raw_value, dict):
+                        raw_value = raw_value.get("raw") or json.dumps(raw_value, ensure_ascii=False)
+                    elif raw_value is not None and not isinstance(raw_value, str):
+                        raw_value = str(raw_value)
                     if evidence is None:
                         evidence = []
                     elif not isinstance(evidence, list):
@@ -292,7 +356,7 @@ workflow:
                         elif isinstance(ev, str) and ev.strip():
                             clean_evidence.append({"quote": ev.strip()})
                     try:
-                        confidence = float(item.get("confidence"))
+                        confidence = float(confidence_in)
                     except Exception:
                         confidence = 0.5
                     confidence = max(0.0, min(1.0, confidence))
@@ -302,6 +366,8 @@ workflow:
                         "confidence": confidence,
                         "evidence": clean_evidence,
                     }
+                if not fields:
+                    raise ValueError("LLM 输出中没有可用的画像字段")
                 result = json.dumps({"fields": fields}, ensure_ascii=False)
                 return {"extraction_result": result, "extraction_model": "deepseek-v4-flash"}
           code_language: python3
