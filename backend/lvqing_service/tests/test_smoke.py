@@ -26,6 +26,8 @@ def test_health(client):
     data = r.json()["data"]
     assert data["database"] == "ok"
     assert data["mock_llm"] is True
+    assert data["embedding"]["ready"] is True
+    assert data["embedding"]["provider"] == "hash"
 
 
 def test_openapi(client):
@@ -74,10 +76,27 @@ def test_llm_models_and_invoke(client, app):
     assert data["scene"] == "chat"
 
 
-def test_llm_invoke_requires_content(client):
+def test_llm_invoke_requires_content(client, monkeypatch):
+    # Keep request validation independent of any developer-local Dify setting.
+    monkeypatch.setenv("DIFY_APP_API_KEY", "test-key-valid-123")
+    monkeypatch.setenv("DIFY_API_BASE_URL", "http://127.0.0.1/v1")
     r = client.post("/api/lvqing/llm/invoke", json={"scene": "chat"})
     assert r.status_code == 400
     assert r.json()["code"] == 4001
+
+
+def test_llm_invoke_reports_non_ascii_key_configuration(client, monkeypatch):
+    monkeypatch.setenv("DIFY_APP_API_KEY", "test-key-invalid-密钥")
+    monkeypatch.setenv("DIFY_API_BASE_URL", "http://127.0.0.1/v1")
+    response = client.post(
+        "/api/lvqing/llm/invoke",
+        json={"scene": "team_check", "prompt": "Reply OK"},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["code"] == 5000
+    assert "ASCII" in response.json()["message"]
+    assert "test-key-invalid" not in response.json()["message"]
 
 
 def test_dify_invocation_records_monitor(settings):
@@ -100,6 +119,26 @@ def test_dify_invocation_records_monitor(settings):
     assert llm_metrics["calls"] == 2
     assert llm_metrics["failures"] == 1
     assert llm_metrics["timeouts"] == 1
+
+
+def test_dify_rate_limit_is_recorded(settings):
+    monitor = Monitor(settings)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(monitor=monitor)))
+    payload = LlmInvokeRequest(scene="team_check", prompt="OK")
+    service = SimpleNamespace(
+        invoke=AsyncMock(
+            side_effect=ModelCallError("Dify 工作流触发限流，请稍后重试", 429)
+        )
+    )
+
+    with pytest.raises(AppError) as error:
+        asyncio.run(llm_invoke(payload, request, service))
+
+    assert error.value.http_status == 429
+    llm = monitor.metrics()["llm"]
+    assert llm["calls"] == 1
+    assert llm["failures"] == 1
+    assert llm["rate_limited"] == 1
 
 
 def test_llm_scene_config(client):

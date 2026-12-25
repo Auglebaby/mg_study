@@ -66,6 +66,7 @@ class KnowledgeIngestRequest(ApiModel):
 class KnowledgeAnswerRequest(ApiModel):
     query: str = Field(..., min_length=1)
     top_k: int = Field(default=3, ge=1, le=10)
+    category: Optional[str] = None
     min_score: Optional[float] = Field(default=None, ge=0, le=1)
 
 
@@ -111,7 +112,7 @@ class HandoffCreateRequest(ApiModel):
     priority: str = "normal"
     source: str = "customer_agent"
     extra: str = ""
-    create_lead: bool = True
+    create_lead: bool = False
 
 
 class HandoffContactRequest(ApiModel):

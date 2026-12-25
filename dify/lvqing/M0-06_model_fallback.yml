@@ -163,6 +163,8 @@ workflow:
         prompt_template:
         - role: system
           text: ''
+        - role: user
+          text: 请根据用户问题回答：{{#sys.query#}}
         selected: false
         title: 主模型
         type: llm
@@ -195,8 +197,8 @@ workflow:
           completion_params:
             temperature: 0.7
           mode: chat
-          name: deepseek-v4-flash
-          provider: langgenius/deepseek/deepseek
+          name: deepseek-v4.1-flash
+          provider: langgenius/tongyi/tongyi
         prompt_template:
         - id: 8444ef89-c981-483a-af19-91255fc16150
           role: system

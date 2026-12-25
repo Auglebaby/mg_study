@@ -162,7 +162,7 @@ class HandoffService:
         priority: str = "normal",
         source: str = "customer_agent",
         extra: str = "",
-        create_lead: bool = True,
+        create_lead: bool = False,
     ) -> Dict[str, Any]:
         slots = slots or {}
         country = slots.get("country")
@@ -252,7 +252,7 @@ class HandoffService:
         name: Optional[str] = None,
         source: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
-        """先建工单、后补联系方式：更新工单并（如尚未留资）创建线索。"""
+        """先建工单、后补联系方式：仅更新本地工单。"""
         with self._lock:
             tickets = self._load_tickets()
             target = next((t for t in tickets if t.get("ticket_id") == ticket_id), None)
@@ -262,43 +262,11 @@ class HandoffService:
             if name:
                 target["name"] = name
             target["updated_at"] = now_shanghai().isoformat(timespec="seconds")
-            need_lead = not target.get("lead_id")
-            slots = target.get("_slots") or {}
             self._save_tickets(tickets)
-
-        lead_result = None
-        if need_lead and contact:
-            payload = {
-                "customer_name": target.get("name") or "未留姓名",
-                "contact_info": contact,
-                "source_channel": source or target.get("source") or "customer_agent",
-                "source_detail": "lvqing_service/customer_agent",
-                "intent": target.get("intent", ""),
-                "requirement": target.get("summary", ""),
-                "education": slots.get("education"),
-                "country": slots.get("country"),
-                "major": slots.get("major"),
-                "budget": slots.get("budget"),
-                "timeline": slots.get("timeline"),
-                "ticket_id": ticket_id,
-                "session_id": target.get("session_id"),
-                "consultant": target.get("consultant"),
-                "extra": "",
-            }
-            lead_result = self.external.lead_create(payload)
-            with self._lock:
-                tickets2 = self._load_tickets()
-                for t in tickets2:
-                    if t.get("ticket_id") == ticket_id:
-                        t["lead_id"] = lead_result.get("lead_id")
-                        t["lead_status"] = lead_result.get("status")
-                        t["updated_at"] = now_shanghai().isoformat(timespec="seconds")
-                self._save_tickets(tickets2)
-                target = next((t for t in tickets2 if t.get("ticket_id") == ticket_id), target)
         return {
             "ticket": self.public_ticket(target),
-            "lead": lead_result,
-            "lead_id": (lead_result or {}).get("lead_id") or target.get("lead_id"),
+            "lead": None,
+            "lead_id": target.get("lead_id"),
         }
 
     def ack_ticket(self, ticket_id: str) -> Optional[Dict[str, Any]]:

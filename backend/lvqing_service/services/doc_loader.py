@@ -25,7 +25,7 @@ DOC_SPECS: List[DocSpec] = [
     DocSpec(
         "dify/lvqing/M2-04_faq_activity_and_hours.txt",
         "faq",
-        "客服FAQ · 活动与工作时间",
+        "客服FAQ · 活动、工作时间与退费",
         kind="faq",
     ),
     DocSpec("docs/公司业务/新加坡国际本硕升学计划.docx", "business", "新加坡国际本硕升学计划"),

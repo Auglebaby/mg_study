@@ -72,14 +72,34 @@ def test_scenario_unknown_question_falls_back_to_menu(client):
 
 
 def test_scenario_company_info_and_policy(client):
-    _ingest(client)
+    keys = [
+        "docs/公司信息/企业信息.docx",
+        "docs/公司业务/新加坡国际本硕升学计划.docx",
+        "docs/留学政策/新加坡留学政策指南.docx",
+    ]
+    ingest = client.post(
+        "/api/lvqing/knowledge/ingest",
+        json={"keys": keys, "version": "m2-05-test", "effective_date": "未核验"},
+    ).json()["data"]
+    assert ingest["ingested_documents"] == len(keys)
+
     company = _say(client, "sc-company", "公司的地址在哪里？")
     assert "company_inquiry" in company["intent_codes"]
     assert company["citations"]
+    assert company["citations"][0]["source_file"] == "docs/公司信息/企业信息.docx"
 
-    policy = _say(client, "sc-policy", "新加坡本科申请条件是什么")
+    business = _say(client, "sc-business", "介绍一下新加坡国际本硕升学计划")
+    assert "business_query" in business["intent_codes"]
+    assert business["citations"]
+    assert business["citations"][0]["source_file"] == "docs/公司业务/新加坡国际本硕升学计划.docx"
+
+    policy = _say(client, "sc-policy", "新加坡留学政策中，本科申请需要哪些材料？")
     assert "policy_query" in policy["intent_codes"]
     assert policy["reply"]
+    assert policy["citations"]
+    assert policy["citations"][0]["source_file"] == "docs/留学政策/新加坡留学政策指南.docx"
+    assert policy["citations"][0]["effective_date"] == "未核验"
+    assert policy["citations"][0]["updated_at"]
 
 
 def test_scenario_event_list_shows_choices(client, app):
@@ -109,3 +129,27 @@ def test_scenario_event_list_shows_choices(client, app):
     assert "请告诉我您想参加哪一场" in data["reply"]
     assert "新加坡留学政策线上说明会" in data["reply"]
     assert "德国硕士申请线下讲座" in data["reply"]
+
+
+def test_scenario_profile_guidance_flows_in_normal_chat(client, app):
+    """画像引导融进普通咨询：留学类 FAQ 会顺手追问，收集中途换话题也能接着问。"""
+    seed_business_data(app)
+    _ingest(client)
+    sid = "sc-profile-natural"
+
+    # 1) 推荐项目触发画像收集，先问学历
+    first = _say(client, sid, "推荐一下项目")
+    assert "目前的学历" in first["reply"], first["reply"]
+
+    # 2) 答完学历，接着问国家
+    second = _say(client, sid, "本科")
+    assert "国家或地区" in second["reply"], second["reply"]
+
+    # 3) 中途换话题问费用（FAQ），先正常回答，再自然续上没问完的画像追问（国家）
+    third = _say(client, sid, "费用怎么收的？")
+    assert "faq" in third["intent_codes"], third["intent_codes"]
+    assert "国家或地区" in third["reply"], third["reply"]
+
+    # 4) 与留学无关的 FAQ（工作时间）不再硬塞画像问题
+    other = _say(client, "sc-profile-unrelated", "客服工作时间是几点？")
+    assert "目前的学历" not in other["reply"], other["reply"]

@@ -123,6 +123,9 @@ class Monitor:
                 if kind == "rate_limited":
                     llm_rate_limited += 1
                     continue
+                if kind == "degraded":
+                    llm_degraded += 1
+                    continue
                 if kind != "call":
                     continue
                 llm_calls += 1
@@ -212,6 +215,11 @@ class Monitor:
     # ---------------- 告警 ----------------
     def _fire_alert(self, rule: str, level: str, message: str):
         now = time.time()
+        if any(
+            alert["rule"] == rule and not alert["acked"]
+            for alert in self._alerts
+        ):
+            return
         last = self._alert_last_fired.get(rule, 0)
         if now - last < self.settings.alert_cooldown_seconds:
             return
@@ -292,6 +300,7 @@ class Monitor:
             return [a for a in self._alerts if not a["acked"]]
 
     def alerts(self, include_acked: bool = False) -> List[Dict[str, Any]]:
+        self.evaluate_alerts()
         with self._lock:
             return [
                 dict(a)
