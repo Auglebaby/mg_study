@@ -638,6 +638,11 @@ def chat(db, user, token, body):
         reply = assistant_chat.general_reply(
             user, token, body.conversation_id, query
         )
+        if reply["source"] == "local_fallback":
+            # 保留按当前权限裁剪的本地帮助，闲聊失败时不转调办理工作流。
+            reply["answer"] = small_talk(
+                query, actions, student=student, escalated=escalated
+            ) or reply["answer"]
         return {
             **response,
             "answer": reply["answer"],

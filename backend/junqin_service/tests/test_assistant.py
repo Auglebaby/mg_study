@@ -226,13 +226,17 @@ def test_dify_callback_card_and_confirm(client, headers, monkeypatch):
 
 def test_respect_dify_questions_and_chat(client, headers, monkeypatch):
     student = headers("student")
+    monkeypatch.setattr(settings, "dify_assistant_api_key", "")
+    monkeypatch.setattr(assistant, "invoke", lambda *args: pytest.fail("闲聊误调办理流程"))
     assert "你好" in chat(client, student, "你好")["answer"]
-    assert "不客气" in chat(client, student, "谢谢你")["answer"]
+    for query in ("谢谢", "谢谢你"):
+        reply = chat(client, student, query)
+        assert reply["source"] == "local_fallback" and "不客气" in reply["answer"]
+        assert "pending_action" not in reply
     assert "我在听" in chat(client, student, "想聊聊")["answer"]
     assert "请假" in chat(client, student, "你能做什么？")["answer"]
     for query, answer in [
         ("我要请假", "好的，想从哪天开始休息呢？"),
-        ("谢谢", "不客气，祝你早日康复！"),
         ("我要投诉", "请补充具体情况。\n/wechat_app/h5/?view=feedback"),
     ]:
         monkeypatch.setattr(
