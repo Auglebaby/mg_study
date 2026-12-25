@@ -999,6 +999,15 @@ CREATE TABLE IF NOT EXISTS `student_knowledge_evidence` (
   KEY `ix_student_knowledge_evidence_version` (`version`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS `student_mood_checkin` (
+  `student_id` bigint NOT NULL,
+  `record_date` date NOT NULL,
+  `mood` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `reason` varchar(16) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`student_id`, `record_date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS `student_care_preference` (
   `student_id` bigint NOT NULL AUTO_INCREMENT,
   `mode` varchar(16) COLLATE utf8mb4_unicode_ci NOT NULL,

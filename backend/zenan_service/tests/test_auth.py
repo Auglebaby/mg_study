@@ -150,7 +150,8 @@ def test_all_zenan_business_routes_attach_the_actor_dependency(tmp_path):
             for route in wrapper.original_router.routes
             if isinstance(route, APIRoute) and route.path.startswith("/api/zenan/")
         )
-    assert len(paths) == 91  # 85 + 学生中心 meta / 列表 / 详情 / 对话 / 快速录入文本与文件（顾问工作台）
+    assert "/api/zenan/leads/student-progress" in paths
+    assert len(paths) == 92
 
 
 def test_authenticated_role_replaces_spoofed_role_in_compliance_route(monkeypatch, tmp_path):

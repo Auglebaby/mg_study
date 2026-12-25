@@ -287,6 +287,8 @@ def test_chat_confirmation_and_rejection_audit(client, headers, monkeypatch):
 
 def test_unmigrated_leave_blocks_before_audit(monkeypatch):
     db = Mock()
+    # 旧库既没有 student_leave_return 表，也没有 returned 枚举。
+    monkeypatch.setattr(business.repo, "has_leave_return_table", lambda db: False)
     db.fetchone.return_value = {
         "Type": "enum('pending','approved','rejected','cancelled')"
     }
