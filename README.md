@@ -4,11 +4,11 @@
 ![FastAPI](https://img.shields.io/badge/API-FastAPI-teal)
 ![MySQL](https://img.shields.io/badge/MySQL-8.0-4479A1)
 ![Dify](https://img.shields.io/badge/Dify-Workflow%20%2F%20Chatflow-155EEF)
-[![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
+[![License: All Rights Reserved](https://img.shields.io/badge/License-All_Rights_Reserved-A23D2C.svg)](LICENSE)
 
 Mg Study 把留学咨询、顾问跟进、在读服务和经营报告串在一起。访客可以边问学费边预约讲座，顾问可以核对线索来源后认领客户，学生可以跟踪申请进度，老师在同一工作台处理审批和待办。
 
-**首次运行**请从[快速启动](#start)开始。只看设计可直接阅读[系统架构](#architecture)和[写入时序](#write-flow)。接入已有服务请查阅[配置表](#configuration)与[文档索引](#references)。
+**首次运行**请从[快速启动](#start)开始。只看设计可直接阅读[系统架构](#architecture)和[写入时序](#write-flow)。接入已有服务请查阅[配置表](#configuration)与[文档索引](#references)。使用限制见[版权与许可声明](#license)。
 
 ## 需求痛点与解决方案
 
@@ -143,7 +143,7 @@ sequenceDiagram
 ├── .env.example             根环境模板
 ├── docker-compose.yml       本地 MySQL
 ├── AGENTS.md                编码与交付规范
-└── LICENSE                  MIT
+└── LICENSE                  All Rights Reserved
 ```
 
 统一启动器和反代脚本位于 [backend/junqin_service/scripts/](backend/junqin_service/scripts/)。
@@ -382,7 +382,7 @@ npm.cmd --prefix frontend/junjie_web run typecheck
 
 <a id="references"></a>
 
-## 核心文档索引与开源协议
+## 核心文档索引
 
 | 需要了解 | 从这里开始 |
 | --- | --- |
@@ -392,4 +392,10 @@ npm.cmd --prefix frontend/junjie_web run typecheck
 | 学生服务与经营分析 | [请假审批](docs/模块功能使用说明/M4-01_请假申请与审批闭环_使用说明.md) · [学生服务](backend/qimei_service/README.md) · [报告看板](frontend/junjie_web/README.md) |
 | 开发与交付 | [数据库初始化](sql/readme.md) · [团队规范](docs/TEAM_DEV_GUIDE.md) · [全部模块使用说明](docs/模块功能使用说明/) |
 
-本项目采用 [MIT License](LICENSE)。使用、修改或分发本软件时，请按协议在软件副本或实质性部分中保留版权声明及许可声明。软件按现状提供，完整条款以许可证原文为准。
+<a id="license"></a>
+
+## 版权与许可声明（All Rights Reserved）
+
+© 2026 Mg Study Project Team。保留所有权利。本项目仅供授权人员内部学习与评估使用。未经版权方事先书面许可，禁止复制、分发、公开传播、发布、修改、演绎、转授或用于任何商业用途。完整的中英文声明及免责条款见 [LICENSE](LICENSE)。
+
+第三方依赖仍适用各自的原始许可证。新声明仅适用于本次变更及之后发布的版本，不追溯撤销已合法获得的旧版授权。
