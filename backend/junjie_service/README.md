@@ -1,6 +1,14 @@
 # junjie_service · 组织与 M5 报告服务（M3-06 / M5-07 / M5-06 / M5-02 / M5-03 / M5-05 / M5-01 / M5-04 / M5-08）
 
+> **2026-12-21 23:30 最新增量（当日已提交可撤回修改）**：员工本人的**今天**已提交日报才可点击“撤回并修改”，先确认、再调用 `POST /api/junjie/daily-reports/me/{date}/withdraw`（带当前 `expected_update_time`）。仅服务端当天、本人、`submitted` 且版本匹配可撤回；历史日期/草稿/他人/过期令牌拒绝且不改数据。撤回将同一日报 id 恢复为可编辑 `draft`、正文不变、不自动保存/重提，`submitted_at=null`；原提交保存在修订记录，重新预览确认提交才生成新修订。新增 `employee_daily_report_revision` 修订表（`migrations/20261221_daily_report_revisions.sql`，仅追加），状态更新与提交/撤回快照同事务；重复撤回重提允许、每次追加。实际 8000 使用管理员真实会话 #184：原稿首次提交→取消撤回不变→确认撤回恢复草稿可编辑且重载仍为草稿→手改保存→预览确认重提为 `submitted`，修订表实有 submitted 原稿/withdrawn 原稿/submitted 修订稿三条且哈希与业务行一致。负测历史 #182、旧令牌、跨角色及空令牌均被拒绝且记录未变；真实员工今日 #176 显示撤回，历史 #182 无入口。最终后端 **253 项**、前端 **8 文件 58 项**通过、构建成功，真实静态链 `20261221-withdraw-v1` / `jj-daily.v6-withdraw-revise`。撤回立即退出已提交统计，已生成历史快照不会自动回滚；本地实测/测试数据不是生产上线。详见 [`M3-04 单框日报与AI分析使用说明`](../../docs/模块功能使用说明/M3-04_单框日报与AI分析_使用说明.md)。
+>
+> **2026-12-21 最新增量（单框日报、本机实时语音与 AI 分析）**：实际在用的 8000 网关与 8005 俊杰后端已切换到本仓最新源码。员工日报只有一个自由文本框，可直接键入或点本机实时录音，转写文字逐段进入同一个框，停止时再做完整尾段补全；不再走整段上传主入口。PCM 只在俊杰进程内用于本机 faster-whisper，不保存音频、不落库、不自动保存/提交。AI 整理仅给待确认建议，必须员工显式采用才随草稿保存；独立已发布 Dify 工作流“M3-04 日报分析”和 `POST /api/junjie/daily-reports/me/ai-analyze` 只读返回写得如何、完成事项、风险/遗漏、建议和管理者提炼，不落库、不发送，后端校验严格五键与数字必须在原文有依据。真实 8000 页面已实测：文字单框/AI 分析；原文直存草稿 #179、采用结构后确认提交 #180；上一轮合成源整段录音→单框→分析→确认提交 #181；本轮 12-15 页内仅以合成中文 WAV 替身作为拾音源，经真实 AudioContext PCM 分片→本机 Whisper 在录音中逐段出字→停止尾句补全→同框人工修改→真实 AI 分析→保存草稿并重载→预览确认提交 **#182**（2026-12-21T23:12:26 提交，回读 `submitted` 且只读），11 次流式 HTTP 全 200、页面无异常。新增 `migrations/20261221_daily_report_single_box.sql` 的 `structured_sections` JSON 列已在本地应用。后端最终 **251 项**、前端 **8 文件 57 项**通过，构建成功。配置只用 ignored `.env`，专属密钥不入库。详细操作、接口、证据与边界见 [`M3-04 单框日报与AI分析使用说明`](../../docs/模块功能使用说明/M3-04_单框日报与AI分析_使用说明.md)；这是本地真实联调，不是生产上线，物理麦克风真人语音仍未验收。
+>
+> **前一阶段实测（仍有效的历史证据）**：M0-04 管理员日志查询/人工复核、M3-04 文字与本地语音整理、M3-07 交接单/站内通知、M3-05 经独立审计的观察保存、M5-08 真实 AI 解读均已有本地联调证据。M3-04 已实测本地 faster-whisper（CPU/int8；`requirements-asr.txt` 为可选本机依赖，模型不在仓库）真实 WAV 转写→M3-04 待确认建议；浏览器以页面内合成 WAV 替身接入真实 MediaRecorder 验证预填，经真实员工账号界面编辑、预览并确认提交普通日报 #178（2026-12-19，应用回读 `submitted`），刷新后只读；此确认由验收脚本经界面执行，不是物理麦克风或真人语音验收，静音/提示词回显返回 422。独立审计切换通义 `qwen3.7-flash` 后，M3-05 落库观察 #1（审计 #106）。M5-08 已配置专属发布应用与 Key，真实经理浏览器收到非空护栏解读（3772 tokens），仅本机只读非正式参考，不是生产验收。接口、证据分层与边界见 [`答辩未接通项闭合报告`](../../docs/模块功能使用说明/2026-12-21_答辩未接通项_闭合实现与实测边界.md)。前一阶段后端全量 238 项、前端 52 项通过；下文历史环境与旧测试基线由本段取代。
+
 纯 Python / FastAPI 模块。取数、指标和看板查询本身不接模型；M5-08 的 AI 解读是**用户点击后**才发起的可选上游调用，未配置时明确降级、不伪造摘要。当前服务版本 **0.5.0**，包含以下能力：
+
+> **2026-12-19 当前实现口径**：受保护的报告接口（`routers/report.py` 的 M5-06 报告/调度，以及 `routers/report_ext.py` 的 M5-03/05/01/04 输入、M5-08 评估/看板/摘要）改用 `X-Session-Token`；`get_report_actor` 经公共 `shared.auth_client.verify_context` 取已验 `identity.user_id`，再查库校验内部启用账号与角色。旧 `X-User-Id` 不再作为身份来源。M5-07 原有指标/钻取/留痕/只读快照、M5-02 原只读输入、公开注册表和看板工作区仍是原公开只读契约。上文§2的种子已按只插入修订，§6.2的“四份草稿未导入”和早期 `X-User-Id` 示例属于历史记录；当前 DSL 是 `dify/junjie/` 的 9 份导出源稿（7 份规范化节点在仓库加固但均未发布），当前身份示例统一用 `X-Session-Token`，仅本地 `MOCK_BASE_SERVICES=true` 可用 `mock_admin`/`mock_manager`/`mock_employee` 等演示令牌。§8/§10 的旧测试数字和旧页面操作不再代表当前基线；M5-08 数字/单位/日期护栏详见 6.5 节。
 
 - **M3-06 组织架构查询**：只读部门、岗位和员工工作联系方式，供全员查询。
 - **M5-07 智能报告数据底座**：以参数化只读 SQL 计算员工日报指标、校验数据、按同一口径钻取；唯一写操作是向 junjie 自己的 `report_generation` 表留痕 `sql_stats` 快照，不修改任何上游业务表。
@@ -14,7 +22,7 @@
 | 服务目录 | `backend/junjie_service/` |
 | 分支 | `feat/junjie` |
 | 服务端口 | `8005` |
-| 基路径 | M3-06：`/api/junjie/org`；其它接口：`/api/junjie/report`（M5-06、M5-03/05/01/04 输入、看板配置读取、AI 解读与 M5-08 评估需服务端 `X-User-Id`；M5-07、M5-02 原只读输入、公开注册表和看板工作区能力清单不需该头） |
+| 基路径 | M3-06：`/api/junjie/org`；其它接口：`/api/junjie/report`（M5-06、M5-03/05/01/04 输入、看板配置读取、AI 解读与 M5-08 评估需 `X-Session-Token` 经共享鉴权确认后解析内部账号；M5-07、M5-02 原只读输入、公开注册表和看板工作区能力清单保持公开只读） |
 | 响应格式 | `{"code": 0, "message": "ok", "data": ...}` |
 
 ## 1. 快速启动
@@ -407,7 +415,7 @@ POST 成功返回 `report_id, report_type, report_title, report_date, status, ge
 
 ## 5. M5-06 报告通用能力
 
-M5-06 直接复用 M5-07 的 `_build_daily_result` 指标计算与 `junjie.m5-07.v1` 快照，不另算一套口径。**当前自动生成仅支持 `daily_summary` 且仅支持全公司口径**（`department_scope` 留空）；其余报告类型的历史行可读，但定时任务会标记 `supported=false`、不会注册到调度器，预览/定时运行会返回 `code=4001`。M5-06 新接口统一使用 `X-User-Id` 识别操作人；原 M5-07 四个接口保持兼容，不产生正式版、不可导出，仅建议在内部/调试使用。
+M5-06 直接复用 M5-07 的 `_build_daily_result` 指标计算与 `junjie.m5-07.v1` 快照，不另算一套口径。**当前自动生成仅支持 `daily_summary` 且仅支持全公司口径**（`department_scope` 留空）；其余报告类型的历史行可读，但定时任务会标记 `supported=false`、不会注册到调度器，预览/定时运行会返回 `code=4001`。M5-06 新接口统一从 `X-Session-Token` 的已验会话取操作人；原 M5-07 四个接口保持兼容，不产生正式版、不可导出，仅建议在内部/调试使用。
 
 ### 5.1 报告状态与版本
 
@@ -438,7 +446,7 @@ M5-06 直接复用 M5-07 的 `_build_daily_result` 指标计算与 `junjie.m5-07
 
 ### 5.2 接口一览（均以 `/api/junjie/report` 为前缀）
 
-除原 M5-07 接口外，以下 M5-06 接口均需请求头 `X-User-Id: <sys_user.id>`（缺失/非法/无权限返回 HTTP 200、`code=4003`；参数错误返回 HTTP 200、`code=4001`）：
+除原 M5-07 接口外，以下 M5-06 接口均需请求头 `X-Session-Token: <已登录会话>`（缺/无效令牌由共享鉴权返回 HTTP 401，授权失败或无法校验可为 403/503；已验账号的业务越权返回 HTTP 200、`code=4003`；参数错误返回 HTTP 200、`code=4001`）：
 
 | 方法与路径 | 说明 |
 | :--- | :--- |
@@ -454,11 +462,11 @@ M5-06 直接复用 M5-07 的 `_build_daily_result` 指标计算与 `junjie.m5-07
 | `PATCH /schedules/{schedule_id}` | 局部更新调度：`report_type,schedule_name,schedule_cron,recipients,status,template_config,department_scope` 中任意非空子集；修改后立即重载内存中的调度作业 |
 | `POST /schedules/{schedule_id}/run` | 立即运行一次启用的受支持调度（需管理权限）；当次按当前日期生成正式版并更新 `last_run_time` |
 
-调用示例（PowerShell；`X-User-Id=1` 为管理员）：
+调用示例（PowerShell；先把有管理员权限的有效会话令牌放入进程环境变量，勿写入脚本或仓库）：
 
 ```powershell
 $base = 'http://127.0.0.1:8005/api/junjie/report'
-$admin = @{ 'X-User-Id' = '1' }
+$admin = @{ 'X-Session-Token' = $env:JUNJIE_REPORT_SESSION_TOKEN }
 $previewBody = @{
   report_type = 'daily_summary'
   report_date = '2026-11-02'
@@ -491,7 +499,7 @@ Invoke-RestMethod -Method Post -Uri "$base/schedules" -Headers $admin -ContentTy
 
 ### 5.5 权限（简单可用版）
 
-身份从 `X-User-Id` 对应 `sys_user.id` 关联 `sys_role` 在服务端解析：必须是 `status='normal'` 的内部员工/管理员且角色启用；学生、禁用账号、无效 id 一律 `code=4003`。请求体/查询参数不能伪造角色或部门；管理员可查全部，其他角色受下列矩阵约束：
+共享鉴权校验 `X-Session-Token` 后，服务只取 `identity.user_id`，再查 `sys_user/sys_role`：必须是 `status='normal'` 的内部员工/管理员且角色启用；学生、禁用账号、不存在的 id 一律 `code=4003`。请求体/查询参数、`X-User-Id` 或 `identity.role_code` 不能替代查库结果或伪造角色/部门；管理员可查全部，其他角色受下列矩阵约束：
 
 | 角色（种子） | 可查看 | 导出 | 生成/确认/重跑 | 调度 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -500,7 +508,7 @@ Invoke-RestMethod -Method Post -Uri "$base/schedules" -Headers $admin -ContentTy
 | `team_leader` 班主任（id 3、12、13） | 仅 `department_scope` 等于本部门且为正式当前版；类型映射：教务与学生服务部→`daily_summary/weekly_summary`，学生心理关怀中心→`psych_weekly`，售后与投诉处理组→`complaint_weekly` | 否 | 否 | 否（无查看/修改/运行） |
 | `employee` 员工 / `student` 学生 | 否 | 否 | 否 | 否 |
 
-实现位置 `services/report_permissions.py` 与 `services/report_workflow.py`。这是“网关注入用户 id + 服务端角色策略”的简单版本，不是完整登录/JWT 鉴权；生产部署应在可信网关后使用。原 M5-07 指标/钻取/留痕接口保持旧行为不加该头要求，仅用于内部调试和向后兼容。
+实现位置 `routers/report.py:get_report_actor`、公共 `shared/auth_client.py`、`services/report_permissions.py` 与 `services/report_workflow.py`。真实统一登录和网关本次未联调；仅本地 `MOCK_BASE_SERVICES=true` 可用演示令牌。原 M5-07 指标/钻取/留痕接口保持旧行为不加该头要求，仅用于内部调试和向后兼容。
 
 ### 5.6 定时任务与 APScheduler
 
@@ -512,7 +520,7 @@ Invoke-RestMethod -Method Post -Uri "$base/schedules" -Headers $admin -ContentTy
 
 ## 6. M5-03 / M5-05 / M5-01 / M5-04 取数与 M5-08 指标/看板（0.5.0）
 
-### 6.1 四个输入接口（只读，需 `X-User-Id`）
+### 6.1 四个输入接口（只读，需 `X-Session-Token`）
 
 接口均在 `/api/junjie/report` 下。`report_date` 可取统计周期内任意一天：周报按所在**自然周（周一至周日）**，客户经营按所在**自然月**；`date_range` 返回 `开始日期~结束日期`。每个接口返回恰好三个字符串，可直接填入对应 Dify 开始节点的 `paragraph` 变量；接口不写 `report_generation`，不调用 Dify/模型。
 
@@ -523,7 +531,7 @@ Invoke-RestMethod -Method Post -Uri "$base/schedules" -Headers $admin -ContentTy
 | `GET /api/junjie/report/m5-01-input?report_date=2026-11-18` | M5-01 客户经营 `customer_ops` | `2026-11-01~2026-11-30` | `date_range, sql_stats, customers_json` | 管理员、经理 |
 | `GET /api/junjie/report/m5-04-input?report_date=2026-12-13` | M5-04 心理周报 `psych_weekly` | `2026-12-07~2026-12-13` | `date_range, sql_stats, psych_records_json` | 管理员，或 `team_leader` 且部门为 `学生心理关怀中心` |
 
-- 身份只信任 `X-User-Id`；缺失、停用/学生/不存在的账号、经理访问心理周报、其它班主任访问经营/投诉/周报、员工访问任何一类，均返回统一 `code=4003`；缺失/非法 `report_date` 返回 `code=4001`。
+- 身份只从已验 `X-Session-Token` 的 `identity.user_id` 查库；缺/无效会话由共享鉴权返回 401（授权失败或鉴权不可用可 403/503）；已验会话但账号停用/学生/不存在，或经理访问心理周报、其它班主任访问经营/投诉/周报、员工访问任何一类，返回统一业务 `code=4003`；缺失/非法 `report_date` 返回 `code=4001`。旧 `X-User-Id` 不参与鉴权。
 - `sql_stats` 是所有数字唯一主口径（紧凑 JSON 字符串）：包含该类型注册指标原值，以及 `period`、分布/趋势或样本说明。明细材料只负责文字归纳。数值在返回前与明细做对平校验（提交/补交/风险/未决/超期/高意向/情绪记录等），不一致则 fail-closed（HTTP 500、`code=5000`），不把矛盾数据交给模型。
 - 下面样例均为本地数据实际返回（管理员工号 1），指标精度保持 SQL 原样。完整公式、来源表与前/本期比较窗口可从 M5-08 注册表或评估接口读取。
 
@@ -544,12 +552,12 @@ Invoke-RestMethod -Method Post -Uri "$base/schedules" -Headers $admin -ContentTy
 调用示例：
 
 ```powershell
-$h = @{ 'X-User-Id' = '1' }
+$h = @{ 'X-Session-Token' = $env:JUNJIE_REPORT_SESSION_TOKEN }
 $r = Invoke-RestMethod 'http://127.0.0.1:8005/api/junjie/report/m5-03-input?report_date=2026-11-08' -Headers $h
 $r.data.date_range   # 2026-11-02~2026-11-08
 $materials = $r.data.reports_json   # 直接粘贴到 Dify M5-03 的 reports_json
-# M5-04 需管理员或心理班主任（例如 X-User-Id: 12）；经理 2 调用会得到 code=4003
-$p = Invoke-RestMethod 'http://127.0.0.1:8005/api/junjie/report/m5-04-input?report_date=2026-12-13' -Headers @{ 'X-User-Id' = '12' }
+# M5-04 需管理员或心理班主任会话；经理会话调用得到 code=4003
+$p = Invoke-RestMethod 'http://127.0.0.1:8005/api/junjie/report/m5-04-input?report_date=2026-12-13' -Headers $h
 ```
 
 ### 6.2 四份 Dify DSL（已写文件、待导入，不由本服务导入）
@@ -569,7 +577,7 @@ $p = Invoke-RestMethod 'http://127.0.0.1:8005/api/junjie/report/m5-04-input?repo
 
 ### 6.3 M5-08 指标注册表与评估
 
-`GET /api/junjie/report/m5-08/metrics`（公开只读）读取静态注册表；可选 `report_type` 过滤。`GET /api/junjie/report/m5-08/metrics/evaluate?report_type=...&report_date=...&metric_keys=k1,k2` 需要 `X-User-Id`，权限同 6.1；`report_date` 省略时用 `REPORT_TIMEZONE` 的今天，`metric_keys` 省略则执行该类型全部指标。未知类型/未注册指标/跨类型指标/非法日期返回 `code=4001`；越权 `code=4003`。
+`GET /api/junjie/report/m5-08/metrics`（公开只读）读取静态注册表；可选 `report_type` 过滤。`GET /api/junjie/report/m5-08/metrics/evaluate?report_type=...&report_date=...&metric_keys=k1,k2` 需要 `X-Session-Token`，权限同 6.1；`report_date` 省略时用 `REPORT_TIMEZONE` 的今天，`metric_keys` 省略则执行该类型全部指标。未知类型/未注册指标/跨类型指标/非法日期返回 `code=4001`；已验账号的业务越权 `code=4003`。
 
 - 当前 `schema_version="junjie.m5-08.metrics.v1"`，共 **45** 个指标：`weekly_summary` 10、`complaint_weekly` 13、`customer_ops` 12、`psych_weekly` 10（键名见 6.1 实际值表）。指标注册项公开 `metric_key, report_type, label, unit, description, formula, source_tables, params, value_mode, sql_template`；评估结果再附 `value, time_range`，并返回 `registry_schema_version, report_type, report_date, period, metrics`。`period` 给出统计区间、比较区间、窗口类型与左闭右开起止时间；`time_range` 标明自然周/自然月。
 - 所有 SQL 模板都是模块内静态常量且只含 `SELECT`，仅用 `%(name)s` 命名参数绑定由引擎生成的时间窗（`start_date/end_date/start_at/end_at/prev_*` 等），**不接受用户 SQL、表名或字段拼接**；`params` 从模板占位符推导并与 `sql_template` 对齐。`value_mode=scalar` 取单值；`complaint_median_resolution_hours` 为 `median`，在 Python 对只读取回值求中位数。评估逻辑不接受写语句，不修改 `report_generation` 或任何上游表。
@@ -598,23 +606,29 @@ $p = Invoke-RestMethod 'http://127.0.0.1:8005/api/junjie/report/m5-04-input?repo
 
 | 能力 | 页面行为 |
 | :--- | :--- |
-| 四类域工作台 | 启动拉 `GET /m5-08/workspace` 与公开指标注册表，再按当前身份拉已保存看板；内置客户经营、员工日报、投诉、心理四套母版。日期默认落在本地演示数据较完整的观察日，也可用日期控件任选日期；日期会传到配置评估接口，不保留旧口径数值 |
+| 四类域工作台 | 启动拉 `GET /m5-08/workspace` 与公开指标注册表；未登录显示会话令牌入口，输入后携带 `X-Session-Token` 拉已保存看板，并以受保护列表返回的 `viewer` 为准；内置客户经营、员工日报、投诉、心理四套母版。日期默认落在本地演示数据较完整的观察日，也可用日期控件任选日期；日期会传到配置评估接口，不保留旧口径数值 |
 | 配置驱动渲染 | 严格按 `dashboard.widgets` 顺序映射到 `metrics`；`number` 为原值 KPI，`line/bar` 为 SVG 趋势/柱图，`pie` 为占比环，`table` 为周期明细。同一指标可配多种图，但环形只对百分比类指标开放，不把任意计数冒充占比 |
 | 真实趋势数据 | 当前配置值来自 `GET /m5-08/dashboards/{id}/data`；折线、柱图和明细的历史点由**同一注册指标**的 `GET /m5-08/metrics/evaluate` 按前 5 个自然月/周与当前期逐点读取，再按各返回的 `period` 标注；每次只查该指标，不在浏览器自行造数或本地计算业务指标。缺失值为空点/—，不补零陈述 |
 | 筛选与刷新 | 当前筛选维度为 `report_date`；工具栏展示统计周期、范围和最近取数时间，可手动刷新、选择自动刷新开关。自动刷新间隔取 `refresh_interval_seconds`（0 表示仅手动），保存后按新间隔生效 |
 | 口径可追溯 | “口径说明”抽屉列出当前每个组件的经服务端随值返回的公式、单位、来源表、描述、时间范围和参数化只读 SQL 模板；不展示未注册指标 |
-| 权限体验 | `GET /m5-08/workspace` 仅提供可用于本页面演示切换的 admin/manager 身份下拉（非登录鉴权）；服务端仍按 `X-User-Id` 拒绝越权。经理只读、仅可见其可访问的三类域；员工/心理班主任不在看板身份清单；正式上线仍需接公司统一登录网关 |
+| 权限体验 | 页面不再使用数字演示身份下拉或 `X-User-Id`。会话令牌只保存本标签页 `sessionStorage`（键 `junjie.report.session`），由共享 `verify_context` 确认后查库校验内部账号；成功后显示 `viewer` 的角色/姓名/部门，退出清空身份、看板、AI 等页面状态。经理只读、仅可见其可访问的三类域；真实登录服务与生产网关未在本机联调，只以 `MOCK_BASE_SERVICES=true` 的演示令牌做过验收 |
 | 新建/编辑看板 | 仅 admin 可见入口；编辑已保存的完整配置，或在确认后新建。可改标题/描述/域/组件标题/绑定指标/图表类型/说明/顺序/增删与刷新秒数，过滤维度固定 `report_date`。先调 `/dashboards/preview` 展示 `persisted=false` 的结构预览，再点确认才 `POST` 或 `PUT`；失败显示业务原因、不乐观写库；无 DELETE 接口 |
-| 按需 AI 解读 | 点击“AI 解读本页”才调用 `POST /m5-08/dashboards/{id}/summary`；不自动定时生成，也不影响看板数字。上游只收当前看板经注册表评估的 5 个字符串输入，返回 `summary` 与运行元数据，页面展示结果；未配置/越权/上游失败分别显式提示，不显示伪造摘要 |
+| 按需 AI 解读 | 点击“AI 解读本页”才调用 `POST /m5-08/dashboards/{id}/summary`；不自动定时生成，也不影响看板数字。上游只收当前看板经注册表评估的 5 个字符串输入；返回的 `summary_report` 经严格结构规范化，再由后端对照本次服务端指标原值/单位/周期校验四字段文本，合格才以 `summary`、`number_guard` 和运行元数据返回，页面格式化并标识数字已校验；未配置/越权/上游失败/数字无依据分别显式提示，不显示原始推理、违规数字或半成品 |
 
 本任务新增的两个服务端点（其余契约见 6.4，均统一 `{code,message,data}` 封套）：
 
 | 方法与路径 | 作用 | 权限/降级 |
 | :--- | :--- | :--- |
 | `GET /m5-08/workspace` | 返回 `actors[{id,real_name,department,role_code,role_name}], report_types, chart_types, max_widgets=24, ai_summary_available, auth_note` | 公开只读；只列 admin 与 manager，不返回密钥、联系方式或权限外数据 |
-| `POST /m5-08/dashboards/{id}/summary` | 可选 body `{report_date:"YYYY-MM-DD"}`；先复用看板读取和指标评估，再以 `dashboard_title/report_type/date_range/sql_stats/metric_definitions` 调用已配置的 Dify 通用工作流，返回 `available=true, summary, dashboard_id, report_date, period, triggered_at` 及工作流 meta（实际返回字段以响应为准） | 需 `X-User-Id`；`DIFY_M5_08_API_URL` 或 `DIFY_M5_08_API_KEY` 缺失返回业务 `code=4004`（`available=false`），不请求上游；上游非成功/超时/错误 JSON 返回 `code=5020` 通用脱敏错误，不把上游原文/密钥回显；超时默认 45 秒，可配 |
+| `POST /m5-08/dashboards/{id}/summary` | 可选 body `{report_date:"YYYY-MM-DD"}`；先复用看板读取和指标评估，再以 `dashboard_title/report_type/date_range/sql_stats/metric_definitions` 调用已配置的 Dify 通用工作流，返回 `available=true, summary, number_guard:{passed:true,basis:"server_metric_values"}, dashboard_id, report_date, period, triggered_at` 及工作流 meta。`summary` 是紧凑 JSON 字符串，精确包含非空 `summary` 与 `highlights/risks/suggestions` 三个字符串数组；`number_guard` 为向后兼容的新增成功标识 | 需 `X-Session-Token`；先验证会话/账号/看板权限并完成评估，再由 `DIFY_M5_08_API_URL` 或 `DIFY_M5_08_API_KEY` 缺失返回业务 `code=4004`（`available=false`），不请求上游；上游非成功/超时/错误 JSON、输出两次结构或数字不合格均返回 `code=5020` 通用脱敏错误，`data.reason` 可为 `SummaryNumberError`，不把上游原文/密钥/违规文本回显；超时默认 45 秒，可配 |
 
-**AI 配置边界**：仓库仅提供按需客户端、降级/错误处理和 mock 单测，未内置“M5-08 通用分析工作流”的发布或密钥；本次运行环境的 M5-08 配置为空，因此页面实测看到的是未启用状态，**没有声称真实 Dify 摘要联调成功**。管理员要启用时，单独在 Dify 发布接收上述五个字符串输入、输出 `summary_report` 的工作流，在服务进程/`.env` 配好两项后重启服务。Dify 返回文本由调用方自行评估质量约束，页面只展示，不将其作为新指标或写回业务数据。
+**AI 配置边界**：仓库仅提供按需客户端、降级/错误处理、护栏与单测，未内置“M5-08 通用分析工作流”的发布或密钥；本次运行环境的 M5-08 配置为空，因此未配置实测看到的是 `4004`；另用回环上游替身验证了真实服务的成功/重试/失败分支，**没有声称真实 Dify 摘要联调成功**。管理员要启用时，单独在 Dify 发布接收上述五个字符串输入、输出 `summary_report` 的工作流，在服务进程/`.env` 配好两项后重启服务。Dify 返回文本仍不是新指标或业务事实，不写回数据库；模型只归纳，数值口径仍以注册表 SQL 结果为准。
+
+**M5-08 摘要契约加固（2026-12-19）**：`services/dashboard_ai.py` 不再接受任意非空文本或 JSON 对象。`summary_report` 必须是长度不超过 12000 字符的字符串，顶层为严格 JSON 对象（非 Markdown、无前后缀、无重复键），精确包含 `summary`（去首尾空白后非空字符串）、`highlights`、`risks`、`suggestions`（各为不含空白条目的字符串数组，每项最多 50 条）；任一处出现 `think/thinking/reasoning` 标签即拒绝。通过检查后按四键白名单重建紧凑 JSON 并再次限制长度。仅“上游调用成功但输出校验不合格”时自动重试一次，最多两次尝试；第二次仍不合格返回 `5020`。请求超时、网络/HTTP 错误、非零业务码、坏 JSON 不重试，仍走 `5020` 脱敏错误。该行为有后端与仓库 Dify 代码节点单测覆盖，尚未用真实 M5-08 Dify 配置实跑。
+
+**数字护栏（2026-12-19 新增，向后兼容）**：`services/numeric_guard.py` 的 `assert_summary_numbers_grounded(summary, evidence)` 在结构校验后、返回成功前执行；事实仅来自本次 `evaluate_dashboard` 的 `metrics[].value/unit` 与 `period`。四字段全部文本先统一全角数字/小数/百分号/符号，再以 `Decimal` 比较（`12.50` 与 `12.5` 等值，`133.3` 不等于 `133.33`）；每个数字须等于至少一个本次授权的原值，后接已知单位还须有该值对应单位；明确日期只能是评估周期起止或目标报告日期，日期区间不能越出事实；无指标事实拒绝；中文数字百分数/分数/带量词数字保守拒绝，畸形/孤立残留数字拒绝。`SummaryNumberError` 继承 `ValueError`，走已有的“已成功调用的输出不合格只重试一次”，最终脱敏 `5020`；HTTP/传输层错误仍不重试。成功返回只是新增 `number_guard={passed:true,basis:"server_metric_values"}`，原有字段不变。边界：只证明数值可回指本次原值集，不证明指标名搭配语义正确、不能防止两个真实值张冠李戴，中文数字词法规则可能误伤/不是完整语义证明。
+
+**护栏修订回归（2026-12-19）**：`python -X utf8 -m unittest discover -s tests` 全量 **203 个测试通过**（`Ran 203 tests ... OK`）；`tests/test_report_dashboard_ai_unit.py` 19 个、`tests/test_numeric_guard_unit.py` 13 个、`tests/test_junjie_dify_summary_contracts.py` 9 个；`tests/test_report_auth_unit.py` 6 个覆盖会话鉴权迁移。以上是本地单元/源码契约测试，不是对已发布 Dify 的真实调用；7 份仓库 YAML 的护栏改动尚未导入或发布到 Dify。真实数据库 127.0.0.1:3307/隔离 8005 上验证了健康检查、真实指标读取、未配置 `4004`、旧头/缺令牌 `401`、无权限 `4003` 不调上游；回环上游替身（非 Dify）验证合格摘要成功、编造数字两次重试后 `5020`、一次失败二次成功、仅到上游两次、带五项输入与 Bearer。本次仅进程环境启用 `MOCK_BASE_SERVICES=true` 并关闭调度器；未执行真实登录联调、未发布 Dify、未重跑写入类浏览器 E2E。历史 187/174/152/12 等为旧记录，不能再当作当前总数。
 
 面向使用者的完整操作、接口示例、常见问题和验收清单见 `docs/模块功能使用说明/M5-08_指标注册表与自定义看板_使用说明.md`；本 README 保留研发契约与历次验收记录。
 
@@ -678,17 +692,18 @@ $r.data | Select-Object date_range, sql_stats, reports_json, unsubmitted_count
 | 日报数据缺失必填值或时间戳倒挂（M5-07） | 200 | 4001 | `日报数据校验未通过，已拦截`（`data.validation.status="blocked"`） |
 | M5-02 输入日期非法/缺失，或当日日报硬校验拦截 | 200 | 4001 | 参数错误或 `日报数据校验未通过，已拦截`，不返回残缺输入；`reports_json` 条数与提交指标不一致时 HTTP 500 / `code=5000` |
 | M5-03/05/01/04 输入或 M5-08 评估：日期非法/缺失、未知报告类型、未注册/跨类型指标、看板配置非法 | 200 | 4001 | `参数校验失败` 及字段定位；看板指标不匹配/未注册含具体 `metric_key`；不返回残缺输入、不写看板 |
-| M5-03/05/01/04 输入、M5-08 评估或看板读取/预览：缺少 `X-User-Id`、员工访问、经理访问心理、非心理班主任访问心理/其它越权 | 200 | 4003 | `缺少 X-User-Id，无法确认操作人` / `当前账号无权访问该类报告材料` / `当前账号无权查看看板` / `仅管理员可以创建或修改看板配置` |
+| 受保护的报告接口缺会话令牌、令牌无效/过期或共享鉴权拒绝 | 401（共享鉴权拒绝可为 403/503） | 5000（透传共享鉴权 detail） | `请先登录` / `鉴权服务不可用` / 共享鉴权拒绝原因；不进入业务处理，不调用模型；当前HTTP处理器用真实状态码 + 统一信封 |
+| M5-03/05/01/04 输入、M5-08 评估或看板读取/预览：会话已验但账号不存在/停用/非内部，员工访问、经理访问心理、非心理班主任访问心理/其它越权 | 200 | 4003 | `当前账号无权访问该类报告材料` / `当前账号无权查看看板` / `仅管理员可以创建或修改看板配置` 等业务拒绝 |
 | M5-03/05/01/04 装配指标与明细计数不一致 | 500 | 5000 | `智能报告服务失败，请稍后重试`（fail-closed，不输出半成品） |
 | M5-08 看板按需 AI 解读但 URL 或 Key 未配置 | 200 | 4004 | `AI 解读服务尚未配置，请联系管理员配置 M5-08 通用分析工作流`；`data.available=false`，不发起上游请求 |
-| M5-08 看板按需 AI 解读时 Dify 网络/超时/非成功状态/错误响应 | 200 | 5020 | `AI 解读服务调用失败，请稍后重试`；只含脱敏原因/状态，不返回上游原文或配置密钥 |
-| 缺少/无效 `X-User-Id`、角色或部门越权（M5-06） | 200 | 4003 | `缺少 X-User-Id，无法确认操作人` / `当前账号无权在该范围生成/重跑此类型报告` / `当前账号无权确认归档该报告` 等具体中文提示 |
+| M5-08 看板按需 AI 解读时 Dify 网络/超时/非成功状态/错误响应，或输出经一次重试后仍结构/数字不合格 | 200 | 5020 | `AI 解读服务调用失败，请稍后重试`；只含脱敏原因/状态（数字护栏拒绝为 `reason:"SummaryNumberError"`），不返回上游原文、违规数字、推理内容或配置密钥 |
+| 已验会话账号不存在/停用/非内部，或角色/部门越权（M5-06） | 200 | 4003 | `当前账号无权在该范围生成/重跑此类型报告` / `当前账号无权确认归档该报告` 等具体中文提示 |
 | M5-06 预览/重跑/调度生成时校验拦截或其他生成失败 | 200 或 500 | 原业务错误码/5000 | 已写 `status='failed'` 行并带 `error_message`，`data.report_id` 指向失败行；`data.notification_status` 为 `stub`/`sent`/`failed`/`partial` |
 | 不存在的路由 | 404 | 4001 | `接口不存在` |
 | 非 GET 方法（树/统计等只读接口收到 POST/DELETE） | 405 | 4001 | `请求方法不允许` |
 | 数据库或未预期异常 | 500 / 503 | 5000 | 统一中文错误信息 |
 
-M3-06 与 M5-02 不提供写接口；M5-03/05/01/04 的输入装配和 M5-08 指标评估同样只读，M5-08 只额外提供看板配置预览/保存/更新（写 `report_schedule.config_kind='dashboard'`）；M5-07 原 `POST /daily-summary` 保留兼容，会在 `report_generation` 新增一条非正式留痕快照；M5-06 的预览/确认/重跑/调度写入规则见第 5 节。指标为空或环比告警属于 `code=0` 的业务成功，分别写入 `validation.warnings` / `validation.alerts`；M5-07 指标/摘要接口的硬校验错误以 `code=4001` 拦截且不保存快照，M5-02 同样拦截且不输出四字段，M5-06 生成接口遇到同样拦截会按 5.3 写失败行并通知。M5-06、M5-03/05/01/04 输入及 M5-08 评估/看板/按需 AI 解读按 `X-User-Id` 做服务端角色/部门策略，原 M5-07、M5-02 只读接口、公开注册表和 `/m5-08/workspace` 不要求该头；均按内部接口设计，部署时应置于公司内网 / 统一网关之后，`/workspace` 的身份切换仅用于本页面演示。
+M3-06 与 M5-02 不提供写接口；M5-03/05/01/04 的输入装配和 M5-08 指标评估同样只读，M5-08 只额外提供看板配置预览/保存/更新（写 `report_schedule.config_kind='dashboard'`）；M5-07 原 `POST /daily-summary` 保留兼容，会在 `report_generation` 新增一条非正式留痕快照；M5-06 的预览/确认/重跑/调度写入规则见第 5 节。指标为空或环比告警属于 `code=0` 的业务成功，分别写入 `validation.warnings` / `validation.alerts`；M5-07 指标/摘要接口的硬校验错误以 `code=4001` 拦截且不保存快照，M5-02 同样拦截且不输出四字段，M5-06 生成接口遇到同样拦截会按 5.3 写失败行并通知。M5-06、M5-03/05/01/04 输入及 M5-08 评估/看板/按需 AI 解读用 `X-Session-Token` 经共享 `verify_context` 确认身份，再按已验 `identity.user_id` 查库确定内部账号/角色/部门；服务端不接受 `X-User-Id` 或客户端指定角色。原 M5-07、M5-02 只读接口、公开注册表和 `/m5-08/workspace` 不要求该头。真实统一登录服务和生产网关未在本机联调，测试只在进程环境开启 `MOCK_BASE_SERVICES=true` 使用演示令牌；`/workspace.actors` 仅供兼容/参考，不再驱动页面身份。
 
 ## 10. 测试
 
@@ -777,4 +792,4 @@ frontend/junjie_web/
 └── scripts/e2e-acceptance.mjs, cleanup-acceptance.py
 ```
 
-> 本服务当前包含 M3-06、M5-07、M5-06、M5-02 输入适配，M5-03/M5-05/M5-01/M5-04 取数接口、M5-08 指标注册表、看板配置与前端页面、可选的 M5-08 按需 AI 上游客户端，以及 2026-12-19 修复补回的 M0-04 独立操作审计服务端接口。M0-04 入口为 `POST /api/junjie/audit/check`：需 `X-Audit-Token`（来自服务端 `AUDIT_SERVICE_TOKEN`），由服务端用 `AUDIT_DIFY_BASE_URL`、`AUDIT_DIFY_API_KEY`、`AUDIT_DIFY_MODEL` 调用独立审计工作流并把每次受理与结论写入 `ai_audit_log`；仅 `approved` 放行，`rejected/pending/不可用` 均阻断，不提供日志查询或人工改判页面。密钥仅放本机环境变量，不写入仓库。未配置时审计接口返回 503、M5-08 页面显示 AI 未启用，其余取数/看板功能不依赖模型；9 份已发布工作流导出见 `dify/junjie/`，通用 M5-08 解读工作流仍不随仓库交付。
+> 本服务当前包含 M3-06、M5-07、M5-06、M5-02 输入适配，M5-03/M5-05/M5-01/M5-04 取数接口、M5-08 指标注册表、看板配置与前端页面、可选的 M5-08 按需 AI 上游客户端，以及 2026-12-19 修复补回的 M0-04 独立操作审计服务端接口。M0-04 入口为 `POST /api/junjie/audit/check`：需 `X-Audit-Token`（来自服务端 `AUDIT_SERVICE_TOKEN`），由服务端用 `AUDIT_DIFY_BASE_URL`、`AUDIT_DIFY_API_KEY`、`AUDIT_DIFY_MODEL` 调用独立审计工作流并把每次受理与结论写入 `ai_audit_log`；仅 `approved` 放行，`rejected/pending/不可用` 均阻断。此后新增管理员查询/追加式人工复核（只留痕，不自动放行新的未审写入），入口与边界见上方闭合报告。密钥仅放本机环境变量，不写入仓库。未配置时审计接口返回 503、M5-08 页面显示 AI 未启用，其余取数/看板功能不依赖模型；9 份已发布工作流导出见 `dify/junjie/`，通用 M5-08 解读工作流仍不随仓库交付。

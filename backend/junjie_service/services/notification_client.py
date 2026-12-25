@@ -32,6 +32,8 @@ def send_notification(
     target_url: str | None = None,
     related_type: str = "report_generation",
     related_id: int | None = None,
+    channels: list[str] | None = None,
+    idempotency_key: str | None = None,
 ) -> dict[str, Any]:
     """向一个接收人发送通知；返回 {"status": "stub"|"sent"|"failed", ...}。"""
     payload = {
@@ -40,10 +42,12 @@ def send_notification(
         "title": title,
         "content": content,
         "target_url": target_url or "",
-        "channels": ["system", "wechat"],
+        "channels": channels or ["system", "wechat"],
         "related_type": related_type,
         "related_id": related_id,
     }
+    if idempotency_key:
+        payload["idempotency_key"] = idempotency_key
     url = settings.notification_url
     if not url:
         logger.warning(
@@ -55,13 +59,14 @@ def send_notification(
         return {
             "status": "stub",
             "user_id": user_id,
+            "error_category": "not_configured",
             "message": "通知接口未配置（NOTIFICATION_BASE_URL 为空），仅留存 stub 告警",
         }
 
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     token = (settings.notification_service_token or "").strip()
     if token:
-        headers["Authorization"] = f"Bearer {token}"
+        headers["X-Service-Key"] = token
     request = urllib.request.Request(
         url,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -78,12 +83,14 @@ def send_notification(
         return {
             "status": "failed",
             "user_id": user_id,
+            "error_category": f"http_{exc.code}",
             "message": f"通知接口 HTTP {exc.code}：{_as_text(detail)}",
         }
     except Exception as exc:  # noqa: BLE001 - failure alert must never break report flow
         return {
             "status": "failed",
             "user_id": user_id,
+            "error_category": "timeout" if "Timeout" in type(exc).__name__ else "network",
             "message": f"通知接口调用异常：{type(exc).__name__}",
         }
 
@@ -93,18 +100,39 @@ def send_notification(
         return {
             "status": "failed",
             "user_id": user_id,
+            "error_category": "invalid_response",
             "message": "通知接口返回不是合法 JSON",
         }
-    if isinstance(parsed, dict) and parsed.get("code") not in (None, 0, "0"):
+    if not isinstance(parsed, dict) or parsed.get("code") not in (0, "0"):
         return {
             "status": "failed",
             "user_id": user_id,
-            "message": f"通知接口返回失败：code={parsed.get('code')} message={_as_text(parsed.get('message'))}",
+            "error_category": "rejected_or_invalid",
+            "message": f"通知接口未返回成功业务码：code={parsed.get('code') if isinstance(parsed, dict) else 'invalid'}" if isinstance(parsed, dict) else "通知接口未返回合法回执，未确认送达",
         }
+    # The real wenhao enqueue receipt carries data.send_status. A business code
+    # alone is not delivery evidence (it may be queued, failed, retrying or mock).
+    data = parsed.get("data")
+    if not isinstance(data, dict) or not isinstance(data.get("send_status"), str):
+        return {"status": "failed", "user_id": user_id, "error_category": "missing_receipt", "message": "通知接口回执缺少 send_status，未确认送达", "response": parsed}
+    delivered = data["send_status"]
+    deliveries = data.get("deliveries")
+    mocked = isinstance(deliveries, list) and any(isinstance(x, dict) and x.get("mock") is True for x in deliveries)
+    valid_log_id = isinstance(data.get("log_id"), int) and not isinstance(data.get("log_id"), bool) and data["log_id"] > 0
+    if delivered == "sent" and valid_log_id and not mocked:
+        status = "sent"
+    elif delivered in {"queued", "pending", "retrying", "sent"}:
+        status = "pending"
+    else:
+        status = "failed"
     return {
-        "status": "sent",
+        "status": status,
         "user_id": user_id,
-        "message": "ok",
+        "message": "ok" if status == "sent" else f"通知回执状态：{_as_text(delivered)}" + ("（模拟，不计为真实送达）" if mocked else ""),
+        "send_status": delivered,
+        "mock": mocked,
+        "log_id": data.get("log_id"),
+        "error_category": None if delivered == "sent" and valid_log_id and not mocked else "unconfirmed_receipt",
         "response": parsed if isinstance(parsed, (dict, list)) else {},
     }
 

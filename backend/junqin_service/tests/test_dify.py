@@ -20,7 +20,7 @@ NODES = {n["id"]: n["data"] for flow in FLOWS.values() for n in flow["graph"]["n
 
 def code_main(node_id):
     namespace = {}
-    # 仅执行仓库中五份工作流自带的 Python 节点。
+    # 仅执行仓库中六份工作流自带的 Python 节点。
     source = compile(NODES[str(node_id)]["code"], str(node_id), "exec")
     exec(source, namespace)  # noqa: S102
     return namespace["main"]
@@ -40,6 +40,7 @@ def test_graphs_and_code():
         "M0-05_pre_auth_router",
         "M4-01_student_workflow",
         "M3-08_enterprise_workflow",
+        "M3-08_enterprise_chat",
         "M4-03_complaint_summary_workflow",
     }
     for flow in FLOWS.values():

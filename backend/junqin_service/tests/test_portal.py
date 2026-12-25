@@ -780,13 +780,11 @@ def test_m2_workflow_fallback_and_student_isolation(client, m2, monkeypatch, hea
     assert local["source"] == "local_rule" and "费用" in local["answer"]
     assert local["conversation_id"] == visitor["conversation_id"]
     assert workflow.call_args_list[0].args[1] == workflow.call_args_list[1].args[1]
-    send = Mock(
-        return_value={
-            "answer": "<think>思考</think>学生答复",
-            "conversation_id": "next",
-        }
+    natural = Mock(
+        return_value='{"mode":"enterprise","reply":"学生答复"}'
     )
-    monkeypatch.setattr(assistant, "invoke", send)
+    monkeypatch.setattr(assistant.assistant_chat, "assistant_workflow", natural)
+    monkeypatch.setattr(settings, "dify_assistant_api_key", "dedicated-test-key")
     result = ok(
         client.post(
             CHAT,
@@ -795,8 +793,9 @@ def test_m2_workflow_fallback_and_student_isolation(client, m2, monkeypatch, hea
         )
     )
     assert result["answer"] == "学生答复" and result["followups"] == []
-    assert send.call_args.args[2]["query"] == "费用"
-    assert send.call_args.args[2]["conversation_id"] == "student-id"
+    assert result["source"] == "dify_assistant"
+    assert natural.call_args.args[2] == "费用"
+    assert json.loads(natural.call_args.args[3]) == []
 
 
 @pytest.mark.parametrize("prospect", [False, True])

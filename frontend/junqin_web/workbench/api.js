@@ -1,4 +1,6 @@
+import { mask } from './ui.js'
 import { sessionSignal, sessionToken } from './storage.js'
+import { demoApi, isFullDemo } from './demo-api.mjs?v=20261223-full-demo-v6'
 
 function failure(path, method, status, payload) {
   const write = method !== 'GET'
@@ -19,6 +21,12 @@ function failure(path, method, status, payload) {
   })[status] || (write ? '未能确认操作结果，请先核实记录。' : '服务暂不可用，请稍后重试。')
   if (reason) message = reason
   else if (write && business && [403, 503].includes(status)) message = '操作未获放行。请核对审批内容与审计服务状态。'
+  else if (write && /^\/api\/junjie\/(daily-reports|assistant|audit)\//.test(path) && [403, 404, 422, 503].includes(status)) {
+    const reason = String(payload?.message || '')
+    const safe = reason && !/[<>{}]|token|secret|stack|sql|密钥|令牌|口令|密码|凭证|api[_ -]?key/i.test(reason) ? mask(reason).slice(0, 160) : ''
+    // A quiet recording is an input problem, not a permission/audit failure.
+    message = status === 422 ? (safe || message) : '操作未获放行。' + (safe || '请核对审批内容与审计服务状态。')
+  }
   return Object.assign(new Error(message), { status, code: payload?.code, data: payload?.data, payload })
 }
 
@@ -26,20 +34,31 @@ export async function api(path, {
   body, method = body !== undefined ? 'POST' : 'GET', signal = sessionSignal(), token = sessionToken()
 } = {}) {
   const url = new URL(path, location.origin)
-  const form = typeof FormData !== 'undefined' && body instanceof FormData
   if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method) ||
       (method === 'GET' && body !== undefined) || url.username || url.password ||
       url.origin !== location.origin || !/^\/api\/(junqin|wenhao|zenan|junjie|qimei)\//.test(url.pathname)) {
     throw new Error('接口地址无效。')
   }
+  // Full-demo requests are served by the local fixture module only. They never
+  // receive a session header or fall back to a real backend when data is missing.
+  if (isFullDemo()) {
+    signal?.throwIfAborted()
+    const data = await demoApi(url.pathname + url.search, { body, method })
+    signal?.throwIfAborted()
+    return data
+  }
   const headers = { Accept: 'application/json' }
   if (token) headers['X-Session-Token'] = token
-  if (body !== undefined && !form) headers['Content-Type'] = 'application/json'
+  const isForm = typeof FormData !== 'undefined' && body instanceof FormData
+  const isBinary = body instanceof ArrayBuffer || ArrayBuffer.isView(body)
+  if (body !== undefined && !isForm && !isBinary) headers['Content-Type'] = 'application/json'
+  if (isBinary) headers['Content-Type'] = 'application/octet-stream'
+  const longRunning = /\/(chat|ai-draft|ai-analyze)$/.test(path) || /\/ai\/(transcribe|stream)(\/|$)/.test(path) || path.includes('/ai-observations') || path.includes('ai-summary')
   let response, payload
   try {
     response = await fetch(url, {
-      method, headers, body: body === undefined ? undefined : form ? body : JSON.stringify(body), cache: 'no-store', redirect: 'error',
-      signal: AbortSignal.any([signal, AbortSignal.timeout(path.endsWith('/chat') ? 90000 : 30000)])
+      method, headers, body: body === undefined || isForm || isBinary ? body : JSON.stringify(body), cache: 'no-store', redirect: 'error',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(longRunning ? 120000 : 30000)])
     })
     payload = await response.json().catch(() => null)
   } catch {
@@ -58,6 +77,7 @@ export async function blobApi(path, {
   if (!['GET', 'POST'].includes(method) || url.origin !== location.origin || !/^\/api\/zenan\//.test(url.pathname)) {
     throw new Error('接口地址无效。')
   }
+  if (isFullDemo()) throw new Error('演示模式不提供真实文件下载。')
   const headers = { Accept: 'application/json' }
   if (token) headers['X-Session-Token'] = token
   if (body !== undefined) headers['Content-Type'] = 'application/json'

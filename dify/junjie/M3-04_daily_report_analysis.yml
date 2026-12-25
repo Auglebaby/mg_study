@@ -1,0 +1,246 @@
+app:
+  description: M3-04 日报分析：只对当前输入的一段日报做定性阅读、风险遗漏提示与管理提炼，不改写、不保存、不编造数字。
+  icon: 🔎
+  icon_background: '#E8F3EC'
+  icon_type: emoji
+  mode: workflow
+  name: M3-04 日报分析
+  use_icon_as_answer_icon: false
+dependencies:
+- current_identifier: null
+  type: marketplace
+  value:
+    marketplace_plugin_unique_identifier: langgenius/deepseek:0.0.29@8aff4576395a45520e0637a2c46226c742e188a56ff3b85045357fbe551277d0
+    version: null
+kind: app
+site:
+  chat_color_theme: null
+  chat_color_theme_inverted: false
+  copyright: null
+  custom_disclaimer: ''
+  default_language: zh-Hans
+  description: null
+  icon: 🔎
+  icon_background: '#E8F3EC'
+  icon_type: emoji
+  input_placeholder: null
+  privacy_policy: null
+  show_workflow_steps: true
+  title: M3-04 日报分析
+  use_icon_as_answer_icon: false
+version: 0.7.0
+workflow:
+  conversation_variables: []
+  environment_variables: []
+  features:
+    file_upload: {}
+    retriever_resource:
+      enabled: true
+    sensitive_word_avoidance:
+      enabled: false
+    text_to_speech:
+      enabled: false
+      language: ''
+      voice: ''
+  graph:
+    edges:
+    - data:
+        isInIteration: false
+        isInLoop: false
+        iteration_id: null
+        loop_id: null
+        sourceType: start
+        targetType: llm
+      id: 1801222000001--1801222000002-target
+      source: '1801222000001'
+      sourceHandle: source
+      target: '1801222000002'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        iteration_id: null
+        loop_id: null
+        sourceType: llm
+        targetType: code
+      id: 1801222000002--1801222000003-target
+      source: '1801222000002'
+      sourceHandle: source
+      target: '1801222000003'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    - data:
+        isInIteration: false
+        isInLoop: false
+        iteration_id: null
+        loop_id: null
+        sourceType: code
+        targetType: end
+      id: 1801222000003--1801222000004-target
+      source: '1801222000003'
+      sourceHandle: source
+      target: '1801222000004'
+      targetHandle: target
+      type: custom
+      zIndex: 0
+    nodes:
+    - data:
+        selected: false
+        title: 用户输入
+        type: start
+        variables:
+        - default: ''
+          hint: ''
+          label: raw_text
+          options: []
+          placeholder: ''
+          required: true
+          type: paragraph
+          variable: raw_text
+        - default: ''
+          hint: ''
+          label: work_date
+          options: []
+          placeholder: ''
+          required: true
+          type: text-input
+          variable: work_date
+        - default: ''
+          hint: ''
+          label: employee_name
+          options: []
+          placeholder: ''
+          required: false
+          type: text-input
+          variable: employee_name
+      height: 186
+      id: '1801222000001'
+      position:
+        x: 80
+        y: 282
+      positionAbsolute:
+        x: 80
+        y: 282
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 242
+      zIndex: 0
+    - data:
+        context:
+          enabled: false
+          variable_selector: []
+        model:
+          completion_params:
+            temperature: 0.2
+          mode: chat
+          name: deepseek-v4-flash
+          provider: langgenius/deepseek/deepseek
+        prompt_template:
+        - id: 973b300d-1098-4cf1-8f50-22aab27dd24c
+          role: system
+          text: '你是企业日报分析助手。只分析给定的一段员工日报原文，帮助本人自我检查，并给管理者一份克制的阅读提炼。你不是绩效评分系统，不能推断人格、态度、心理或真实业绩。只输出一个严格合法的 JSON 对象，不要 Markdown
+            代码块、不要解释、不要额外文字。字段固定且仅五个：overall（字符串：对清晰度、具体性与信息完整度的定性评价，指出写得好的地方与信息缺口，80至220字）、completed（字符串数组：原文明确说已完成或正在推进的事项，不要把计划说成已完成）、risks_or_gaps（字符串数组：原文明确提到的风险，以及从原文看不出的信息；对后者必须用“原文未说明/未提及…”表述，不能把猜测写成事实）、manager_brief（字符串：给管理者的2至3句提炼，只概括原文事实与须关注事项；原文信息不足以支持管理判断时直接说明）、suggestions（字符串数组：0至4条针对这份日报的具体补充或表述建议，简短可执行，不必凑数）。
+
+            硬性规则：1. 只依据原文，不补充原文没有的事实、人物、客户、项目、原因、结果或评价。2. 不得新增任何数字或数量词，包括中文与阿拉伯数字的计数、金额、比例、工时、日期、增长率；能照抄的原文数字才可原样保留，不换算、不求和、不算比例、不排名、不打分。3.
+            建议补充的信息只能指出缺什么，不得替员工补写内容。4. 原文很短不等于员工工作少，要明确区分“原文未说明”与“没有发生”。5. 不因文字表达作负面绩效推断。6. completed 最多12项，risks_or_gaps最多8项，suggestions最多4项，每条一句话、去重；overall与manager_brief不得为空。7.
+            所有字符串使用简体中文。'
+        - id: 1655a00e-00c0-4b35-9889-14edaba8db86
+          role: user
+          text: '日期：{{#1801222000001.work_date#}}；员工：{{#1801222000001.employee_name#}}；当前日报原文：
+
+            {{#1801222000001.raw_text#}}'
+        selected: false
+        title: 日报分析模型
+        type: llm
+        vision:
+          enabled: false
+      height: 87
+      id: '1801222000002'
+      position:
+        x: 382
+        y: 303
+      positionAbsolute:
+        x: 382
+        y: 303
+      selected: false
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 241
+      zIndex: 0
+    - data:
+        code: "import json\n\nFIELDS = ('overall', 'completed', 'risks_or_gaps', 'manager_brief', 'suggestions')\n\ndef main(arg1:\
+          \ str) -> dict:\n    text = str(arg1 or '')\n    low = text.lower()\n    if '</think>' in low:\n        text = text[low.rfind('</think>')\
+          \ + 8:]\n    low = text.lower()\n    if '<think>' in low:\n        text = text[low.rfind('<think>') + 7:]\n    text\
+          \ = text.strip()\n    decoder = json.JSONDecoder()\n    obj = None\n    for pos, char in enumerate(text):\n    \
+          \    if char == '{':\n            try:\n                candidate, _ = decoder.raw_decode(text[pos:])\n        \
+          \        if isinstance(candidate, dict):\n                    obj = candidate\n                    break\n     \
+          \       except ValueError:\n                pass\n    if obj is None or set(obj) != set(FIELDS):\n        raise\
+          \ ValueError('LLM output does not contain the exact analysis object')\n    for key in ('overall', 'manager_brief'):\n\
+          \        if not isinstance(obj[key], str) or not obj[key].strip():\n            raise TypeError(key + ' must be\
+          \ non-empty text')\n    for key in ('completed', 'risks_or_gaps', 'suggestions'):\n        value = obj[key]\n  \
+          \      if not isinstance(value, list) or any(not isinstance(item, str) for item in value):\n            raise TypeError(key\
+          \ + ' must be a list of strings')\n    return {'report_analysis': json.dumps(obj, ensure_ascii=False, separators=(',',\
+          \ ':'))}\n"
+        code_language: python3
+        outputs:
+          report_analysis:
+            children: null
+            type: string
+        selected: true
+        title: 严格分析结构校验
+        type: code
+        variables:
+        - value_selector:
+          - '1801222000002'
+          - text
+          value_type: string
+          variable: arg1
+      height: 51
+      id: '1801222000003'
+      position:
+        x: 676.107809870018
+        y: 303
+      positionAbsolute:
+        x: 676.107809870018
+        y: 303
+      selected: true
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 241
+      zIndex: 0
+    - data:
+        outputs:
+        - value_selector:
+          - '1801222000003'
+          - report_analysis
+          value_type: string
+          variable: report_analysis
+        selected: false
+        title: 输出
+        type: end
+      height: 87
+      id: '1801222000004'
+      position:
+        x: 979.4052065800117
+        y: 303
+      positionAbsolute:
+        x: 979.4052065800117
+        y: 303
+      selected: true
+      sourcePosition: right
+      targetPosition: left
+      type: custom
+      width: 241
+      zIndex: 0
+    viewport:
+      x: 63.6243814253086
+      y: 131.02053647390963
+      zoom: 0.4352752816480619
+  rag_pipeline_variables: []

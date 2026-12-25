@@ -1,6 +1,10 @@
 import { action, button, docTypes, el, errorNote, hub, managementLabels, scopeAction, selector, stages } from '../portal/hub-ui.js'
 import { guides } from '../portal/lifecycle-hub.js'
 
+function fullDemoActive() {
+  try { return localStorage.getItem('junjie.workbench.fullDemo') === '1' } catch { return false }
+}
+
 const required = (key,label,type = 'text') => [key,label,type,true]
 const title = required('title','标题')
 const content = required('content','内容','memo')
@@ -55,7 +59,7 @@ function applications({student,create,manager,mine}) {
 }
 
 function outreach({student,section,sid,manager,mine}) {
-  student('增值线索','upsell/leads',{hint:r => r.status === 'waiting_api' ? 'waiting_api' : r.status_label,note:() => '泽南 CRM 返回 waiting_api 时表示等待接口接入，尚未送达。',
+  student('增值线索','upsell/leads',{hint:r => r.status === 'waiting_api' ? 'waiting_api' : r.status_label,note:() => fullDemoActive() ? '全量演示数据：以下线索为浏览器模拟，仅在本页展示，不会推送到真实 CRM 或其他外部系统。' : '泽南 CRM 返回 waiting_api 时表示等待接口接入，尚未送达。',
     actions:r => [['pending_push','push_failed','waiting_api'].includes(r.status) && action('推送至泽南 CRM','upsell/leads/'+r.id+'/push')]})
   section('人工转接','admin/handovers',{rows:d => d.items.filter(r => r.student_id === sid).map(r =>
     manager || !/psych|risk/.test(r.source_type) ? r : {id:r.id,student_name:r.student_name,status:r.status,handover_user_id:r.handover_user_id}),

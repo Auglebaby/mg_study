@@ -5,9 +5,12 @@
 - manager：仅允许 customer_ops / daily_summary / weekly_summary /
   complaint_weekly；可查看/导出/生成/重跑/确认/修改这些类型的全公司或本部门
   报告；不能访问其他部门的部门报告；
-- team_leader（班主任）：只读本人对应部门的心理/投诉/教学类正式当前版本，
-  不可导出、生成或调度；
-- employee / student / 停用账号：不可访问报告模块。
+- team_leader（班主任）：在共享只读范围内可看正式当前的员工日报/周报汇总；
+  另可只读本人对应部门的心理/投诉/教学类正式当前版本，不可导出、生成或调度；
+- employee（普通内部员工）：只读正式当前、已完成且已发布的员工日报/周报汇总
+  （全公司或本部门口径），不返回人员明细，不可读取草稿、其他部门专属报告、
+  敏感报告，不可导出、生成、确认或调度；
+- student / 停用账号：不可访问报告模块。
 """
 
 from __future__ import annotations
@@ -32,6 +35,12 @@ REPORT_TYPES = (
 MANAGER_REPORT_TYPES = frozenset(
     {"customer_ops", "daily_summary", "weekly_summary", "complaint_weekly"}
 )
+# 全员只读共享的最小范围：非敏感的员工日报汇总，正式发布版本才可读。
+# 列表与详情必须使用同一规则；敏感或经营/投诉类报告仍仅由上面的角色访问。
+SHARED_REPORT_TYPES = frozenset({"daily_summary", "weekly_summary"})
+# 普通内部员工只可查看聚合型员工运营看板；经营、投诉、心理看板不共享。
+SHARED_DASHBOARD_TYPES = frozenset({"weekly_summary"})
+DASHBOARD_TYPES = frozenset({"customer_ops", "weekly_summary", "complaint_weekly", "psych_weekly"})
 TEAM_LEADER_DEPARTMENT_TYPES: dict[str, frozenset[str]] = {
     "教务与学生服务部": frozenset({"daily_summary", "weekly_summary"}),
     "学生心理关怀中心": frozenset({"psych_weekly"}),
@@ -131,6 +140,31 @@ def can_query_daily_metrics(actor: Actor) -> bool:
     return actor.is_admin or actor.is_manager
 
 
+def can_view_shared_report(actor: Actor, report: dict[str, Any]) -> bool:
+    """非管理内部账号可读的共享发布范围；不含人员明细，调用方须做聚合脱敏。"""
+    if actor.user_type != "employee" or actor.role_code not in {"employee", "team_leader"}:
+        return False
+    if report.get("report_type") not in SHARED_REPORT_TYPES:
+        return False
+    if report.get("status") != "completed":
+        return False
+    if not (bool(report.get("is_formal")) and bool(report.get("is_current"))):
+        return False
+    scope = normalize_scope(report.get("department_scope"))
+    return scope is None or (bool(actor.department) and scope == actor.department)
+
+
+def visible_dashboard_types(actor: Actor) -> frozenset[str]:
+    """M5-08 看板可读类型；列表、详情、指标评估与 AI 解读均以它为准。"""
+    if actor.is_admin:
+        return DASHBOARD_TYPES
+    if actor.is_manager:
+        return frozenset(MANAGER_REPORT_TYPES & DASHBOARD_TYPES)
+    if actor.user_type == "employee" and actor.role_code in {"employee", "team_leader"}:
+        return SHARED_DASHBOARD_TYPES
+    return frozenset()
+
+
 def can_access_report(
     actor: Actor, report: dict[str, Any], action: str = "view"
 ) -> bool:
@@ -145,6 +179,8 @@ def can_access_report(
         if report_type not in MANAGER_REPORT_TYPES:
             return False
         return scope is None or scope == actor.department
+    if action == "view" and can_view_shared_report(actor, report):
+        return True
     if actor.role_code == "team_leader":
         if action != "view":
             return False

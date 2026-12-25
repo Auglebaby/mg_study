@@ -1,0 +1,7 @@
+# Optional local-only M3-04 ASR runtime. Install only on hosts that will run
+# ASR_PROVIDER=local_whisper; the main service requirements stay lightweight.
+# Keep ctranslate2 on 4.6.x for this Windows/CPU build; 4.6.0 needs pkg_resources.
+faster-whisper==1.2.1
+ctranslate2==4.6.0
+imageio-ffmpeg==0.8.2
+setuptools==80.9.0
