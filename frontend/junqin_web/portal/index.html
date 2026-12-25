@@ -5,11 +5,35 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="referrer" content="no-referrer">
   <title>镁学 · 留学项目与咨询</title>
-  <link rel="icon" href="data:,">
+  <link rel="icon" type="image/svg+xml" sizes="any" href="./favicon.svg?v=1">
   <!-- impeccable-disable cream-palette -- 指定 A·学院年鉴纸色 #F7F4EA。 -->
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./lifecycle-hub.css">
-  <script type="module" src="./app.js"></script>
+  <link rel="stylesheet" href="./student-home.css?v=inbox-2">
+  <link rel="stylesheet" href="./student-pages.css">
+  <link rel="stylesheet" href="./student-care.css?v=care-2">
+  <link rel="stylesheet" href="./student-nav.css?v=nav-2">
+  <link rel="stylesheet" href="./student-record.css?v=3">
+  <script type="importmap">
+    {"imports":{
+      "./student-nav.js":"./student-nav.js?v=nav-1",
+      "./student-language.js":"./student-language.js?v=nav-1",
+      "./api.js":"./api.js?v=care-2",
+      "./student-terms.js":"./student-terms.js?v=care-2",
+      "./student-pages.js":"./student-pages.js?v=crm-progress-1",
+      "./student-care.js":"./student-care.js?v=care-2",
+      "./butler.js":"./butler.js?v=crm-progress-1",
+      "./butler-content.js":"./butler-content.js?v=student-signup-1",
+      "./student-dock.js":"./student-dock.js?v=student-signup-1",
+      "./student.js":"./student.js?v=nav-1",
+      "./student-home.js":"./student-home.js?v=nav-1",
+      "./student-tasks.js":"./student-tasks.js?v=inbox-2",
+      "./student-record.js":"./student-record.js?v=4",
+      "./hub-ui.js":"./hub-ui.js?v=records-4",
+      "./lifecycle-hub.js":"./lifecycle-hub.js?v=crm-progress-1"
+    }}
+  </script>
+  <script type="module" src="./app.js?v=nav-1"></script>
 </head>
 <body data-entry="portal">
   <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">

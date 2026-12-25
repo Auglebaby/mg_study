@@ -126,8 +126,13 @@ class WorkflowIntegrationTest(unittest.TestCase):
             "ielts": field("7.0", "雅思 7.0"),
             "intended_country": field("德国", "目标国家德国"),
         }
-        with patch.object(chat_service.workflow_service, "extract_profile_fields", return_value=fields):
-            res = chat_service._profile_info_reply(self.db, self.user, self.student, content)
+        with patch.object(workflow_service, "extract_profile_fields", return_value=fields):
+            preview = self.chat(content)
+            self.assertIsNone(self.db.scalar(select(StudentProfileDetail)))
+            self.assertIn("3.7", preview["reply"])
+            command = preview["data"]["confirm_command"]
+            res = self.chat(command, preview["session_id"])
+            self.assertFalse(self.chat(command, preview["session_id"])["data"]["submitted"])
         row = self.db.scalar(select(StudentProfileDetail))
         self.assertEqual(row.gpa, "3.7")
         self.assertEqual(row.target_country, "德国")
@@ -135,6 +140,96 @@ class WorkflowIntegrationTest(unittest.TestCase):
         self.assertEqual(row.confirmed_by_student, 0)
         self.assertIn("待确认", res["reply"])
         self.assertTrue(res["data"]["profile_update"]["pending_confirmation"])
+
+    def chat(self, text, sid=None):
+        return chat_service.handle_chat(self.db, self.user, content=text, language="zh", session_id=sid)
+
+    def test_refusal_inquiry_third_party_are_read_only(self):
+        with patch.object(workflow_service, "summarize_complaint") as summary, \
+                patch.object(workflow_service, "extract_profile_fields") as extract, \
+                patch.object(complaint_service, "_notify_staff") as send:
+            for text in ("我只想了解投诉流程，先别提交", "我不想投诉，只想问问服务时间",
+                         "我不是要投诉，只是想问一下投诉流程怎么走", "我朋友说他想投诉接待老师",
+                         "我室友的 GPA 3.7", "别更新档案，我的 GPA 3.7 只是举例",
+                         "帮我更新档案，我同学的 GPA 3.7", "我雅思7分能申请德国吗？"):
+                with self.subTest(text=text):
+                    self.assertFalse(self.chat(text)["data"].get("preview"))
+            for mock in (summary, extract, send):
+                mock.assert_not_called()
+            self.assertIsNone(self.db.scalar(select(StudentComplaint)))
+            self.assertIsNone(self.db.scalar(select(StudentProfileDetail)))
+
+    def test_repeat_cancel_stale_and_confirmation_scope(self):
+        text = "我要投诉顾问三天没有回复"
+        with patch.object(workflow_service, "summarize_complaint", return_value=None), \
+                patch.object(complaint_service, "_notify_staff") as notify:
+            first = self.chat(text)
+            sid = first["session_id"]
+            old = first["data"]["confirm_command"]
+            new = self.chat(text, sid)["data"]["confirm_command"]
+            self.assertNotEqual(old, new)
+            self.chat(old, sid)
+            self.chat(new)
+            self.assertIsNone(self.db.scalar(select(StudentComplaint)))
+            cancelled = self.chat("取消", sid)
+            self.assertTrue(cancelled["data"]["had_requests"])
+            self.chat(new, sid)
+            self.assertIsNone(self.db.scalar(select(StudentComplaint)))
+            cmd = self.chat(text, sid)["data"]["confirm_command"]
+            self.assertTrue(self.chat(cmd, sid)["data"]["submitted"])
+            self.assertFalse(self.chat(cmd, sid)["data"]["submitted"])
+            self.chat(text, sid)
+            self.assertEqual(len(self.db.scalars(select(StudentComplaint)).all()), 1)
+            notify.assert_called_once()
+
+    def test_ex02_normalized_score_preserves_verified_decimal(self):
+        for value, raw, expected in [(7, "7.0", "7.0"), (7, "7.5", None), (True, "1", None)]:
+            with self.subTest(value=value, raw=raw):
+                quote = "雅思 " + raw
+                fields = {"ielts": field(value, quote, raw_value=raw)}
+                updates, _, _ = workflow_service.profile_updates_from_fields(fields, "帮我更新档案，" + quote)
+                self.assertEqual(updates.get("language_scores", {}).get("IELTS"), expected)
+
+    def test_evidence_cannot_authorize_different_values(self):
+        fields = {
+            "gpa": field("3.9", "GPA 3.7", raw_value="3.7"),
+            "ielts": field("7", "雅思 7.5"),
+            "intended_country": field("美国", "目标国家德国", raw_value="德国"),
+        }
+        updates, _, _ = workflow_service.profile_updates_from_fields(
+            fields, "帮我更新档案，GPA 3.7，雅思 7.5，目标国家德国")
+        self.assertEqual(updates, {})
+
+    def test_sensitive_input_does_not_start_a_preview(self):
+        with patch.object(workflow_service, "summarize_complaint", return_value=None) as summary:
+            result = self.chat("我要投诉顾问索要我的银行卡密码")
+            self.assertFalse(result["data"].get("preview"))
+            summary.assert_not_called()
+
+    def test_write_audit_denial_blocks_both_confirmations(self):
+        from clients import AuditError
+        with patch("clients.audit_check", return_value={"audit_status": "rejected"}) as audit, \
+                patch.object(workflow_service, "summarize_complaint", return_value=None), \
+                patch.object(workflow_service, "extract_profile_fields", return_value={"gpa": field("3.7", "GPA 3.7")}), \
+                patch.object(complaint_service, "_notify_staff") as notify:
+            for text in ("我要投诉顾问三天没有回复", "帮我更新档案，GPA 3.7"):
+                p = self.chat(text)
+                with self.assertRaises(AuditError):
+                    self.chat(p["data"]["confirm_command"], p["session_id"])
+                self.db.rollback()
+            self.assertEqual(audit.call_count, 2)
+            notify.assert_not_called()
+            self.assertIsNone(self.db.scalar(select(StudentComplaint)))
+            self.assertIsNone(self.db.scalar(select(StudentProfileDetail)))
+
+    def test_changed_profile_cannot_be_overwritten(self):
+        with patch.object(workflow_service, "extract_profile_fields", return_value={"gpa": field("3.7","GPA 3.7")}):
+            preview = self.chat("帮我更新档案，GPA 3.7")
+            self.db.add(StudentProfileDetail(student_id=self.student.id, gpa="3.9"))
+            self.db.commit()
+            result = self.chat(preview["data"]["confirm_command"], preview["session_id"])
+            self.assertFalse(result["data"]["submitted"])
+            self.assertEqual(self.db.scalar(select(StudentProfileDetail)).gpa, "3.9")
 
     def test_submit_complaint_stores_and_notifies_team(self):
         self.student.class_teacher_id = 77

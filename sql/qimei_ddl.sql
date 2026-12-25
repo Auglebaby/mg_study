@@ -5,6 +5,19 @@
 USE `education_service`;
 SET NAMES utf8mb4;
 
+CREATE TABLE IF NOT EXISTS `student_wecom_turn` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `message_hash` varchar(64) NOT NULL,
+  `binding_hash` varchar(64) NOT NULL,
+  `request_hash` varchar(64) NOT NULL,
+  `session_id` bigint DEFAULT NULL,
+  `status` varchar(16) NOT NULL,
+  `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_wecom_message_hash` (`message_hash`),
+  KEY `ix_wecom_binding_turn` (`binding_hash`, `id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS `emotion_knowledge` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT,
   `code` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL,

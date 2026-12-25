@@ -95,12 +95,28 @@ def advance_preview(db, student_id, session_id, text):
 
 def study_fields(text, country):
     result = {}
-    current = re.search(r"(专科|本科|硕士|博士)(?:生)?(?:目前|现在)?(在读|已毕业|毕业)", text)
+    current = re.search(r"(大专|专科|本科|硕士|博士)(?:生)?(?:目前|现在)?(在读|已毕业|毕业)", text)
     if current:
-        result.update(current_degree=current[1], stage="已毕业" if current[2]=="毕业" else current[2])
-    target = re.search(r"(?:读|申请|目标(?:学历)?(?:是|为)?|想了解|考虑|攻读|推荐).{0,8}?(专科|本科|硕士|博士)(?!在读|毕业)", text)
+        result.update(current_degree="专科" if current[1] == "大专" else current[1],
+                      stage="已毕业" if current[2]=="毕业" else current[2])
+    elif studying := re.search(r"(?:在读|正在读)(大专|专科|本科|硕士|博士)", text):
+        result.update(current_degree="专科" if studying[1] == "大专" else studying[1], stage="在读")
+    elif year := re.search(r"(大专|专科|本科)?(大[一二三四五]|研[一二三]|博[一二三四])(?=$|[，。！？,、\s]|在读|了|想|打算)", text):
+        degree = "专科" if year[1] in ("专科", "大专") else {"大":"本科", "研":"硕士", "博":"博士"}[year[2][0]]
+        result.update(current_degree=degree, stage="在读")
+    elif degree := re.fullmatch(r"(?:我)?(?:目前|现在)?(大专|专科|本科|硕士|博士)(?:生)?[。！]?", text):
+        result["current_degree"] = "专科" if degree[1] == "大专" else degree[1]
+    elif stage := re.fullmatch(r"(?:我)?(?:目前|现在)?(在读|已毕业|毕业了)[。！]?", text):
+        result["stage"] = "在读" if stage[1] == "在读" else "已毕业"
+    target = re.search(r"(?:想读|去读|攻读|申请|目标(?:学历)?(?:是|为)?|想了解|考虑|推荐|直升).{0,8}?(专科|本科|硕士|博士|研究生)(?!生?在读|毕业)", text)
     if target:
-        result["target_degree"] = target[1]
+        result["target_degree"] = "硕士" if target[1] == "研究生" else target[1]
+    elif re.search(r"读博|申博|直博", text):
+        result["target_degree"] = "博士"
+    elif re.search(r"读个?研|申研|升硕|申硕|二硕|读个?硕士", text):
+        result["target_degree"] = "硕士"
+    elif re.search(r"专升本|第二本科|读本科", text):
+        result["target_degree"] = "本科"
     if country:
         result["country"] = country
     score = re.search(r"雅思\s*(\d+(?:\.\d+)?)", text)

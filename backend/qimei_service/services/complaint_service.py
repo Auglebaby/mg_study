@@ -118,9 +118,20 @@ def submit_from_chat(
     content: str,
     session_id: int | None,
     message_id: int | None,
+    prepared: dict | None = None,
+    prepared_source: str = "m4_03",
 ) -> dict:
-    summary = workflow_service.summarize_complaint(content, user=f"qimei-student-{student.id}")
-    source = "m4_03"
+    # 同一学生的并发确认串行化，避免不同对话对同一未结事项重复通知。
+    db.scalar(select(StudentInfo.id).where(StudentInfo.id == student.id).with_for_update())
+    prior = db.scalar(select(StudentComplaint).where(
+        StudentComplaint.student_id == student.id, StudentComplaint.content == content,
+        StudentComplaint.status == "pending").order_by(StudentComplaint.id.desc()).limit(1).with_for_update())
+    if prior:
+        return {"reply": f"这条投诉已登记，编号 {prior.id}，没有重复提交。",
+                "data": {"submitted": False, "duplicate": True}, "actions": []}
+    summary = prepared or workflow_service.summarize_complaint(
+        workflow_service._mask_contacts(content), user=f"qimei-student-{student.id}")
+    source = prepared_source
     if not summary:
         summary = workflow_service.fallback_complaint_summary(content)
         source = "rule"
@@ -140,7 +151,7 @@ def submit_from_chat(
     _notify_staff(db, student, row)
     db.commit()
     reply = (
-        f"已收到你的反馈并登记给负责老师：{row.summary}（分类：{row.category}）。"
+        f"已收到你的反馈，登记编号 {row.id}，待处理。摘要为{row.summary}（分类：{row.category}）。"
         "请留意机构正式渠道的后续处理。"
     )
     return {

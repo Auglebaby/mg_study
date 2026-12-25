@@ -428,6 +428,7 @@ def _build_specs(rt: dict[str, Any]) -> dict[str, ServiceSpec]:
         {
             "ZENAN_DB_FALLBACK": "false",
             "ZENAN_AUTH_REQUIRED": "true",
+            "ZENAN_DEV_STACK_QUICK_LOGIN": "true" if rt["quick_login"] else "false",
             "ZENAN_JUNJIE_AUDIT_URL": (
                 f"http://127.0.0.1:{ports['junjie']}/api/junjie/audit/check"
             ),
@@ -577,6 +578,7 @@ def _build_specs(rt: dict[str, Any]) -> dict[str, ServiceSpec]:
             "QIMEI_AUTO_MIGRATE": "false",
             "QIMEI_REMINDER_SCAN_ON_STARTUP": "false",
             "QIMEI_DEV_LOGIN": "false",
+            "QIMEI_LOCAL_DEMO_STACK": "true" if rt["quick_login"] and mysql_host in ("localhost", "127.0.0.1", "::1") else "false",
             "ZENAN_BASE_URL": f"http://127.0.0.1:{ports['zenan']}",
             "LVQING_BASE_URL": f"http://127.0.0.1:{ports['lvqing']}",
             "WENHAO_BASE_URL": f"http://127.0.0.1:{ports['wenhao']}",

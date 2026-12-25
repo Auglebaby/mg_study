@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, StrictBool
+from hmac import compare_digest
+from pydantic import BaseModel, StrictBool, Field
 from sqlalchemy.orm import Session
+from sqlalchemy import select
+from models import StudentKnowledgeGap
 
 from db import get_db
 from deps import AuthUser, require_own_student, require_student_user
-from exceptions import ok
+from config import settings
+from exceptions import ApiError, ok
+from services import wecom_student
 from services import chat_service, dify_service, language_service, memory_service
 
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -17,6 +22,26 @@ class ChatRequest(BaseModel):
     content: str
     session_id: int | None = None
     language: str | None = None
+
+
+class WecomMessage(BaseModel, extra="forbid"):
+    sender: str = Field(min_length=1, max_length=64, pattern=r"^[^\s|@\x00]+$")
+    binding_id: str = Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9._:-]+$")
+    message_id: str = Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9._:-]+$")
+    content: str = Field(min_length=1, max_length=2000, pattern=r"\S")
+    language: str | None = Field(default=None, max_length=16)
+
+
+@router.post("/wecom/messages")
+def wecom_message(body: WecomMessage, request: Request, user: AuthUser = Depends(require_student_user),
+                  db: Session = Depends(get_db)):
+    if not request.headers.get("X-Session-Token") or request.headers.get("Authorization"):
+        raise ApiError("请通过统一身份登录", http_status=401)
+    keys = request.headers.getlist("X-Qimei-Wecom-Key")
+    expected = settings.wecom_bridge_key
+    if len(expected) < 32 or len(keys) != 1 or not compare_digest(keys[0].encode(), expected.encode()):
+        raise ApiError("企微接入凭据无效", http_status=403)
+    return ok(wecom_student.dispatch(db, user, body))
 
 
 class FeedbackRequest(BaseModel):
@@ -50,8 +75,21 @@ def send_message(
             session_id=body.session_id,
             language=body.language,
             client_ip=_client_ip(request),
+            portal_request=True,
+            crm_session=request.headers.get("X-Session-Token", "").strip(),
         )
     )
+
+
+@router.get("/answers")
+def student_answers(user: AuthUser = Depends(require_student_user), db: Session = Depends(get_db)):
+    """本人已发布的人工答复。通知只携带提示，不携带原问题及答复。"""
+    student = require_own_student(db, user)
+    rows = db.scalars(select(StudentKnowledgeGap).where(
+        StudentKnowledgeGap.student_id == student.id, StudentKnowledgeGap.status == "answered",
+        StudentKnowledgeGap.answer.is_not(None),
+    ).order_by(StudentKnowledgeGap.update_time.desc(), StudentKnowledgeGap.id.desc()).limit(100))
+    return ok([{"question": r.question, "answer": r.answer, "time": r.update_time} for r in rows])
 
 
 @router.get("/handovers")
@@ -171,6 +209,7 @@ def delete_memory(
 
 
 class DifyMessage(BaseModel):
+    semantic_fallback: bool = False
     binding_code: str
     dify_user: str
     conversation_id: str
@@ -193,6 +232,30 @@ def dify_message(body: DifyMessage, request: Request, db: Session = Depends(get_
         db, request.headers.get("authorization", ""), body.binding_code,
         body.dify_user, body.conversation_id, body.content, language=body.language,
     ))
+
+
+class DifyPreview(DifyMessage):
+    ticket: str
+    outputs: dict
+
+
+@router.post("/dify/dispatch")
+def dify_dispatch(body: DifyMessage, request: Request, db: Session = Depends(get_db)):
+    return ok(dify_service.send(
+        db, request.headers.get("authorization", ""), body.binding_code, body.dify_user,
+        body.conversation_id, body.content, language=body.language, stage="dispatch",
+        semantic_fallback=body.semantic_fallback,
+    ))
+
+
+@router.post("/dify/preview")
+def dify_preview(body: DifyPreview, request: Request, db: Session = Depends(get_db)):
+    return ok(dify_service.send(
+        db, request.headers.get("authorization", ""), body.binding_code, body.dify_user,
+        body.conversation_id, body.content, language=body.language, stage="preview",
+        ticket=body.ticket, outputs=body.outputs,
+    ))
+
 
 @router.get("/evidence")
 def verified_evidence(country: str, topic: str, school: str | None = None, project: str | None = None,

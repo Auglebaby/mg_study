@@ -32,6 +32,19 @@ def _service(request: Request) -> LeadService:
     return request.app.state.lead_service
 
 
+@router.get("/student-progress")
+def own_inquiry_progress(request: Request):
+    from backend.zenan_service.auth import actor_int_id
+    from backend.zenan_service.errors import PermissionDenied
+    from backend.zenan_service.services.inquiry_progress import student_progress
+
+    actor = getattr(request.state, "actor", None)
+    if not actor or actor.role != "student":
+        raise PermissionDenied("仅限已登录学生查询本人咨询。")
+    with request.app.state.db.session() as session:
+        return _ok({"items": student_progress(session, actor_int_id(actor))})
+
+
 @router.post("/intake/preview")
 def intake_preview(req: LeadIntakePreviewRequest, request: Request):
     """M3-01 录入预览（文本或结构化字段）：抽取、映射、校验、查重提醒、建议写入参数。"""

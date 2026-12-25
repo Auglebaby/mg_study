@@ -95,6 +95,7 @@ def _send(db, student, profile, stage, current, days, operator=None):
         content = "学生连续未回复，请主动联系并反馈结果。" if stage == "consultant" else "学生持续未回复，请负责人核实联系情况并跟进。"
     receipt = notify_send(
         db, user_id=owner, notification_type=STAGES[stage], title=title, content=content,
+        occurrence=current.date().isoformat() if stage in ("first", "second") else None,
         related_type="student", related_id=student.id,
         target_url="/qimei/?view=chat" if stage in ("first", "second") else None,
     )

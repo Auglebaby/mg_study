@@ -316,7 +316,7 @@ def create_progress(db: Session, user: AuthUser, data: dict[str, Any]) -> dict[s
         p.sla_days = max(1, min(int(data.get("sla_days") or 7), 365))
     db.add(p)
     db.flush()
-    _add_progress_event(
+    created_event = _add_progress_event(
         db,
         p,
         user,
@@ -331,6 +331,7 @@ def create_progress(db: Session, user: AuthUser, data: dict[str, Any]) -> dict[s
         db,
         user_id=student.user_id,
         notification_type="progress_update",
+        occurrence=str(created_event.id),
         title=f"申请进度更新：{target_school}",
         content=(
             f"你的申请进度已更新：{target_school} 当前处于“{STAGE_LABELS.get(stage, stage)}”。"
@@ -397,9 +398,10 @@ def update_progress(
     p.update_time = now()
     db.add(p)
     evidence = data.get("evidence") or []
+    updated_event = None
     if changed or evidence or data.get("event_title"):
         event_title = str(data.get("event_title") or f"进度更新：{p.target_school}")
-        _add_progress_event(
+        updated_event = _add_progress_event(
             db,
             p,
             user,
@@ -413,6 +415,7 @@ def update_progress(
         db,
         user_id=student.user_id,
         notification_type="progress_update",
+        occurrence=str(updated_event.id) if updated_event else None,
         title=f"申请进度更新：{p.target_school}",
         content=(
             f"你的申请进度已更新（{'、'.join(changed) or '信息'}）：当前处于“{STAGE_LABELS.get(p.stage, p.stage)}”。"

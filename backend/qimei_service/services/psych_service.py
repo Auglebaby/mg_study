@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -15,6 +16,8 @@ from exceptions import ApiError
 from models import (
     ApplicationProgress,
     EmotionKnowledge,
+    StudentChatMessage,
+    StudentChatSession,
     StudentGuardianAuthorization,
     StudentHighRiskAlert,
     StudentHumanHandover,
@@ -91,9 +94,63 @@ def _max_risk(a: str | None, b: str | None) -> str:
 # ============================================================
 # 情绪分析（规则版；真实 LLM 可通过 clients.llm_invoke 接入）
 # ============================================================
-def analyze_emotion(content: str, db: Any = None) -> dict[str, Any]:
-    """基于情绪知识库做关键词+程度分级判断（规则可解释，后台可维护词表）。"""
-    return _emotion_kb_analyze(policy.risk_text(content), db)
+_STRESS = re.compile(r"压力(?:真的|实在|特别|非常|越来越|比较|很|好|太|真|挺|有点|还是|也|更|蛮){0,3}大")
+_SLEEP = re.compile(r"睡不好|睡不踏实|睡得(?:很|特别|比较)?差|睡眠质量(?:很|特别)?差|睡眠不好|睡不安稳")
+_DENIED = re.compile(r"(?:并非|不是|没有|没觉得|不再|谈不上|并不觉得|不觉得|并没有)(?:什么|觉得|感到|再|那么|很)?$")
+_CORRECTED = re.compile(
+    r"(?:没有|没什么|没啥|没)压力|压力(?:已经|现在)?(?:不大|小了|减轻|缓解|消失|没了)"
+    r"|睡眠(?:已经|现在)?(?:恢复|正常|改善|好了)|睡得(?:很|挺|还|更)?好|睡好了|不再睡不好"
+)
+
+
+def strain_signals(text: str) -> dict[str, str]:
+    """只从本人肯定表达中取出压力和睡眠线索。"""
+    signals = {}
+    for kind, pattern in (("stress", _STRESS), ("sleep", _SLEEP)):
+        for match in pattern.finditer(text):
+            if not _DENIED.search(text[:match.start()].rstrip()):
+                signals[kind] = match.group()
+                break
+    return signals
+
+
+def _previous_strain(db: Session, message: StudentChatMessage) -> dict[str, str]:
+    session = db.get(StudentChatSession, message.session_id)
+    if session is None or session.student_id != message.student_id:
+        return {}
+    # 先确定紧邻的用户消息，再核对其关怀记录，不能跳过中间的业务话题。
+    previous = select(StudentChatMessage.id).where(
+        StudentChatMessage.student_id == message.student_id,
+        StudentChatMessage.session_id == message.session_id,
+        StudentChatMessage.role == "user", StudentChatMessage.id < message.id,
+        StudentChatMessage.id > (session.memory_after_id or 0),
+    ).order_by(StudentChatMessage.id.desc()).limit(1).correlate(None).scalar_subquery()
+    record = db.scalar(select(StudentPsychRecord.interaction_content).join(
+        StudentChatMessage, StudentChatMessage.id == StudentPsychRecord.message_id,
+    ).where(
+        StudentPsychRecord.message_id == previous,
+        StudentPsychRecord.student_id == message.student_id,
+        StudentPsychRecord.session_id == message.session_id,
+        StudentPsychRecord.source == "chat",
+        StudentChatMessage.intent_code == "emotion_chat",
+        StudentChatMessage.create_time.between(message.create_time - timedelta(minutes=30), message.create_time),
+    ))
+    if not record or policy.no_memory(record) or _CORRECTED.search(record):
+        return {}
+    return strain_signals(policy.risk_text(record))
+
+
+def analyze_emotion(content: str, db: Session | None = None, *,
+                    message: StudentChatMessage | None = None) -> dict[str, Any]:
+    """当前轮独立判断高危。局部上下文只补充压力与睡眠的组合信号。"""
+    text = policy.risk_text(content)
+    signals = strain_signals(text)
+    combined = len(signals) == 2
+    if (len(signals) == 1 and not _CORRECTED.search(text) and db is not None and message is not None
+            and settings.memory_enabled and not policy.no_memory(message.content)
+            and not policy.no_memory(content)):
+        combined = len(signals.keys() | _previous_strain(db, message).keys()) == 2
+    return _emotion_kb_analyze(text, db, combined=list(signals.values()) if combined else None)
 
 
 def build_suggestions(tag: str, risk: str) -> list[str]:
@@ -310,6 +367,7 @@ def create_business_alert_if_needed(
     risk: dict[str, Any],
     *,
     operator_id: int | str,
+    refund_request=None,
 ) -> tuple[StudentHighRiskAlert, bool]:
     existing = _pending_business_alert(db, student.id, risk["risk_type"])
     if existing is not None:
@@ -318,7 +376,11 @@ def create_business_alert_if_needed(
         operator_id,
         "student_high_risk_alert",
         "StudentHighRiskAlert",
-        {"student_id": student.id, "risk_type": risk["risk_type"], "reason": risk["reason"]},
+        (refund_service.audit_evidence(
+            student, operator_id, refund_request, "student_high_risk_alert",
+            {"risk_type": risk["risk_type"], "risk_level": "high", "source": "chat",
+             "teacher_id": student.class_teacher_id, "notified": False, "trigger_reason": risk["reason"]},
+        ) if refund_request else {"student_id": student.id, "risk_type": risk["risk_type"], "reason": risk["reason"]}),
     )
     alert = StudentHighRiskAlert(
         student_id=student.id,
@@ -379,6 +441,7 @@ def _dispatch_support(db, row):
         target_url=f"/qimei/?view=risk&handover_id={row.id}", channels=["system"],
         related_type="student_human_handover", related_id=row.id, track_acceptance=True,
         urgent=row.source_type == "psych_crisis",
+        exam_handover=row.source_type == "exam_apply",
     )
 
 
@@ -453,6 +516,8 @@ def process_high_risk(
     operator_id: int | str,
     refund_level=None,
     status_only=False,
+    refund_message=None,
+    refund_confirmed=False,
 ) -> dict[str, Any]:
     """按聊天内容触发心理/业务高危预警，返回触发详情（含是否新建）。"""
     business_risks = detect_business_risks(content, refund_level=refund_level)
@@ -484,7 +549,9 @@ def process_high_risk(
             )
 
     if (not primary_prefix and len(business_risks) == 1 and business_risks[0]["risk_type"] == "refund"):
-        handover = refund_service.dispatch(db, student, business_risks[0], operator_id, status_only=status_only)
+        request = refund_service.request_evidence(student, refund_message, refund_confirmed)
+        handover = refund_service.dispatch(db, student, business_risks[0], operator_id,
+                                           status_only=status_only, request=request)
         result.update(triggered=bool(handover), handover=handover, notified=bool(handover and handover["notified"]))
         if not handover:
             result["business_risks"] = []
@@ -1097,7 +1164,8 @@ def _degree_from_severity(severity: int) -> str:
     return "轻度"
 
 
-def _emotion_kb_analyze(content: str, db: Session | None = None) -> dict[str, Any]:
+def _emotion_kb_analyze(content: str, db: Session | None = None, *,
+                        combined: list[str] | None = None) -> dict[str, Any]:
     """基于知识库做关键词情绪判断，返回标签/程度/评分/命中关键词/建议。"""
     text = (content or "").strip()
     entries = _emotion_kb_entries(db)
@@ -1112,6 +1180,10 @@ def _emotion_kb_analyze(content: str, db: Session | None = None) -> dict[str, An
         if matched:
             hits.append((entry, matched))
             all_keywords.extend(matched)
+    if combined:
+        # 与知识库命中一起排序，不覆盖更高等级，不将上一轮原文复制到本轮。
+        hits.append(({"code": "stress_sleep", "emotion_tag": "焦虑", "severity": 2}, combined))
+        all_keywords.extend(combined)
     if not hits:
         base = next((e for e in entries if e["code"] == "calm"), None)
         hits = [(base or EMOTION_KB_SEED[-1], [])]
@@ -1124,7 +1196,7 @@ def _emotion_kb_analyze(content: str, db: Session | None = None) -> dict[str, An
 
     hits.sort(key=rank)
     primary = hits[0][0]
-    matched_count = sum(len(m) for _, m in hits)
+    matched_count = len(set(all_keywords)) if combined else sum(len(m) for _, m in hits)
     severity = int(primary.get("severity") or 0)
     is_crisis = any(int(e.get("is_crisis") or 0) == 1 for e, _ in hits)
 
@@ -1290,6 +1362,7 @@ def open_handover(
     operator_id: int | str = "system",
     notify_user: SysUser | None = None,
     notify_role: str | None = None,
+    refund_request=None,
 ) -> dict[str, Any]:
     """创建人工转接并通知接收人。返回 {handover_id, target_id, target_name, target_role, notified}。"""
     if notify_user is not None and _staff_recipient(db, notify_user):
@@ -1301,6 +1374,11 @@ def open_handover(
               "handover_role": role}
     evidence = (_crisis_insert_evidence(student, operator_id, "student_human_handover", **fields)
                 if source_type == "psych_crisis" else {"student_id": student.id, **fields})
+    if refund_request and source_type == "business_risk":
+        evidence = refund_service.audit_evidence(
+            student, operator_id, refund_request, "student_human_handover",
+            {**fields, "detail": detail, "reason": reason}, staff=_staff_recipient(db, target),
+        )
     audit_write_or_raise(operator_id, "student_human_handover", "StudentHumanHandover", evidence)
     row = StudentHumanHandover(
         student_id=student.id,

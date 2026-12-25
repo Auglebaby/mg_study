@@ -1,7 +1,7 @@
 """增值转化（M4-07）与老带新优惠。
 
 - 推荐：基于学生画像（国家/专业/意向）+ 只读 course_project 推荐机构项目；
-- 线索：需要学生同意，可退订；同意后尝试推送 zenan CRM 线索 API（接口未提供时本地留存，不伪造成功）；
+- 线索：需要学生同意，可退订；授权后由员工预览、确认，核实泽南 CRM 回执；
 - 老带新：生成推荐码与双方优惠码，被推荐人成功报名后发放优惠。
 """
 from __future__ import annotations
@@ -15,7 +15,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from clients import audit_write_or_raise, llm_invoke, notify_send, push_lead_to_zenan
+from clients import audit_write_or_raise, llm_invoke, notify_send
+from services import zenan_crm as crm
 from config import settings
 from deps import AuthUser, require_own_student, require_student_access, accessible_student_ids
 from exceptions import ApiError
@@ -33,9 +34,9 @@ logger = logging.getLogger("qimei.upsell")
 
 LEAD_STATUS_LABELS = {
     "pending_consent": "待学生同意",
-    "pending_push": "待推送CRM",
+    "pending_push": "待员工确认",
     "pushed": "已推送CRM",
-    "waiting_api": "等待CRM接口接入",
+    "waiting_api": "待重新预览",
     "push_failed": "推送失败",
     "push_unknown": "推送结果待核实",
     "opted_out": "学生已退订",
@@ -112,33 +113,18 @@ def set_consent(
         row.contact_preference = contact_preference
     db.add(row)
     db.flush()
-    pushed: list[dict[str, Any]] = []
-    if consent:
-        pending = db.scalars(
-            select(StudentUpsellLead).where(
-                StudentUpsellLead.student_id == student.id,
-                StudentUpsellLead.status.in_(("pending_consent", "pending_push", "waiting_api", "push_failed")),
-            ).order_by(StudentUpsellLead.id).with_for_update().execution_options(populate_existing=True)
-        ).all()
-        # 整批先审计，避免后续拒绝时此前的线索已经发出。
-        for lead in pending:
-            _audit_push(user, lead)
-        for lead in pending:
-            result = _push_lead(db, lead)
-            pushed.append({"lead_id": lead.id, "status": lead.status, "message": result.get("message")})
-    else:
-        pending = db.scalars(
-            select(StudentUpsellLead).where(
-                StudentUpsellLead.student_id == student.id,
-                StudentUpsellLead.status.in_(("pending_consent", "pending_push", "waiting_api", "push_failed")),
-            ).with_for_update().execution_options(populate_existing=True)
-        ).all()
-        for lead in pending:
-            lead.status = "opted_out"
-            db.add(lead)
+    pending = db.scalars(
+        select(StudentUpsellLead).where(
+            StudentUpsellLead.student_id == student.id,
+            StudentUpsellLead.status.in_(("pending_consent", "pending_push", "waiting_api", "push_failed")),
+        ).order_by(StudentUpsellLead.id).with_for_update().execution_options(populate_existing=True)
+    ).all()
+    for lead in pending:
+        lead.status = "pending_push" if consent else "opted_out"
+        lead.push_response = None
     db.commit()
     out = consent_to_dict(db, student)
-    out["pushed_leads"] = pushed
+    out["pushed_leads"] = []  # 保留原字段，授权本身不会写 CRM
     return out
 
 
@@ -230,7 +216,7 @@ def lead_to_dict(db: Session, lead: StudentUpsellLead, *, viewer_is_staff: bool)
         "id": lead.id,
         "student_id": lead.student_id,
         "student_name": _student_name(db, student) if student else "",
-        "contact": _student_contact(db, student) if student and viewer_is_staff else None,
+        "contact": mask_contact(_student_contact(db, student)) if student and viewer_is_staff else None,
         "interest_type": lead.interest_type,
         "intended_country": lead.intended_country,
         "note": lead.note,
@@ -238,60 +224,10 @@ def lead_to_dict(db: Session, lead: StudentUpsellLead, *, viewer_is_staff: bool)
         "status": lead.status,
         "status_label": LEAD_STATUS_LABELS.get(lead.status, lead.status),
         "zenan_lead_id": lead.zenan_lead_id,
-        "push_response": lead.push_response,
+        "push_response": LEAD_STATUS_LABELS.get(lead.status, ""),
         "create_time": lead.create_time.isoformat(sep=" ") if lead.create_time else None,
         "update_time": lead.update_time.isoformat(sep=" ") if lead.update_time else None,
     }
-
-
-def _audit_push(user: AuthUser, lead: StudentUpsellLead) -> None:
-    audit_write_or_raise(user.id, "student_upsell_lead", "StudentUpsellLead",
-                         {"lead_id": lead.id, "student_id": lead.student_id, "action": "push"})
-
-
-def _push_lead(db: Session, lead: StudentUpsellLead) -> dict[str, Any]:
-    if lead.status == "opted_out":
-        return {"success": False, "status": "opted_out", "message": "原线索已退订，请由学生重新发起。"}
-    if lead.status == "pushed" and lead.zenan_lead_id:
-        return {"success": True, "status": "pushed", "zenan_lead_id": lead.zenan_lead_id,
-                "message": "已推送，无需重复提交。"}
-    if lead.status in ("push_unknown", "pushed"):
-        return {"success": False, "status": "push_unknown", "zenan_lead_id": None,
-                "message": "上次推送结果待核实，已阻止重复提交。"}
-    student = db.get(StudentInfo, lead.student_id)
-    if student is None:
-        raise ApiError("线索关联的学生不存在", code=4001, http_status=404)
-    consent = _lock_consent(db, student.id)
-    if not consent or not consent.consent:
-        lead.status = "pending_consent"
-        lead.push_response = "学生尚未同意接收增值服务推荐，未推送"
-        db.add(lead)
-        return {"success": False, "status": "pending_consent", "message": lead.push_response}
-    payload = {
-        "source": "qimei_upsell",
-        "local_lead_id": lead.id,
-        "student_id": student.id,
-        "student_name": _student_name(db, student),
-        "contact": _student_contact(db, student),
-        "interest_type": lead.interest_type,
-        "intended_country": lead.intended_country,
-        "contact_preference": consent.contact_preference,
-    }
-    result = push_lead_to_zenan(payload)
-    if result["success"]:
-        other = db.scalar(select(StudentUpsellLead.id).where(
-            StudentUpsellLead.zenan_lead_id == result["zenan_lead_id"],
-            StudentUpsellLead.id != lead.id,
-        ))
-        if other is not None:
-            result = {"success": False, "status": "push_unknown", "zenan_lead_id": None,
-                      "message": "CRM 回执与其他线索冲突，请先核对。"}
-    lead.zenan_lead_id = result.get("zenan_lead_id")
-    lead.status = result.get("status", "push_failed")
-    lead.push_response = json.dumps(result, ensure_ascii=False)
-    db.add(lead)
-    db.flush()  # autoflush=False，同批后续线索也要能查到已使用的回执。
-    return result
 
 
 def create_lead(
@@ -306,31 +242,47 @@ def create_lead(
     attempt_push: bool = True,
 ) -> dict[str, Any]:
     interest_type = (interest_type or "升学规划").strip()
-    audit_write_or_raise(
-        user.id,
-        "student_upsell_lead",
-        "StudentUpsellLead",
-        {"student_id": student.id, "interest_type": interest_type, "intended_country": intended_country},
-    )
+    if not user.is_student or student.user_id != user.id:
+        raise ApiError("学生仅可登记本人意向。", http_status=403)
     consent = _lock_consent(db, student.id)
+    intended_country = intended_country or student.abroad_country
+    initial_status = "pending_push" if consent and consent.consent else "pending_consent"
+    # 同一请求用一次性代号表示同一行，档案主键、授权记录和国家均不外发。
+    subject = "profile-" + secrets.token_hex(6)
+    owner_matches = student.user_id == user.id
+    consent_matches = consent is not None and consent.student_id == student.id
+    if not owner_matches or (consent and not consent_matches):
+        raise ApiError("登记与授权归属不一致", http_status=403)
+    audit_write_or_raise(
+        user.id, "student_upsell_lead", "StudentUpsellLead",
+        {"operation": "INSERT", "row_count": 1,
+         "scope": "新增本人升学咨询登记，不更新任何旧记录，不写客户表，不发送通知",
+         "key_generation": "主键由数据库自增，插入前无 target_id。profile 值是本次审计内的临时代号。",
+         "ownership_check": {"operator_role": user.user_type, "matched": owner_matches,
+                             "server_query": "student_info.user_id = authenticated_user.id",
+                             "profile": subject, "client_can_specify_profile": False},
+         "preconditions": {"method": "在同一事务内按该档案查询并锁定学生与联系授权行",
+                           "profile": subject, "same_subject": consent_matches,
+                           "contact_permission_valid": bool(consent_matches and consent.consent)},
+         "status_rule": "联系许可有效则 pending_push 等待员工确认，否则 pending_consent 等待授权",
+         "before": None, "after": {"profile": subject, "interest_type": interest_type,
+                                  "has_country": bool(intended_country), "status": initial_status,
+                                  "source": source, "private_note": "仅本地保存" if note else None}},
+    )
     lead = StudentUpsellLead(
         student_id=student.id,
         interest_type=interest_type,
-        intended_country=intended_country or student.abroad_country,
+        intended_country=intended_country,
         note=note,
         source=source,
-        status="pending_consent",
+        status=initial_status,
     )
     db.add(lead)
     db.flush()
     push_result: dict[str, Any] | None = None
-    if consent and consent.consent:
-        lead.status = "pending_push"
-        if attempt_push:
-            _audit_push(user, lead)
-            push_result = _push_lead(db, lead)
-    else:
-        lead.status = "pending_consent"
+    if initial_status == "pending_push" and attempt_push:
+        push_result = {"success": False, "status": "pending_push",
+                       "message": "已登记，等待工作人员核对并确认提交 CRM。"}
     db.commit()
     db.refresh(lead)
     return {
@@ -374,31 +326,99 @@ def list_leads(
     ]
 
 
-def manual_push_lead(db: Session, user: AuthUser, lead_id: int) -> dict[str, Any]:
+def _locked_lead(db, user, lead_id):
+    if not user.is_staff or user.user_type != "employee" or user.role_code not in ("employee", "manager"):
+        raise ApiError("需要由有权跟进的员工或经理登录操作。", http_status=403)
     sid = db.scalar(select(StudentUpsellLead.student_id).where(StudentUpsellLead.id == lead_id))
     if sid is None:
-        raise ApiError("线索不存在", code=4001, http_status=404)
+        raise ApiError("线索不存在", http_status=404)
+    consent = _lock_consent(db, sid)
     student = db.get(StudentInfo, sid, populate_existing=True)
-    if student is None or not (user.is_staff or user.is_student):
+    if not student:
         raise ApiError("线索不可用", http_status=403)
     require_student_access(db, user, student)
-    consent = _lock_consent(db, sid)
-    lead = db.scalar(select(StudentUpsellLead).where(StudentUpsellLead.id == lead_id)
+    lead = db.scalar(select(StudentUpsellLead).filter_by(id=lead_id, student_id=sid)
                      .with_for_update().execution_options(populate_existing=True))
-    if lead is None:
-        raise ApiError("线索不存在", code=4001, http_status=404)
-    if user.is_staff and (not consent or not consent.consent or lead.status == "opted_out"):
+    if not lead or not consent or not consent.consent or lead.status == "opted_out":
         raise ApiError("学生未授权本次联系", http_status=403)
-    if lead.status not in ("pushed", "push_unknown", "opted_out"):
-        _audit_push(user, lead)
-    result = _push_lead(db, lead)
+    return student, lead
+
+
+def _crm_params(db, student, lead, user):
+    account = db.get(SysUser, student.user_id, populate_existing=True)
+    if not account or not (account.real_name or "").strip() or not (account.contact_info or "").strip():
+        raise ApiError("学生缺少姓名或联系方式，请先补全档案。", http_status=409)
+    return {"customer_name": account.real_name.strip(), "contact_info": account.contact_info.strip(),
+            "owner_employee_id": user.id, "source_channel": "qimei_upsell",
+            "intended_country": lead.intended_country, "intended_major": lead.interest_type,
+            "remark": f"学生授权的升学咨询，登记编号 QIMEI-{lead.id}"}
+
+
+def _finish_crm(db, lead, user, rid, data):
+    status, message = "push_unknown", "结果待核实，只能查询原申请，请勿再次新建。"
+    remote_id = None
+    follow_id = None
+    if data.get("status") in ("failed", "cancelled", "rejected"):
+        status, message = "push_failed", "CRM 未执行，核对审计或申请状态后可重新预览。"
+    elif data.get("status") == "pending_audit":
+        message = "CRM 审计待复核，尚未确认入库。"
+    elif data.get("status") == "executed":
+        try:
+            candidate = crm.executed_id(data, rid, lead.id, user.id)
+        except ValueError:
+            pass
+        else:
+            other = db.scalar(select(StudentUpsellLead.id).where(
+                StudentUpsellLead.zenan_lead_id == candidate, StudentUpsellLead.id != lead.id))
+            if data["target_table"] == "crm_follow_up":
+                follow_id = data["result"]["follow_up_id"]
+                status, remote_id = "pushed", candidate
+                message = f"已在 CRM 档案 #{candidate} 追加跟进 #{follow_id}，原负责人和状态不变。"
+            elif other is None:
+                status, message, remote_id = "pushed", f"已核实 CRM 线索 #{candidate}", candidate
+    lead.status, lead.zenan_lead_id = status, remote_id
+    lead.push_response = json.dumps({"request_id": rid, "operator_id": user.id, "follow_up_id": follow_id})
     db.commit()
-    db.refresh(lead)
-    return {
-        "lead": lead_to_dict(db, lead, viewer_is_staff=user.is_staff),
-        "push_result": result,
-        "message": result.get("message", ""),
-    }
+    return message
+
+
+def manual_push_lead(db: Session, user: AuthUser, lead_id: int, *, session="", request_id=None, retain_demo_follow_up_for=None):
+    student, lead = _locked_lead(db, user, lead_id)
+    preview = None
+    if lead.status == "pushed" and lead.zenan_lead_id:
+        message = f"已推送 CRM #{lead.zenan_lead_id}，无需重复提交。"
+    elif lead.status == "push_unknown":
+        try:
+            saved = json.loads(lead.push_response or "{}")
+        except ValueError:
+            saved = {}
+        if not isinstance(saved, dict) or saved.get("operator_id") != user.id or not saved.get("request_id"):
+            raise ApiError("请原操作人核实历史回执，已阻止重复推送。", http_status=409)
+        rid = saved["request_id"]
+        message = _finish_crm(db, lead, user, rid, crm.resolve(user, session, lead_id, rid))
+    elif lead.status not in ("pending_push", "waiting_api", "push_failed"):
+        raise ApiError("当前状态不允许推送。", http_status=409)
+    elif not request_id:
+        params = _crm_params(db, student, lead, user)
+        preview = crm.preview(user, session, lead_id, params)
+        message = "仅生成预览，请在工作台同一标签页打开 /api/qimei/upsell/crm 核实并确认。"
+    else:
+        params = _crm_params(db, student, lead, user)
+        token, follow = crm.take_preview(user, session, lead_id, params, request_id, retain_demo_follow_up_for)
+        # 发出前持久化核对凭据，进程中断也不会将不确定结果当成未发送。
+        lead.status = "push_unknown"
+        lead.push_response = json.dumps({"request_id": request_id, "operator_id": user.id})
+        db.commit()
+        student, lead = _locked_lead(db, user, lead_id)
+        if (lead.status != "push_unknown" or json.loads(lead.push_response)["request_id"] != request_id
+                or _crm_params(db, student, lead, user) != params):
+            raise ApiError("线索已变化，请核实申请状态。", http_status=409)
+        data = crm.resolve(user, session, lead_id, request_id, token, follow,
+                           retain_demo=retain_demo_follow_up_for is not None)
+        message = _finish_crm(db, lead, user, request_id, data)
+    return {"lead": lead_to_dict(db, lead, viewer_is_staff=True), "preview": preview,
+            "push_result": {"success": lead.status == "pushed", "status": lead.status,
+                            "zenan_lead_id": lead.zenan_lead_id}, "message": message}
 
 
 # ============================================================

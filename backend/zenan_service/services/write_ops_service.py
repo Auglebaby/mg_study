@@ -820,7 +820,7 @@ class WriteOpsService:
         audit_params = plan.metadata.get("resolved_params")
         if not isinstance(audit_params, dict):
             audit_params = params
-        return {
+        payload = {
             "request_id": log.request_id,
             "operation_kind": log.operation_kind or "normal",
             "compensate_of_request_id": log.compensate_of_request_id,
@@ -846,6 +846,59 @@ class WriteOpsService:
             "user_confirmation": user_confirmation or "",
             "operator": {"operator_id": log.operator_id, "operator_role": log.operator_role},
         }
+        if log.action_id in ("crm.lead.append_inquiry", "crm.lead.inquiry_progress"):
+            # 仅在本机比对档案与员工主键。审计快照保留关系、操作范围和原状态，不含客户和负责人编号。
+            if (plan.after["employee_id"] != log.operator_id
+                    or plan.after["lead_id"] != plan.metadata["locked_lead_id"]):
+                raise ConflictError("跟进客户或记录人与核验结果不一致")
+            customer_ref = "customer-" + secrets.token_hex(8)
+            actor_ref = "actor-" + secrets.token_hex(8)
+            payload["operator"]["actor_ref"] = actor_ref
+            local_db = self.db.engine.url.host in ("localhost", "127.0.0.1", "::1")
+            content = plan.after["content"].partition("] ")[2]
+            entry = {"lead_id": customer_ref, "employee_id": actor_ref,
+                     "follow_type": plan.after["follow_type"], "content": content}
+            payload.update(
+                operation="INSERT",
+                summary="追加一条咨询，crm_follow_up.id 为自增主键，新增前没有 target_id。",
+                target_label="本次升学咨询跟进",
+                scope=[{"table": "crm_follow_up", "target_id": "new", "purpose": "仅新增一条本人记录"}],
+                runtime={"development_stack_with_demo_login": self.settings.dev_stack_quick_login,
+                         "database_on_loopback": local_db, "persistent_write": True},
+                references="本次审计使用一次性代号。lead_id 对应 locked_customer.ref，employee_id 对应 operator.actor_ref。"
+                           "后端逐项比对数据库主键，不相等时终止操作。",
+                locked_customer={"ref": customer_ref, "status": plan.metadata["prior_status"],
+                                 "creator_is_owner": plan.metadata["creator_is_owner"],
+                                 "match": "按完整联系方式锁定一份未合并档案并逐字核对姓名",
+                                 "registration_exists": False},
+                permission_check="仅经理或客户负责人可录入。跟进表 employee_id 指本次记录人，"
+                                 "由登录账号确定。客户表 owner_employee_id 是长期负责人，不参与写入。",
+                params={"source_channel": "qimei_upsell"}, after=entry,
+                changes=[{"field": key, "before": None, "after": value} for key, value in entry.items()],
+            )
+            if log.action_id == "crm.lead.inquiry_progress":
+                payload["summary"] = "追加一条学生可见的咨询进度，主键自增，不改原负责人和状态，不发送通知。"
+                payload["locked_customer"].update(
+                    registration_exists=True, match="本人登记已授权，原审计回执、登记和未合并客户的关联一致")
+        if log.action_id == "crm.lead.create" and audit_params.get("source_channel") == "qimei_upsell":
+            # CRM 预案保留真实值，审计快照中连同摘要、变更明细和 scope 一起脱敏。
+            private = [(plan.after.get("contact_info"), "[联系方式已隐藏]"),
+                       (plan.after.get("customer_name"), "[学生姓名已隐藏]"),
+                       (plan.metadata.get("owner_name"), "[员工姓名已隐藏]")]
+
+            def redact(value):
+                if isinstance(value, dict):
+                    return {k: redact(v) for k, v in value.items()}
+                if isinstance(value, list):
+                    return [redact(v) for v in value]
+                if isinstance(value, str):
+                    for raw, replacement in private:
+                        if raw:
+                            value = value.replace(raw, replacement)
+                return value
+
+            payload = redact(payload)
+        return payload
 
     def _record_audit(self, log: WriteOperationLog, outcome: AuditOutcome) -> None:
         data = outcome.data

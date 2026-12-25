@@ -1,0 +1,102 @@
+/* 学生中心的业务页沿用首页的纸色、校园插画、卡片与移动导航。 */
+.student-home .sp-page {grid-template-columns:minmax(0,1.28fr) minmax(0,1fr);align-items:start}
+.student-home .sp-hero {min-height:206px;margin-bottom:-22px;padding:15px 0 24px}
+.sp-hero:before {width:56%;right:0;top:8px;bottom:0}
+#student.student-home .sp-hero h1 {font-size:39px;margin:6px 0 9px}
+.sp-hero>a {display:inline-flex;gap:5px;align-items:center;min-height:36px;font-size:14px;color:#365e51}
+.sp-hero>a .sd-icon {width:15px}
+.sp-hero>a:last-child {font-weight:600;margin-top:7px;gap:8px;color:#195442}
+.sp-hero>a:last-child .sd-icon:first-child {color:#a56626;width:21px}
+.sp-hero p {font-size:15px;max-width:51%;margin:0}
+.sp-tabs {grid-column:1/-1;display:flex;align-items:center;gap:25px;flex-wrap:wrap;border-bottom:1px solid #d5dcd2}
+.sp-tabs .sp-tab {min-height:49px;font-weight:600;color:var(--muted);border-bottom:3px solid transparent}
+.sp-tabs .sp-tab[aria-pressed=true] {border-color:#245d48;color:#103e34}
+.sp-tabs .hub-tools {margin-left:auto;gap:14px}
+.sp-tabs .hub-tools a {display:inline-flex;align-items:center;min-height:44px;font-size:14px;text-decoration:none;border:0}
+.sp-tabs .hub-tools a:after {content:'›';margin-left:8px;font-size:19px}
+.sp-column {display:flex;flex-direction:column;gap:20px}
+.sp-column>.hub-block[hidden]{display:none}
+.sp-page .sp-column>.sd-card,.sp-page .circle-board {
+  background:#fffefa;border:1px solid #dfe2d8;border-radius:17px;padding:0 23px 10px;min-width:0;box-shadow:0 3px 8px #384d3705
+}
+.sp-column .hub-head {min-height:68px}
+.sp-column .hub-head h3 {font:700 22px/1.35 var(--serif);letter-spacing:.3px}
+.sp-page .hub-head .hub-action {color:#215645;background:#edf3ed;font-size:14px;border:0;border-radius:9px;min-height:38px}
+.sp-page .hub-block p {margin:0 0 15px}
+.sp-page .hub-block summary {padding:10px 0;cursor:pointer}
+.sp-page .sp-row {min-height:76px;gap:13px;display:flex;align-items:center}
+.sp-row .sd-info {display:flex;flex-direction:column;gap:4px;font-size:16px}
+.sp-row strong {font-weight:600;line-height:1.5}
+.sp-row small,.sp-view {font-size:13px;color:var(--muted);line-height:1.55}
+.sp-row .sd-status {max-width:36%;white-space:normal;overflow-wrap:anywhere;flex-shrink:0}
+.sp-row .sd-status:before {display:none}
+.sp-row .sd-date {color:#215847;background:#e9f0e9;min-width:58px;border-radius:8px;padding:8px 5px;font-size:14px;text-align:center}
+.sp-row:hover .sd-info strong,.sp-hero a:hover,.sp-tab:hover {text-decoration:underline;text-underline-offset:4px}
+#student .sp-forum {grid-template-columns:minmax(0,1.85fr) minmax(300px,1fr)}
+#student .sp-page .circle-board {padding:20px 23px}
+#student .sp-page .circle-search {display:grid;grid-template-columns:minmax(112px,1fr) minmax(112px,155px) minmax(86px,115px) auto;border-color:var(--sd-rule);gap:8px}
+#student .sp-page .circle-search :is(input,select) {border:1px solid #cad6cc;border-radius:9px;background:#fffefa;font-size:14px;padding:0 9px;min-width:0;width:100%}
+#student .sp-page .circle-search button,#student .sp-page .circle-bar .hub-primary {color:#fff;background:#123f36;border-radius:9px;padding-inline:16px}
+#student .sp-page .circle-post {border-color:var(--sd-rule)}
+#student .sp-page .circle-copy {color:#334d43;line-height:1.85;margin:12px 0}
+#student .sp-page .circle-meta {font-size:13px;gap:12px}
+#student .sp-page .circle-byline .circle-avatar {background:#e3efe7;color:#245d48;border:0}
+#student .sp-page .circle-post:nth-child(even) .circle-avatar {background:#f7ebd4;color:#755028}
+#student .sp-page .circle-post .hub-action:not(.circle-avatar) {border:0;background:#f2f4ee;color:#265644;border-radius:9px}
+.sp-side .hub-error {font-size:14px}
+.student-home .hub-drawer {border-radius:18px;background:#fffefa}
+.student-home .hub-drawer button {border-radius:8px}
+.sd-services [aria-current] {color:#1a5a46;font-weight:700}
+.sd-emblem {display:block;flex:none;width:42px;height:48px}
+.sd-inline-school {display:none}
+.sp-page .hub-head .hub-action {padding-inline:12px}
+#student .sp-page .circle-bar .hub-action {border-radius:9px}
+#student .sp-page .circle-search input {min-width:0;width:100%}
+@media (max-width:1100px) {
+  #student .sp-page .circle-search {grid-template-columns:1fr 1fr}
+  .sp-page .sp-column>.sd-card {padding-inline:16px}
+  .sp-row>.sd-icon {display:none}
+}
+@media (max-width:900px) {
+  .student-home .sp-page,#student .sp-forum {grid-template-columns:minmax(0,1fr)}
+
+  .student-home .sp-hero {min-height:143px;padding:10px 0 15px;margin-bottom:-15px}
+  .student-home .sp-hero:before {width:51%;right:-3%}
+  #student.student-home .sp-hero h1 {font-size:29px;max-width:60%;margin:1px 0 6px}
+  .sp-hero p {max-width:53%;font-size:13px}
+  .sp-hero>a {font-size:13px;min-height:33px}
+  #student .sp-hero>a:last-child {display:none}
+  .sp-tabs {gap:0 16px}
+  .sp-tabs .sp-tab {font-size:14px;min-height:44px;padding:0}
+  .sp-tabs .hub-tools a {font-size:13px}
+  .sp-column {gap:15px}
+  .sp-column .hub-head {min-height:58px}
+  .sp-column .hub-head h3 {font-size:20px}
+  .sp-page .sp-row {gap:10px;min-height:71px}
+  .sp-row .sd-info {font-size:15px}
+  .sp-row small {font-size:12px}
+  .sp-row .sd-status {font-size:12px;padding:4px 7px}
+  .sp-row .sd-date {min-width:50px;font-size:13px}
+  .sp-page .hub-block p {font-size:14px}
+  #student .sp-page .circle-board {padding:16px}
+  #student .sp-page .circle-bar {gap:8px}
+  #student .sp-page .circle-post h3 {font-size:20px}
+  #student .sp-page .circle-post {padding:18px 0}
+  #student .sp-page .circle-notice {font-size:13px}
+}
+@media (max-width:540px) {
+  .sd-emblem {width:36px;height:42px}
+  .sd-inline-school {display:inline;color:var(--muted);font-weight:400}
+  .sd-task .sd-due {line-height:1.45}
+  .student-home .sp-hero:before {background-size:265px auto;background-position:16% bottom;bottom:15px;width:54%}
+  #student .sp-hero p {margin:4px 0}
+  .sp-applications .sp-tabs {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0 3px}
+  .sp-applications .sp-tabs .hub-tools {grid-row:2;grid-column:1/-1}
+  .sp-tabs .sp-tab {font-size:clamp(12px,3.45vw,14px)}
+  #student .sp-page .circle-search {grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) auto;padding-bottom:13px}
+  #student .sp-page .circle-search input {grid-column:1/3}
+  #student .sp-page .circle-search button {grid-row:1;grid-column:3}
+  #student .sp-page .circle-search select:first-of-type {grid-column:1}
+  #student .sp-page .circle-search select:last-of-type {grid-column:2/4}
+  #student .sp-page .circle-bar span {width:auto;flex-basis:48%}
+}

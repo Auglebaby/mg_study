@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from config import settings
 from models import StudentInfo
-from services import knowledge_service
+from services import knowledge_service, query_phrasing
 
 try:  # 部分 Windows 环境无 tzdata，ZoneInfo 会抛错，统一回退到固定时区
     from zoneinfo import ZoneInfo
@@ -123,6 +123,9 @@ _FULLWIDTH = str.maketrans({
 # ============================================================
 def detect_tool(content: str) -> str | None:
     text = content or ""
+    key = query_phrasing.subject(text)
+    if any(key in (city + "时间", city + "当地时间", city + "的时间") for city in CITY_ZONES):
+        return "time"
     if continuation(text) or _calc_expr(text):
         return "calc"
     if any(k in text for k in ("天气", "气温", "下雨", "降雨", "冷不冷", "热不热", "带伞", "穿什么",
@@ -230,7 +233,7 @@ def _spoken_number(match: re.Match) -> str:
 
 def _calc_expr(content: str) -> str | None:
     # 必须能解释整个请求，不能从学号、日期或多个问题中截一段算式。
-    text = (content or "").translate(_FULLWIDTH).strip()
+    text = query_phrasing.without_lead((content or "").translate(_FULLWIDTH))
     if not text or len(text) > 200:
         return None
     text = re.sub(r"^(?:请问|请)?(?:帮我|给我)?(?:计算一下|计算|算一下|算一算|算算|算|求一下|求值)?[：:，,\s]*", "", text)
@@ -244,7 +247,8 @@ def _calc_expr(content: str) -> str | None:
     text = re.sub(r"(?<=[\d)])\s*[xXｘ＊]\s*(?=[\d(])", "*", text)
     text = re.sub(r"(\d+(?:\.\d+)?)\s*的\s*(\d+(?:\.\d+)?)\s*%", r"(\1*\2/100)", text)
     text = re.sub(r"(\d+(?:\.\d+)?)\s*%", r"(\1/100)", text)
-    if (not re.fullmatch(r"[0-9.+*/() \t-]{3,160}", text)
+    if (re.search(r"\d\s+\d", text)
+            or not re.fullmatch(r"[0-9.+*/() \t-]{3,160}", text)
             or not re.search(r"[\d)]\s*[-+*/]", text)):
         return None
     return text

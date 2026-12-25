@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from sqlalchemy import select
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session
 from backend.zenan_service.errors import ConflictError, NotFoundError, PermissionDenied, ValidationFailed
 from backend.zenan_service.models import (
     CrmLead,
+    CrmFollowUp,
     CustomerProfile,
     CustomerReport,
     SysUser,
@@ -801,6 +803,9 @@ class CrmLeadCreateAction(WriteAction):
         dedupe = find_duplicates(session, name, contact)
         contact_dup = self._contact_duplicate(session, contact)
         warnings: list[str] = []
+        if source_channel == "qimei_upsell" and (dedupe["is_duplicate"] or contact_dup is not None):
+            raise ValidationFailed("已有匹配档案，需核实后单独确认追加跟进。",
+                                   data={"reason": "existing_contact"})
         if dedupe["is_duplicate"]:
             top = dedupe["candidates"][0]
             if not allow_duplicate:
@@ -926,6 +931,79 @@ class CrmLeadCreateAction(WriteAction):
         raise ValidationFailed("新建线索操作不支持自动补偿，请人工处理")
 
 
+class CrmAppendInquiryAction(WriteAction):
+    """已有客户的升学咨询只追加跟进，不覆盖客户或重分配负责人。"""
+
+    action_id = "crm.lead.append_inquiry"
+    module_name = "zenan"
+    title = "为已有客户追加升学咨询"
+    description = "仅经理或原跟进员工可确认。姓名和完整联系方式须唯一匹配。"
+    target_table = "crm_follow_up"
+    input_schema = {
+        "type": "object",
+        "properties": {key: {"type": "string"} for key in
+                       ("customer_name", "contact_info", "intended_major", "intended_country", "source_channel")},
+        "required": ["customer_name", "contact_info", "intended_major", "source_channel"],
+        "additionalProperties": False,
+    }
+
+    def build_plan(self, session, params, operator, ctx):
+        ref = re.fullmatch(r"qimei-upsell-([1-9][0-9]{0,18})", ctx.conversation_id)
+        if not ref or params.get("source_channel") != "qimei_upsell" or set(params) - set(self.input_schema["properties"]):
+            raise ValidationFailed("仅支持升学意向登记。")
+        if operator.operator_role not in ("employee", "manager"):
+            raise PermissionDenied("仅负责人或经理可追加跟进。")
+        actor = session.get(SysUser, operator.operator_id)
+        if not actor or actor.user_type != "employee" or actor.status != "normal":
+            raise PermissionDenied("需要有效的员工身份。")
+        name = _clean_str(params.get("customer_name"), 64)
+        contact = _clean_str(params.get("contact_info"), 128)
+        major = _clean_str(params.get("intended_major"), 128)
+        country = _clean_str(params.get("intended_country"), 128)
+        if not name or not contact or not major or "*" in contact:
+            raise ValidationFailed("需要姓名、完整联系方式和咨询方向。")
+        rows = session.scalars(select(CrmLead).where(
+            CrmLead.contact_info == contact, CrmLead.is_merged == 0).limit(2).with_for_update()).all()
+        if len(rows) != 1 or rows[0].customer_name != name or rows[0].contact_info != contact:
+            raise ValidationFailed("客户匹配不唯一或记录有变化，请人工核实。")
+        lead = rows[0]
+        if operator.operator_role == "employee" and lead.owner_employee_id != actor.id:
+            raise PermissionDenied("仅客户负责人或经理可追加跟进。")
+        marker = f"[QIMEI-{ref.group(1)}]"
+        prior = session.scalar(select(CrmFollowUp.id).where(
+            CrmFollowUp.lead_id == lead.id, CrmFollowUp.content.startswith(marker)).limit(1).with_for_update())
+        if prior is not None:
+            raise ValidationFailed("该登记已有跟进，请核实原记录。")
+        after = {"lead_id": lead.id, "employee_id": actor.id, "follow_type": "other",
+                 "content": f"{marker} 学生主动登记升学咨询 · {country or '地区待定'} · {major}"}
+        labels = {"lead_id": "客户编号", "employee_id": "记录员工", "follow_type": "记录类型", "content": "咨询内容"}
+        return WritePlan(
+            action_id=self.action_id, module_name=self.module_name, target_table=self.target_table,
+            target_id=None, target_label=f"已有客户 #{lead.id} 的升学咨询",
+            before={}, after=after, changes=build_changes({}, after, labels),
+            summary=f"给客户 #{lead.id} 追加一条咨询，原负责人 #{lead.owner_employee_id} 和状态 {lead.status} 不变。",
+            risk_level="medium", action_type="db_write",
+            scope=[{"table": self.target_table, "target_id": f"new:{marker}",
+                    "purpose": f"仅插入一条咨询记录，关联既有客户 #{lead.id}，负责人 #{lead.owner_employee_id}，状态 {lead.status}"}],
+            metadata={"permission_check": f"员工 #{actor.id} 角色 {operator.operator_role} 已验证。"
+                      f"姓名和联系方式精确匹配唯一客户 #{lead.id}，跟进人 #{lead.owner_employee_id}，"
+                      f"原状态 {lead.status}，同一登记号无历史跟进。经理或负责人可追加。",
+                      "resolved_params": {"source_channel": "qimei_upsell", "registration": marker, **after},
+                      "locked_lead_id": lead.id, "prior_status": lead.status,
+                      "creator_is_owner": actor.id == lead.owner_employee_id},
+        )
+
+    def apply(self, session, plan, operator):
+        follow = CrmFollowUp(**plan.after)
+        session.add(follow)
+        session.flush()
+        return {"created": True, "lead_id": follow.lead_id,
+                "follow_up_id": follow.id, "employee_id": follow.employee_id}
+
+    def resolve_target_id(self, result):
+        return result["follow_up_id"]
+
+
 def build_default_registry() -> ActionRegistry:
     """构造 zenan_service 的写操作 Action 注册表（后续模块在此/各模块处注册）。"""
     from backend.zenan_service.services.dedupe_actions import CrmLeadMergeAction
@@ -942,6 +1020,9 @@ def build_default_registry() -> ActionRegistry:
     registry = ActionRegistry()
     registry.register(CrmLeadUpdateStatusAction())
     registry.register(CrmLeadCreateAction())
+    from backend.zenan_service.services.inquiry_progress import InquiryProgressAction
+    registry.register(CrmAppendInquiryAction())
+    registry.register(InquiryProgressAction())
     registry.register(CrmLeadUpsertFromReportAction())
     registry.register(CrmLeadMergeAction())
     registry.register(ProfileFieldUpdateAction())

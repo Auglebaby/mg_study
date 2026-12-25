@@ -54,6 +54,7 @@ def run_morning_greeting(db: Session, *, current: datetime | None = None) -> dic
             db,
             user_id=student.user_id,
             notification_type="morning_greeting",
+            occurrence=day.isoformat(),
             title="早安，今天也要元气满满",
             content=text,
             target_url="/qimei/?view=chat",
@@ -94,6 +95,7 @@ def run_class_reminder(db: Session, *, current: datetime | None = None) -> dict:
             db,
             user_id=student.user_id,
             notification_type="class_reminder",
+            occurrence=day.isoformat(),
             title=f"还有 10 分钟上课，记得打卡～（{settings.class_start_time}）",
             content=(
                 f"今天 {settings.class_start_time} 有课，还有 10 分钟。"

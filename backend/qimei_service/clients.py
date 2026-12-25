@@ -24,7 +24,8 @@ from sqlalchemy.orm import Session
 from config import settings
 from services.assistant_policy import local_only, public_prompt
 from exceptions import ApiError
-from models import StudentNotifyOutbox
+from models import StudentNotifyOutbox, SysUser
+from hashlib import sha256
 
 logger = logging.getLogger("qimei.clients")
 
@@ -41,18 +42,36 @@ def _post_json(url: str, payload: dict[str, Any]) -> dict[str, Any]:
         headers={"Content-Type": "application/json; charset=utf-8"},
         method="POST",
     )
-    if settings.wenhao_notify_key and url == settings.wenhao_base_url.rstrip("/") + "/api/wenhao/notify/send":
+    audit = url == settings.junjie_base_url.rstrip("/") + "/api/junjie/audit/check"
+    notify = url == settings.wenhao_base_url.rstrip("/") + "/api/wenhao/notify/send"
+    if audit or (notify and settings.wenhao_notify_key):
         endpoint = urlsplit(url)
         if (endpoint.username is not None or endpoint.password is not None or not endpoint.hostname
                 or endpoint.query or endpoint.fragment or endpoint.scheme not in ("http", "https")
                 or (endpoint.scheme == "http" and endpoint.hostname not in ("localhost", "127.0.0.1", "::1"))):
-            raise ValueError("通知凭据只允许用于本机或 HTTPS 通知地址")
-        req.add_unredirected_header("X-Service-Key", settings.wenhao_notify_key)
+            raise ValueError("服务凭据只允许用于本机或 HTTPS 服务地址")
+        if audit:
+            if not settings.audit_service_token:
+                raise ValueError("未配置审计服务调用凭证")
+            req.add_unredirected_header("X-Audit-Token", settings.audit_service_token)
+        else:
+            req.add_unredirected_header("X-Service-Key", settings.wenhao_notify_key)
     try:
-        with urlrequest.urlopen(req, timeout=settings.http_timeout) as resp:
+        timeout = max(settings.http_timeout, 35) if audit and payload.get("target_table") == "student_upsell_lead" else settings.http_timeout
+        with urlrequest.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             return json.loads(raw) if raw else {}
     except urlerror.HTTPError as exc:
+        if audit and exc.code == 403 and exc.filename == url:
+            # M0-04 以 HTTP 403 携带待复核和拒绝决定。错误响应绝不能放行。
+            try:
+                blocked = json.loads(exc.read(65536))
+                data = _receipt(blocked, expected_code=4003)
+                if data.get("audit_status") in ("pending", "rejected") and _valid_id(data.get("audit_log_id")):
+                    return blocked
+            except (ValueError, OSError, TypeError):
+                pass
+            raise RuntimeError("审计拒绝响应缺少有效决定") from exc
         detail = ""
         try:
             detail = exc.read().decode("utf-8", errors="replace")[:300]
@@ -242,17 +261,19 @@ def deepseek_chat(
     temperature: float = 0.6,
     trusted_context: bool = False,
     private_query: bool = False,
+    current_question: bool = False,
 ) -> dict[str, Any]:
     """调用 DeepSeek 对话接口。
 
     仅用于学生提问经业务数据库/知识库无法回答、且与常见问题不相关时的兜底回答。
     未启用、未配置 API Key 或调用失败时返回 ok=False，由调用方降级为原有规则/模板回复。
 
+    current_question 仅放行由聊天服务核对过的本轮问题，不允许携带历史或系统背景。
     trusted_context/private_query 只能由内部兜底编排显式传入，并且都要求
     settings.memory_external_enabled=true（隐私策略批准后的受控路径）：
     - trusted_context：允许发送经 memory_service 脱敏装配的系统背景资料；
     - private_query：允许发送非公共白名单的学生兜底问题（同样先脱敏）。
-    未传这两个参数时保持旧的公共问法白名单边界。
+    未显式授权当前问题或私有问题时，保持原有公共问法白名单边界。
     """
     model_name = model or settings.deepseek_model
     last = messages[-1] if messages and messages[-1].get("role") == "user" else None
@@ -261,6 +282,8 @@ def deepseek_chat(
     prompt: str | None = None
     if public:
         prompt = public
+    elif current_question and settings.current_question_only and not local_only(raw_user):
+        prompt = _sanitize_external_text(raw_user, 2000)
     elif private_query and settings.memory_external_enabled and not local_only(raw_user):
         prompt = _sanitize_external_text(raw_user, 2000)
     if settings.mock_base_services or not settings.public_model_enabled or not prompt or not settings.deepseek_enabled:
@@ -383,6 +406,42 @@ def _notification_status(data: dict[str, Any]) -> str:
     return "unknown"
 
 
+# Dify 运行记录仅保留办事提示。文书标题、修改说明、报名备注与答复原文留在业务端。
+_M008_MESSAGES = {
+    "exam_application_created": ("考试申请已登记", "请登录查看申请进度和负责人通知状态，正式报名以考点为准。"),
+    "document_pending": ("新文书待确认", "请登录查看最新文书并确认或退回修改。"),
+    "document_pending_guardian": ("文书待家长确认", "学生已确认文书，请登录查看并确认或退回修改。"),
+    "knowledge_gap_answer": ("老师回复了你的问题", "你的待确认问题有新回复，请登录查看。"),
+}
+
+
+_WECOM_NOTICES = {
+    "silence_recall": ("最近还好吗？", "如果需要帮助，随时可以联系学生助手。"),
+    "silence_followup": ("近况问候", "方便时可以回复近况，告诉我们需要哪些帮助。"),
+    "morning_greeting": ("早上好", "新的一天，记得查看今天的安排。"),
+    "class_reminder": ("上课提醒", "课程即将开始，请留意上课时间。"),
+    "custom_reminder": ("提醒时间到了", "你设置的提醒已到时间，请打开学业考务查看。"),
+    "task_reminder": ("服务任务提醒", "请打开申请中心查看待处理任务。"),
+    "deadline_reminder": ("学业截止提醒", "请打开学业考务查看即将截止的事项。"),
+    "progress_update": ("申请进度已更新", "请打开进度追踪查看最新信息。"),
+}
+
+
+def _previous_m008(db: Session, body: dict[str, Any], key: str) -> dict[str, Any] | None:
+    # 只复用本地真实发送记录。并发请求和事务回滚后的重放由中心按同一键去重。
+    previous = db.scalar(select(StudentNotifyOutbox).filter_by(
+        user_id=body["user_id"], notification_type=body["notification_type"], is_mock=0,
+        related_type=body["related_type"], related_id=body["related_id"],
+    ).where(StudentNotifyOutbox.response.contains(
+        f'"idempotency_key": "{key}"', autoescape=True
+    )).order_by(StudentNotifyOutbox.id.desc()).limit(1))
+    if previous is None:
+        return None
+    receipt = json.loads(previous.response)
+    return {**receipt, "send_status": previous.status, "outbox_id": previous.id,
+            "duplicate": True, "is_mock": False}
+
+
 def notify_send(
     db: Session,
     *,
@@ -396,6 +455,9 @@ def notify_send(
     related_id: int | None = None,
     track_acceptance: bool = False,
     urgent: bool = False,
+    exam_handover: bool = False,
+    answer_revision: str | None = None,
+    occurrence: str | None = None,
 ) -> dict[str, Any]:
     from services.student_events import link
     target_url = link(db, target_url, related_type, notification_type, related_id)
@@ -411,6 +473,12 @@ def notify_send(
         "related_id": related_id,
     }
     mock = settings.mock_base_services
+    via_m008 = notification_type in _M008_MESSAGES or (
+        exam_handover and notification_type == "human_handover" and not urgent
+    )
+    event_key = None
+    channel_status = {}
+    channel_logs = {}
     status, retries, log_id = "unknown", 0, None
     if mock:
         _mock_log("wenhao", "notify/send", {"type": notification_type})
@@ -427,18 +495,64 @@ def notify_send(
                 request_body["notification_type"] = "psych_alert"
             elif notification_type == "refund_alert":
                 request_body["priority"] = "high"
-            if related_type == "student_human_handover" and related_id:
-                request_body["idempotency_key"] = f"qimei:{notification_type}:{related_id}:{user_id}"
-            data = _receipt(_post_json(settings.wenhao_base_url.rstrip("/") + "/api/wenhao/notify/send", request_body))
+            periodic = notification_type in _WECOM_NOTICES and bool(occurrence)
+            if (settings.wecom_push_enabled and not urgent and (via_m008 or periodic)
+                    and channels == ["system"]):
+                account = db.get(SysUser, user_id, populate_existing=True)
+                if account and account.status == "normal" and account.wecom_userid:
+                    channels = ["system", "wecom"]
+                    body["channels"] = request_body["channels"] = channels
+                    via_m008 = True
+                    if periodic:
+                        request_body["title"], request_body["content"] = _WECOM_NOTICES[notification_type]
+            if via_m008:
+                from services.workflow_service import send_notification
+
+                if not _valid_id(related_id) or not _valid_id(user_id):
+                    raise ValueError("M0-08 缺少有效的业务记录或接收人")
+                key = f"qimei:{notification_type}:{related_id}:{user_id}"
+                if notification_type == "knowledge_gap_answer" and answer_revision:
+                    key += f":{answer_revision}"
+                if periodic:
+                    key += ":" + sha256(occurrence.encode()).hexdigest()[:24]
+                previous = _previous_m008(db, body, key)
+                if previous is not None:
+                    return previous
+                if not settings.m008_base_url or not settings.m008_api_key:
+                    logger.warning("M0-08 未配置，未发起通知")
+                    # 未调用 Dify，不保存事件键，允许修复配置后重试。
+                    status = "failed"
+                    raise ValueError("M0-08 未配置")
+                event_key = key
+                request_body["idempotency_key"] = key
+                if notification_type in _M008_MESSAGES:
+                    request_body["title"], request_body["content"] = _M008_MESSAGES[notification_type]
+                data = _receipt({"code": 0, "data": send_notification(request_body)})
+            else:
+                if related_type == "student_human_handover" and related_id:
+                    request_body["idempotency_key"] = f"qimei:{notification_type}:{related_id}:{user_id}"
+                data = _receipt(_post_json(settings.wenhao_base_url.rstrip("/") + "/api/wenhao/notify/send", request_body))
             if "deliveries" in data:
                 deliveries = data["deliveries"]
+                multi = via_m008 and channels == ["system", "wecom"]
                 if (not isinstance(deliveries, list) or len(deliveries) != len(set(channels))
                         or not all(isinstance(d, dict) and d.get("mock") is False
-                                   and _valid_id(d.get("log_id")) and d.get("send_status") == data.get("send_status")
+                                   and _valid_id(d.get("log_id"))
+                                   and (multi or d.get("send_status") == data.get("send_status"))
                                    for d in deliveries)
                         or {d.get("channel") for d in deliveries} != set(channels)
                         or data.get("log_id") != deliveries[0]["log_id"]):
                     raise ValueError("通知中心渠道回执不一致")
+                if multi:
+                    states = {d["send_status"] for d in deliveries}
+                    expected = "partial" if len(states) > 1 else next(iter(states))
+                    if (expected != data.get("send_status") or not states <= {"pending", "sent", "failed"}
+                            or len({d["log_id"] for d in deliveries}) != 2):
+                        raise ValueError("分渠道状态或编号异常")
+                    channel_status = {d["channel"]: d["send_status"] for d in deliveries}
+                    channel_logs = {d["channel"]: d["log_id"] for d in deliveries}
+                    # 原调度任务以站内结果推进。企微由中心独立重试，不能重放整条消息。
+                    data = {**data, "send_status": channel_status["system"], "log_id": channel_logs["system"]}
                 if data.get("send_status") == "pending":
                     data = {**data, "send_status": "accepted"}
             count = data.get("retry_count")
@@ -462,7 +576,7 @@ def notify_send(
                     and cause.filename == settings.wenhao_base_url.rstrip("/") + "/api/wenhao/notify/send"):
                 status = "not_accepted"
                 logger.warning("站内通知未受理，请核对通知服务凭据")
-            else:
+            elif status != "failed":
                 logger.warning("通知结果待核实 (%s)", type(exc).__name__)
 
     if status == "sent" and not mock:
@@ -477,48 +591,10 @@ def notify_send(
                         "outbox_id": previous.id, "duplicate": True, "is_mock": False}
             status = "unknown"
     receipt = {"log_id": log_id, "send_status": status, "retry_count": retries, "is_mock": mock}
+    if event_key:
+        receipt["idempotency_key"] = event_key
+    if channel_status:
+        receipt.update(channel_status=channel_status, channel_logs=channel_logs)
     row = _record_outbox(db, **body, status=status, is_mock=mock,
                          response="[MOCK] 本地已记录，未真实发送" if mock else json.dumps(receipt))
     return {**receipt, "outbox_id": row.id}
-
-
-# ------------------------------------------------------------
-# 泽南 CRM 线索推送（等待 zenan 提供 API，未提供前不真正写入 crm_lead）
-# ------------------------------------------------------------
-def push_lead_to_zenan(lead_payload: dict[str, Any]) -> dict[str, Any]:
-    path = settings.zenan_lead_push_path or "/api/zenan/crm/lead"
-    base = settings.zenan_base_url.rstrip("/")
-    if settings.mock_base_services:
-        _mock_log("zenan", "crm/lead/push", {"note": "Mock 模式，等待 zenan 提供接口"})
-        return {
-            "success": False,
-            "status": "waiting_api",
-            "zenan_lead_id": None,
-            "message": "zenan CRM 线索接口尚未提供（Mock 模式），线索已保留在齐镁本地台账，待接口提供后推送。",
-        }
-    if not base:
-        _mock_log("zenan", "crm/lead/push", {"note": "未配置 ZENAN_BASE_URL"})
-        return {
-            "success": False,
-            "status": "waiting_api",
-            "zenan_lead_id": None,
-            "message": "zenan CRM 线索接口尚未提供/未配置，线索已保留在齐镁本地台账，待接口提供后推送。",
-        }
-    try:
-        result = _post_json(base + path, lead_payload)
-        data = _receipt(result)
-        if data.get("success") is False:
-            return {"success": False, "status": "push_failed", "zenan_lead_id": None,
-                    "message": "CRM 未接受线索，已保留待处理。"}
-        lead_id = data.get("lead_id")
-        if "local_lead_id" in data and (not _valid_id(data["local_lead_id"])
-                                        or data["local_lead_id"] != lead_payload.get("local_lead_id")):
-            raise ValueError("CRM 回执对象不匹配")
-        if (data.get("success") is not True or not _valid_id(lead_id)
-                or data.get("status", "pushed") not in ("pushed", "success")):
-            raise ValueError("CRM 回执不完整或冲突")
-        return {"success": True, "status": "pushed", "zenan_lead_id": lead_id, "message": "已推送"}
-    except Exception as exc:
-        logger.warning("CRM 未确认接收 (%s)", type(exc).__name__)
-        return {"success": False, "status": "push_unknown", "zenan_lead_id": None,
-                "message": "CRM 结果待核实，线索已保留，请先核对再处理。"}

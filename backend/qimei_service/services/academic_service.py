@@ -821,6 +821,7 @@ def scan_custom_reminders(db: Session, *, current: datetime | None = None) -> di
             db,
             user_id=student.user_id,
             notification_type="custom_reminder",
+            occurrence=r.remind_at.isoformat(),
             title=f"⏰ 提醒：{r.title}",
             content=f"你设置的提醒已到时间：{r.title}。记得按时完成，需要帮助随时叫齐镁助手。",
             target_url="/qimei/?view=academic",

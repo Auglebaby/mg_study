@@ -1,6 +1,6 @@
 /* 仅在管家挂载期间替代官网页眉，保留原站的书页标记和学院版画。 */
-body:has(.butler) > header { display: none }
-body:has(.butler) main.wrap { width: 100% }
+body:has(#center > .butler) > header { display: none }
+body:has(#center > .butler) main.wrap { width: 100% }
 .butler {
   --sheet: #faf8f2;
   --rule: #d5ded7;
@@ -160,31 +160,31 @@ body:has(.butler) main.wrap { width: 100% }
 .bt-tabs { margin-bottom: 15px; gap: 0 }
 .bt-entry { border-block-start: 1px solid var(--rule); padding-block: 6px }
 .bt-danger { display: flex; margin-top: 16px }
-body:has(.butler) :is(.owl-greeting,.owl-menu[inert]) { display: none }
-body:has(.butler) .owl-dock {
+body:has(#center > .butler) :is(.owl-greeting,.owl-menu[inert]) { display: none }
+body:has(#center > .butler) .owl-dock {
   --owl-size: 54px;
   inset: auto 10px max(2px, env(safe-area-inset-bottom)) auto !important;
 }
 /* 与雪鸮相邻展开，限制在隐私说明所在行，避开输入控件。 */
-body:has(.butler) .owl-menu:not([inert]) {
+body:has(#center > .butler) .owl-menu:not([inert]) {
   position: absolute; inset: auto 100% 0 auto; display: flex; gap: 4px;
   background: #fff; padding: 2px; max-width: calc(100vw - 70px); overflow-x: auto; scrollbar-width: none;
 }
-body:has(.butler) .owl-menu:not([inert]) .owl-slot {
+body:has(#center > .butler) .owl-menu:not([inert]) .owl-slot {
   position: relative; inset: auto !important; translate: none; flex: none; width: 44px; height: 44px;
 }
-body:has(.butler) .owl-menu button { translate: none; transition: opacity .18s }
-body:has(.butler) .owl-menu::before, body:has(.butler) .owl-menu::after,
-body:has(.butler) .owl-note::after, body:has(.butler) .owl-note span { display: none }
-body:has(.butler) .owl-dock #owl { cursor: pointer }
-body:has(.butler) .owl-note {
+body:has(#center > .butler) .owl-menu button { translate: none; transition: opacity .18s }
+body:has(#center > .butler) .owl-menu::before, body:has(#center > .butler) .owl-menu::after,
+body:has(#center > .butler) .owl-note::after, body:has(#center > .butler) .owl-note span { display: none }
+body:has(#center > .butler) .owl-dock #owl { cursor: pointer }
+body:has(#center > .butler) .owl-note {
   position: absolute; inset: 0 !important; display: grid; place-items: center; text-align: center;
   max-width: none !important; width: 44px; padding: 4px 7px; transform: none; border-radius: 9px;
   background: var(--brick); color: #fff; box-shadow: none;
 }
-body:has(.butler) .owl-note strong { font: 13px/1.3 "Microsoft YaHei",sans-serif }
+body:has(#center > .butler) .owl-note strong { font: 13px/1.3 "Microsoft YaHei",sans-serif }
 @media (max-width: 1250px) {
-  body:has(.butler) .owl-dock { --owl-size: 46px }
+  body:has(#center > .butler) .owl-dock { --owl-size: 46px }
   .bt-composer > small { margin-inline: 50px }
 }
 @media (max-width: 760px) {
@@ -228,4 +228,67 @@ body:has(.butler) .owl-note strong { font: 13px/1.3 "Microsoft YaHei",sans-serif
 }
 @keyframes bt-enter { from { opacity: 0; transform: translateY(4px) } }
 @keyframes bt-pulse { to { opacity: .45; transform: scaleY(.3) } }
+
+/* 学生中心直接复用全屏对话，不改变底层业务页面的布局。 */
+dialog.bt-float {
+  position: fixed; inset: 0 0 0 auto; margin: auto 18px auto auto;
+  width: min(462px, 100vw); height: min(736px, calc(100dvh - 36px));
+  max-width: 100vw; max-height: 100dvh; padding: 0; overflow: hidden;
+  border: 1px solid #d5ded7; border-radius: 20px; color: #193f34;
+  box-shadow: 0 18px 68px #102c2533;
+}
+.bt-float::backdrop { background: #092f282b }
+body:has(.bt-float[open]) { overflow: hidden }
+body:has(.bt-float[open]) .owl-dock { visibility: hidden }
+.bt-float > .butler { height: 100% }
+.bt-float .bt-top { padding: 9px 12px 9px 18px; background: var(--sheet); gap: 8px }
+.bt-float .bt-top strong { display: block; font-size: 17px }
+.bt-float .bt-top > svg { display: block; width: 24px; height: 24px }
+.bt-float .bt-top a { margin: 0; padding: 12px 6px }
+.bt-float .bt-top :is(a,button) { font-size: 14px }
+.bt-float .bt-welcome { padding: 18px }
+.bt-float .bt-welcome img { width: min(180px, 24dvh); margin-bottom: 18px }
+.bt-float .bt-welcome h1 { font-size: 25px }
+.bt-float .bt-welcome p { margin-top: 10px; font-size: 14px; max-width: 310px }
+.bt-float .bt-chips { gap: 6px }
+.bt-float .bt-chips button { padding-inline: 9px; font-size: 13px }
+.bt-float .bt-chips svg { display: none }
+.bt-float .bt-feed:not(:empty) { padding-inline: 0 }
+.bt-float .bt-box { padding: 8px 9px 8px 14px; align-items: center }
+.bt-float .bt-box textarea { grid-area: 1 / 1; min-height: 25px; font-size: 16px }
+.bt-float .bt-speech:empty { display: none }
+.bt-float .bt-speech:not(:empty) { grid-column: 1/-1; grid-row: 2 }
+.bt-float .bt-box .bt-mic { grid-area: 1 / 2 }
+.bt-float .bt-box .bt-send { grid-area: 1 / 3 }
+.bt-float .bt-composer small { font-size: 12px; min-height: 20px }
+@media (max-width: 540px) {
+  dialog.bt-float { width: 100%; height: 100dvh; margin: 0; border: 0; border-radius: 0 }
+  .bt-float .bt-top { padding-top: max(8px, env(safe-area-inset-top)) }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .bt-float[open] { animation: bt-enter .18s ease-out }
+}
+
+/* 手机独立管家页把快捷菜单停在标题栏正中，给输入区和隐私提示留出整行。 */
+@media (max-width: 900px) {
+  body:has(#center > .butler) .owl-dock {
+    --owl-size: 44px;
+    inset: 5px auto auto calc(50% - 22px) !important;
+  }
+  body:has(#center > .butler) .owl-menu:not([inert]) {
+    inset: calc(100% + 5px) auto auto 50%;
+    translate: -50% 0; max-width: calc(100vw - 16px);
+    border-radius: 12px; box-shadow: 0 6px 24px #153b2e26;
+  }
+  #center > .butler .bt-top { min-height: 55px; padding: 5px 8px; gap: 4px; font-size: 14px }
+  #center > .butler .bt-top :is(strong,svg:not(button svg)) { display: none }
+  #center > .butler .bt-top a { margin-right: auto }
+  #center > .butler .bt-top select { max-width: calc(50vw - 103px); min-width: 0; padding-inline: 3px }
+  #center > .butler .bt-top button:last-child { padding-inline: 4px }
+  #center > .butler .bt-composer > small { margin-inline: 0 }
+}
+@media (max-width: 360px) {
+  #center > .butler .bt-top { padding-inline: 4px; gap: 2px; font-size: 13px }
+  #center > .butler .bt-top button:first-child { width: 36px }
+}
 
