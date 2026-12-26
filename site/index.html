@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- impeccable-disable cream-palette -- 学院年鉴指定暖宣纸底色。 -->
+  <title>镁学 · 学院年鉴 | 留学服务机构全链路 AI 智能系统</title>
+  <meta name="description" content="从咨询到海外学习，了解镁学的六个业务服务、写入审计与角色授权，体验五种角色的离线工作台。">
+  <link rel="icon" href="./assets/book.svg">
+  <link rel="stylesheet" href="./styles.css">
+  <script defer src="./app.js"></script>
+</head>
+<body id="top">
+  <a class="skip" href="#main">跳至正文</a>
+  <header class="mast">
+    <div class="wrap bar">
+      <a class="brand" href="./"><img src="./assets/book.svg" width="36" height="36" alt="">Mg 镁学</a>
+      <nav id="menu" aria-label="年鉴目录">
+        <a href="#highlights">核心亮点</a><a href="#architecture">架构链路</a>
+        <a href="#modules">模块全景</a><a href="#gallery">界面预览</a><a href="#deploy">快速部署</a>
+      </nav>
+      <a class="btn solid" href="./demo/">交互 Demo <span class="arrow up"></span></a>
+      <button id="toggle" aria-expanded="false" aria-controls="menu" aria-label="目录"><span></span></button>
+    </div>
+  </header>
+  <main id="main">
+    <div class="wrap">
+      <div class="cover">
+        <div class="intro">
+          <h1><span class="name"><b>Mg</b> 镁学<span class="seal">学院<br>年鉴</span></span>
+            留学服务机构全链路 AI 智能系统</h1>
+          <p>从首次咨询到海外学习，串联学生、监护人与服务团队。<br>每一步申请有迹可循，每一次授权由学生掌握。</p>
+          <div class="actions">
+            <a class="btn solid" href="./demo/">在线体验 Demo <span class="arrow"></span></a>
+            <a class="btn" href="./arch/">交互式架构浏览器 <span class="arrow up"></span></a>
+            <a class="textlink" href="#deploy">查看部署指南 <span class="arrow down"></span></a>
+          </div>
+        </div>
+        <figure class="plate">
+          <img src="./assets/campus.png" width="1536" height="1024" fetchpriority="high" alt="墨绿版画，河畔的学院穹顶、石桥与小舟">
+          <figcaption><i>Mg Study</i><span></span>学院年鉴 &nbsp; / &nbsp; 2026</figcaption>
+        </figure>
+      </div>
+      <dl class="stats">
+        <div><dt>业务微服务</dt><dd>6</dd></div>
+        <div><dt>逻辑关联表</dt><dd>136</dd></div>
+        <div><dt>Dify 工作流配置</dt><dd>33</dd></div>
+        <div><dt>自动化测试用例</dt><dd>1,710<sup>+</sup></dd></div>
+      </dl>
+      <p class="note">统计口径：33 份 YAML 含 Chatflow 与兼容配置。后端收集 1,548 项，前端实测通过 162 项。</p>
+      <section id="highlights" class="chapter split">
+        <div><h2>核心亮点</h2><p>留学服务中，最容易遗漏的往往是交接时的那一步。</p></div>
+        <dl class="pairs">
+          <div><dt>咨询时同时问费用和报名</dt><dd>先解答主问题，保留报名意图，待用户确认后接续办理。</dd></div>
+          <div><dt>申请材料在多个群聊里流转</dt><dd>把文书版本、补件任务和费用放在同一条申请时间线上。学生按事项授权，家长只看到已开放的内容。</dd></div>
+          <div><dt>审批结束，学生却没收到结果</dt><dd>审批变更和通知任务一同交给数据库。通知中心跟踪回执，失败后重试，避免重复发送。</dd></div>
+        </dl>
+      </section>
+    </div>
+    <section class="ink" id="architecture">
+      <div class="wrap chapter">
+        <div class="section-head"><h2>架构链路</h2><a class="btn" href="./arch/#chains">逐步查看业务链路 <span class="arrow up"></span></a></div>
+        <p>以一次 AI 辅助请假审批为例</p>
+        <ol class="flow">
+          <li><h3>识别请求</h3>Dify 编排对话，FastAPI 复核身份和记录归属。客户端只创建有权限的 DOM 元素。</li>
+          <li><h3>核对预览</h3>老师查看请假时段与审批意见，显性二次确认。内容变动后需要重新预览。</li>
+          <li><h3>独立审计</h3>写库前由独立模型审核并记录审计日志。只有明确批准且版本一致，服务才执行变更。</li>
+          <li><h3>送达回执</h3>业务提交后，统一通知中心按渠道投递。学生可查审批结果，老师可跟踪处理状态。</li>
+        </ol>
+        <p class="privacy">双不可见原则　客户与普通销售看不到原始研判评分和负向标签。心理预警只向获授权的负责人员开放。</p>
+      </div>
+    </section>
+    <div class="wrap">
+      <section id="modules" class="chapter split">
+        <div><h2>模块全景</h2><p>统一网关 <code>gateway :8000</code> 按业务域分发请求。六个服务通过应用逻辑维护数据关联，数据库不设物理外键。</p>
+          <a class="textlink" href="./arch/">浏览交互式拓扑 <span class="arrow"></span></a></div>
+        <ul class="services">
+          <li><h3>身份与综管</h3><code>junqin_service :8001</code><p>统一鉴权、微信接入、学生管理、请假与投诉</p></li>
+          <li><h3>客户研判</h3><code>zenan_service :8002</code><p>意向分析、产品匹配、线索认领与 CRM</p></li>
+          <li><h3>智能客服</h3><code>lvqing_service :8003</code><p>多意图问答、模型降级、推荐报名与转人工</p></li>
+          <li><h3>通知与质检</h3><code>wenhao_service :8004</code><p>知识检索、渠道接待、服务质检与待办催办</p></li>
+          <li><h3>审计与报告</h3><code>junjie_service :8005</code><p>独立审计、AI 日志、组织管理与智能报告</p></li>
+          <li><h3>学业与关怀</h3><code>qimei_service :8006</code><p>学业考务、申请进度、生活支持与风险预警</p></li>
+        </ul>
+      </section>
+      <section class="chapter" id="gallery">
+        <div class="section-head"><h2>界面预览</h2><p>镁学 AI 留学管家 · 选择截图放大查看</p></div>
+        <div class="plates">
+          <button><img loading="lazy" src="./assets/screenshots/01_welcome.png" width="1440" height="900" alt="中文对话首页的进度、关怀与学业快捷入口">咨询首页 <span class="arrow up"></span></button>
+          <button><img loading="lazy" src="./assets/screenshots/05_language_switch.png" width="1440" height="900" alt="保留输入草稿的英文界面和语言选择菜单">多语言切换 <span class="arrow up"></span></button>
+        </div>
+      </section>
+      <section class="chapter split" id="deploy">
+        <div><h2>快速部署</h2><p>只看展示站？在仓库根目录使用 Python 3.11 运行以下命令，再用浏览器打开本机 8080 端口。</p>
+          <code class="command">python site/build.py --out _site<br>python -m http.server 8080 --bind localhost --directory _site</code>
+        </div>
+        <div>
+          <h3>在本机启动业务系统</h3>
+          <ol class="steps">
+            <li><strong>准备独立环境</strong>按根目录 README 为六个服务分别安装依赖。从模板创建本地 .env，设置数据库连接和签名密钥。</li>
+            <li><strong>初始化空数据库</strong>用 Docker Compose 启动 MySQL 8.0，按 README 顺序导入基础表、种子和迁移，核对共 136 张表。不要对现有库重复初始化。</li>
+            <li><strong>启动服务并检查上游</strong>在 PowerShell 执行本地模拟启动命令。检查网关健康响应中六个上游均为 true。
+              <code class="command">./backend/junqin_service/scripts/start_all_services.ps1 -Action start -Mock -NoQuickLogin -NoCvm -NoDifyTunnel -GatewayHost localhost</code>
+            </li>
+          </ol>
+          <details><summary>上线前安全检查 · 可选 CVM 反代</summary>
+            <ul>
+              <li>轮换示例密钥，关闭快捷登录和模拟服务，按应用配置 Dify 凭据。</li>
+              <li>检查行级权限、联系方式掩码、独立模型审计和二次确认，验证拒绝写入的情形。</li>
+              <li>如需企微反代，用 CVM_SSH_TARGET 指定 SSH 别名，WECOM_PUBLIC_URL 指向自有 HTTPS 域名。保持 PUBLIC_WEB_MODE 为 0，仅开放必要路径，核对隧道端口和代理凭据。</li>
+              <li>Pages 仅发布静态构建目录，禁止上传环境文件、数据库脚本和内部资料。</li>
+            </ul>
+          </details>
+        </div>
+      </section>
+    </div>
+  </main>
+  <footer class="wrap"><small>Copyright (c) 2026 Mg Study Project Team. All rights reserved.</small><a href="#top">返回顶部 ↑</a></footer>
+  <dialog id="lightbox" aria-labelledby="caption">
+    <div><strong id="caption"></strong><button class="btn" autofocus>关闭</button></div>
+    <img src="./assets/screenshots/01_welcome.png" alt="">
+  </dialog>
+</body>
+</html>
