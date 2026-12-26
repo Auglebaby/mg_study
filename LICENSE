@@ -1,21 +1,47 @@
-MIT License
+Copyright (c) 2026 Mg Study Project Team. All rights reserved.
 
-Copyright (c) 2026 Mikuru Asahina
+English
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Mg Study Project Team owns the copyright in this software and its accompanying
+source code, documentation, configuration files, model workflows, and related
+assets (collectively, the "Software"). The Software is protected by copyright
+law and other applicable laws.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+Only authorized personnel may use the Software for internal study and
+evaluation. Without the prior written permission of Mg Study Project Team,
+no individual or organization may, in any form or by any means, copy,
+distribute, communicate to the public, publish, modify, create derivative
+works of, or sublicense the Software, in whole or in part, or use it for
+any commercial purpose. Commercial use includes, without limitation,
+commercial deployment, SaaS hosting, resale, and fee-based services.
+
+Third-party open-source components remain subject to their respective
+original licenses. This notice applies to versions from this change onward
+and does not revoke licenses lawfully obtained for earlier versions.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+IMPLIED, INCLUDING WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+PURPOSE, AND NON-INFRINGEMENT. TO THE FULLEST EXTENT PERMITTED BY APPLICABLE
+LAW, THE COPYRIGHT HOLDER AND CONTRIBUTORS SHALL NOT BE LIABLE FOR ANY CLAIM,
+DAMAGES, OR OTHER LIABILITY ARISING FROM OR IN CONNECTION WITH THE SOFTWARE
+OR ITS USE, WHETHER IN CONTRACT, TORT, OR OTHERWISE.
+
+中文
+
+版权所有 (c) 2026 Mg Study Project Team。保留所有权利。
+
+本软件及随附的源代码、文档、配置文件、模型工作流和相关资产（以下统称“本软件”）
+的著作权归 Mg Study Project Team 所有，受著作权法及其他适用法律保护。
+
+本软件仅供授权人员内部学习与评估使用。未经 Mg Study Project Team 事先书面许可，
+任何个人或组织均不得以任何形式或手段复制、分发、公开传播、发布、修改、演绎或转授
+本软件的全部或部分内容，也不得将其用于任何商业用途。商业用途包括但不限于商业部署、
+SaaS 托管、二次销售或收费服务。
+
+第三方开源组件仍受各自原始开源许可证约束。本声明自本次变更起适用于本版及后续版本，
+不追溯撤销已合法获得的旧版授权。
+
+本软件按“现状”（AS IS）提供，不附带任何明示或默示的担保，包括对适销性、特定用途
+适用性及不侵权的担保。在适用法律允许的最大范围内，版权方及贡献者对因本软件或其
+使用而产生或与之相关的任何索赔、损害或其他责任均不承担责任，无论其依据是合同、
+侵权行为还是其他事由。
