@@ -5,8 +5,14 @@
 ![MySQL](https://img.shields.io/badge/MySQL-8.0-4479A1)
 ![Dify](https://img.shields.io/badge/Dify-Workflow%20%2F%20Chatflow-155EEF)
 [![License: All Rights Reserved](https://img.shields.io/badge/License-All_Rights_Reserved-A23D2C.svg)](LICENSE)
+[![GitHub Pages](https://img.shields.io/badge/GitHub_Pages-Online_Showcase-123F36.svg)](https://icarus-h.github.io/mg_study/)
 
 Mg Study 把留学咨询、顾问跟进、在读服务和经营报告串在一起。访客可以边问学费边预约讲座，顾问可以核对线索来源后认领客户，学生可以跟踪申请进度，老师在同一工作台处理审批和待办。
+
+> **在线预览（GitHub Pages）**：
+> - 项目展示主页：[https://icarus-h.github.io/mg_study/](https://icarus-h.github.io/mg_study/)
+> - 交互式架构与 Dify 链路浏览器：[https://icarus-h.github.io/mg_study/arch/](https://icarus-h.github.io/mg_study/arch/)
+> - 免后端离线交互 Demo（五角色隐藏式 DOM + A3 授权联动）：[https://icarus-h.github.io/mg_study/demo/](https://icarus-h.github.io/mg_study/demo/)
 
 **首次运行**请从[快速启动](#start)开始。只看设计可直接阅读[系统架构](#architecture)和[写入时序](#write-flow)。接入已有服务请查阅[配置表](#configuration)与[文档索引](#references)。使用限制见[版权与许可声明](#license)。
 
@@ -139,7 +145,9 @@ sequenceDiagram
 ├── docs/                    协作指南、基础 SQL、模块功能使用说明
 ├── sql/                     基础脚本、增量 DDL 和可选测试数据
 ├── scripts/                 演示样例生成脚本
+├── site/                    GitHub Pages 静态展示站、离线 Demo 与构建脚本
 ├── tools/                   协作规则检查工具
+├── .github/workflows/       GitHub Pages 自动部署工作流（deploy-pages.yml）
 ├── .env.example             根环境模板
 ├── docker-compose.yml       本地 MySQL
 ├── AGENTS.md                编码与交付规范
