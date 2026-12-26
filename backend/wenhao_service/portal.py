@@ -1,6 +1,7 @@
 """Run the integrated portal from a read-only Git revision, without editing team files."""
 
 import argparse
+import os
 import subprocess
 from contextlib import contextmanager
 from io import BytesIO
@@ -18,7 +19,7 @@ TMP = Path(__file__).parent / "tmp"
 PATCH = Path(__file__).with_name("portal-workbench.patch")
 # All 20 portal assets matched the public site on 2026-12-22.
 BASE = "22f4b547e05cb51563c8a9a23fff19597d7dc4da"
-SITE = "http://121.4.80.136"
+SITE = os.getenv("PUBLIC_SITE_URL", "http://127.0.0.1:8000").rstrip("/")
 PAGES = ("portal", "workbench")
 
 
