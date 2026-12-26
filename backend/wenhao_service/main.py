@@ -13,10 +13,9 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from shared.auth_client import require_context
 from sqlalchemy import func, select
 from starlette.exceptions import HTTPException as StarletteError
-
-from shared.auth_client import require_context
 
 from .models import Delivery, History, Log, Setting, TaskInfo, Todo, now
 from .schemas.contracts import (
@@ -29,7 +28,7 @@ from .schemas.contracts import (
     Run,
     Template,
 )
-from .services.notifications import enqueue, mask, read_setting, receipt
+from .services.notifications import digest, enqueue, mask, read_setting, receipt
 from .services.reminders import LABELS, OPEN, change, register, scan
 from .store import Store
 
@@ -279,15 +278,39 @@ def create_app(store=None, schedule=True):
             task = db.get(Todo, id)
             if not task or not db.get(TaskInfo, id):
                 raise HTTPException(404, "待办不存在")
+            if task.status not in OPEN and (
+                req.status != task.status
+                or req.assignee_id not in (None, task.assignee_id)
+            ):
+                raise HTTPException(409, "待办已结束")
+            last, changes = db.execute(
+                select(func.max(History.id), func.count(History.id)).where(
+                    History.todo_id == id, History.action != "remind"
+                )
+            ).one()
+            version = digest(
+                id,
+                last,
+                task.status,
+                task.assignee_id,
+                req.status,
+                req.assignee_id or task.assignee_id,
+            )
             if not req.confirmed:
                 return ok(
                     {
                         "preview": True,
+                        "preview_version": version,
                         "previous": task.status,
                         "requested": req.status,
                         "assignee_id": req.assignee_id or task.assignee_id,
                     }
                 )
+            # 旧调用方仅可无版本地处理从未变更的初始任务。
+            if (
+                changes != 1 or req.preview_version is not None
+            ) and req.preview_version != version:
+                raise HTTPException(409, "待办已变更，请重新预览后确认")
             change(db, id, req, now())
             return ok({"id": id, "status": task.status})
 
@@ -321,6 +344,8 @@ def create_app(store=None, schedule=True):
 
     @app.get(PREFIX + "/todos")
     def todos(ctx=user, closed: bool = False, overdue: bool = False, offset: int = 0):
+        if closed and overdue:
+            raise HTTPException(422, "已结束和当前逾期不能同时筛选")
         with store.session() as db:
             q = (
                 select(Todo, TaskInfo)

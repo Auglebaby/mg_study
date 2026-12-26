@@ -1,19 +1,39 @@
 "use strict";
 let selected = "",
   revision = 0;
-token = sessionStorage.customerToken || "";
-guest = localStorage.qualityVisitor ||= crypto.randomUUID();
+const fromPortal = new URLSearchParams(location.search).get("from") === "portal";
+let draft = "";
+let reference = "";
+let faqId;
 const outcomes = { yes: "已解决", partial: "部分解决", no: "未解决" };
 async function init() {
+  token = sessionStorage.getItem(fromPortal ? "portal:session" : "customerToken") || "";
+  if (!token) guest = localStorage.qualityVisitor ||= wenhaoId();
+  if (fromPortal) {
+    const raw = sessionStorage.getItem("portal:consultation-draft");
+    sessionStorage.removeItem("portal:consultation-draft");
+    if (raw) {
+      let item;
+      try {
+        item = JSON.parse(raw) || {};
+      } catch {
+        item = {};
+      }
+      if (Number.isSafeInteger(item.id) && item.id > 0) faqId = item.id;
+      draft = String(item.question || "").slice(0, 512);
+      reference = String(item.answer || "").slice(0, 3800);
+    }
+  }
   demo = (await api("quality/context")).demo;
   root.innerHTML =
     '<main class="chat"><header>' +
-    brand("留学咨询") +
+    brand(fromPortal ? "镁学 · 留学咨询" : "留学咨询") +
     (demo ? '<span class="demo">模拟客服</span>' : "") +
     '<span class="spacer"></span><button id="login">' +
-    (token ? "退出账号" : "登录") +
+    (fromPortal ? "返回官网" : token ? "退出账号" : "登录") +
     '</button></header><div class="row bar"><select aria-label="历史会话" id="sessions"></select><button id="new">新咨询</button></div><div class="scroll" id="chat"></div><div id="composer"></div></main>';
   $("#login").onclick = () => {
+    if (fromPortal) return location.assign("/portal/#faq");
     if (token) {
       sessionStorage.removeItem("customerToken");
       location.reload();
@@ -39,6 +59,8 @@ async function init() {
   $("#new").onclick = () =>
     dialog(
       "新咨询",
+      (draft ? "<p><strong>" + esc(draft) + "</strong></p><p>官网答复 · " +
+        esc(reference) + "</p><p>开始咨询后可编辑问题，点击发送才会提交问题。</p>" : "") +
       '<label>如何称呼你？<input name="name" maxlength="48" required value="访客"></label><p>本次咨询将用于客服与质量复核，请勿填写敏感信息。</p>',
       async (f) => {
         const c = await api("chat-sessions", {
@@ -52,11 +74,22 @@ async function init() {
         });
         modal.close();
         await historyList(c.id);
+        const input = $("#composer textarea");
+        if (input && draft && selected === c.id) {
+          input.value = draft.slice(0, 4000);
+          if (faqId) {
+            input.dataset.faq = faqId;
+            input.dataset.question = input.value;
+          }
+          input.focus();
+          draft = "";
+        }
       },
       "开始咨询",
     );
   $("#sessions").onchange = (e) => read(e.target.value);
   await historyList();
+  if (draft) $("#new").click();
 }
 async function historyList(id) {
   const list = await api("chat-sessions");
@@ -115,7 +148,9 @@ async function read(id, poll = false) {
     $("#handoff").onclick = () => {
       if (!confirm("确认将本次会话转交人工客服？")) return;
       const input = $("#composer textarea");
-      input.value = (input.value.trim().slice(0, 3980) + "；请转人工").trim();
+      const message = input.value.trim();
+      if (message.length > 3994) return toast("请先发送当前问题，再转人工。");
+      input.value = message ? message + "；请转人工" : "请转人工";
       $("#composer form").requestSubmit($("#composer .primary"));
     };
     $("#close").onclick = () =>
@@ -128,16 +163,18 @@ async function read(id, poll = false) {
     $("#composer form").onsubmit = async (e) => {
       e.preventDefault();
       const input = $("textarea"),
-        b = e.submitter;
+        b = e.submitter || $("#composer .primary");
       b.disabled = true;
       try {
         const content = input.value.trim();
         if (!content) return;
         if (input.dataset.last !== content) {
-          input.dataset.event = crypto.randomUUID();
+          input.dataset.event = wenhaoId();
           input.dataset.last = content;
         }
-        await api("chat-sessions/" + id + "/messages", {
+        const query = content === input.dataset.question
+          ? "?portal_faq_id=" + input.dataset.faq : "";
+        await api("chat-sessions/" + id + "/messages" + query, {
           content,
           event_id: input.dataset.event,
         });
@@ -173,7 +210,12 @@ async function read(id, poll = false) {
         );
   }
 }
-init();
+init().catch(() => {
+  root.innerHTML = '<main class="chat"><section class="empty"><h2>咨询暂时不可用</h2>' +
+    '<p>请检查浏览器存储权限或返回官网重新登录。</p>' +
+    '<button class="primary">重新加载</button> <a href="/portal/">返回官网</a></section></main>';
+  $("main button").onclick = () => location.reload();
+});
 setInterval(() => {
   if (selected && !document.hidden && $("#close") && !modal.open)
     read(selected, true);

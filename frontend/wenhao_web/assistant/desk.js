@@ -141,7 +141,7 @@ async function displayDesk(kind, data, version) {
       try {
         const res = await api("reception/" + id + "/messages", "POST", {
           content: text,
-          event_id: crypto.randomUUID(),
+          event_id: wenhaoId(),
         });
         replyDraft[id] = "";
         await load();

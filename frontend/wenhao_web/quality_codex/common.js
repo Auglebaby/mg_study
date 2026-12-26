@@ -1,4 +1,5 @@
 "use strict";
+const fromWorkbench = new URLSearchParams(location.search).get("from") === "workbench";
 const $ = (s) => document.querySelector(s),
   root = $("#root"),
   modal = $("#dialog");
@@ -50,7 +51,7 @@ const options = (values, selected) =>
     .join("");
 const listOptions = (a, s) =>
   options(Object.fromEntries(a.map((x) => [x, x])), s);
-let token = sessionStorage.whToken || "",
+let token = sessionStorage.getItem(fromWorkbench ? "workbench:session" : "whToken") || "",
   guest = "",
   demo = false,
   timer;

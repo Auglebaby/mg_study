@@ -1,0 +1,151 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>文浩｜项目问题与解决清单</title><style>*{box-sizing:border-box}body{margin:0;color:#193b3e;background:#f6f9f8;font:16px/1.75 "Microsoft YaHei","PingFang SC",sans-serif}header{background:#103b40;color:white}main,.inner{width:min(1100px,91vw);margin:auto}.inner{padding:27px 0 34px}.top,.tools,.actions,.counts{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}h1,h2,p{margin:0}h1{font-size:clamp(28px,4vw,44px);line-height:1.35;margin:31px 0 12px;letter-spacing:-.04em}header p{color:#cce5df;max-width:850px}.top{color:#a6efd3;font-size:14px}.top a{color:white;text-underline-offset:4px}button,select,input{color:inherit;font:inherit;border-radius:6px;background:white;border:1px solid #bcd0ca;padding:7px 12px;min-width:0}button,select,summary,label{cursor:pointer}button:hover{background:#e1f2ec}button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #c8872b;outline-offset:3px}.tools{margin:27px 0 12px}.tools input{flex:auto;min-width:200px}.tools button{color:#fff;background:#116956;border-color:#116956}.counts{color:#465f60;font-size:14px}.actions{gap:10px}.actions button{font-size:14px;padding:5px 10px}input[type=checkbox]{vertical-align:-2px;accent-color:#08725f;width:16px;height:16px}.heads{font-size:23px;margin:33px 0 14px;line-height:1.4}details{background:white;border-bottom:1px solid #dce6e2;scroll-margin-top:20px}summary{list-style:none;display:grid;grid-template-columns:44px 90px 1fr auto 18px;align-items:center;padding:16px 20px;gap:12px}summary::-webkit-details-marker{display:none}summary:after{content:"+";font:24px Arial;color:#347268}details[open] summary:after{content:"−"}details[open] summary{background:#e0f1ea}summary b{font:600 15px Arial;color:#116756}summary strong{font-size:17px;line-height:1.55}summary small{color:#516a6b}summary em{font-size:13px;color:#485e66;font-style:normal;font-weight:bold}.P1{color:#ad371e}.P2{color:#936019}.done summary b:after{content:" ✓"}.details{padding:19px 30px 22px 76px;overflow-wrap:anywhere}.text{display:grid;grid-template-columns:78px 1fr;gap:9px 14px}.text span{font-weight:bold;color:#116555}.text p{max-width:820px}.actions.end{margin-top:18px;border-top:1px solid #e0eae7;padding-top:13px;font-size:14px;color:#496565}.end label{white-space:nowrap}.sample{background:#f0f6f5;margin:16px 0 0 92px;padding:14px 18px}.sample .actions{font-size:13px;color:#385f5a}pre{white-space:pre-wrap;font:15px/1.7 Consolas,"Microsoft YaHei",sans-serif;margin:10px 0 0;overflow-wrap:anywhere}footer{padding:27px 0 50px;color:#506866;font-size:14px;overflow-wrap:anywhere}footer a{color:#07594b}.empty{padding:22px 0}#note{font-size:13px;color:#486660;margin-top:9px}#msg{position:fixed;bottom:28px;left:50%;transform:translateX(-50%);color:white;background:#143f41;padding:8px 16px;border-radius:6px;font-size:14px}#msg:empty{display:none}.top a:hover{text-decoration-thickness:2px}
+@media(max-width:770px){.tools{gap:8px}.tools input{flex-basis:100%}.tools select{flex:auto}.tools>*{font-size:14px;padding:8px}.inner{padding:20px 0 25px}.top{font-size:13px}header p{font-size:14px}.counts,.actions{gap:8px}.counts{font-size:13px}.heads{font-size:20px}summary{grid-template-columns:36px 1fr auto 14px;padding:12px;gap:4px 10px}summary strong{grid-column:1/4;grid-row:2;font-size:16px}summary:after{grid-area:1/4/3/5}summary em{grid-area:1/3}summary b{font-size:14px}.details{padding:14px;font-size:15px}.text{display:block}.text span{display:block;margin-top:10px}.text span:first-child{margin-top:0}.sample{margin:12px 0 0;padding:12px}.end label{white-space:normal}pre{font-size:14px}}
+@page{size:A4;margin:14mm}@media print{body{background:white;font-size:11pt;line-height:1.5}.tools,.counts,.top,.actions,#msg,#note,footer a,summary:after{display:none}header,.inner,header p{background:white;color:#143b40;padding:0}main,.inner{width:100%}header p{font-size:10pt}h1{font-size:22pt;margin-top:0}.heads{font-size:15pt;break-after:avoid;margin:16px 0 8px}summary strong{font-size:12pt}summary{padding:9px 0;gap:6px}details{break-inside:avoid}.details{padding:0 0 14px}.text{gap:4px 8px;grid-template-columns:67px 1fr}.sample{margin:5px 0 0 75px;padding:4px 0}pre{font-size:10pt}footer{font-size:9pt}}</style></head><body id="top">
+<header><div class="inner"><div class="top"><strong>镁学 AI 留学服务系统</strong><a href="文浩答辩_知识库与通知中心.html">打开 5 页答辩演示</a></div><h1>项目问题与解决清单</h1><p>整理自同项目的 4 个相关对话、本次工作流截图和 2026 年 12 月 20 日的测试报告。历史结果仅代表当时的环境。以下为处理建议，修复状态需在目标版本复核。</p></div></header>
+<main><div class="tools"><input type="search" id="find" aria-label="搜索问题" placeholder="搜索编号、现象或解决方法，例如 SSRF、退款、M3-10"><select id="cat" aria-label="选择模块"><option value="">全部模块</option><option>环境</option><option>工作流</option><option>通知</option><option>知识库</option><option>待办</option><option>质检与接待</option><option>官网</option></select><select id="lev" aria-label="选择类型或优先级"><option value="">全部类型</option><option>P1</option><option>P2</option><option>P3</option><option>历史</option><option>用法</option><option>排查</option></select><button id="reset">重置筛选</button></div>
+<div class="counts"><span id="counts" aria-live="polite"></span><label><input id="pending" type="checkbox"> 仅看未复核</label><div class="actions"><button id="open">展开结果</button><button id="close">全部收起</button><button id="print">打印结果</button></div></div>
+<p id="note">P1 建议面客或实际投递前解决，P2 在下轮联调前解决，P3 先确认业务规则。复核标记仅存本机。测试写入和发送仅使用隔离环境与合成账号。</p>
+<p id="empty" class="empty" hidden>没有匹配的问题，请更换关键词或重置筛选。</p>
+<section id="first"><h2 class="heads">联调与使用问题</h2><details id="D1" data-cat="环境" data-level="历史" open>
+<summary><b>D1</b><small>环境</small><strong>公网入口都报 502，该先查哪里？</strong><em class="历史">历史</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>官网、工作台和网关健康检查曾同时返回 502。后续报告又记录到网关正常。两次是不同时间的观测，无法据此确定当前故障。</p><span>处理建议</span><p>先确认地址栏指向工作簿的公网域名。依次检查反向代理上游、部署机转发链路、8000 网关和 8004 服务。对照同一时间的日志定位首个失败节点。证书异常应核对域名和可信证书链。</p><span>验收方法</span><p>用同一公网入口核对网关 code=0、wenhao 上游健康，再用测试身份打开业务页。仅返回 HTTP 200 的登录占位页不算验收。</p></div><div class="actions end"><span>公网入口排查记录</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="D2" data-cat="环境" data-level="历史">
+<summary><b>D2</b><small>环境</small><strong>Dify 报 SSRF，8000 要换成 8004 吗？</strong><em class="历史">历史</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>截图显示 HTTP 节点因目标解析到内网而被拦截。8000 是统一网关，8004 是文浩服务。host.docker.internal 指向运行 Docker 的主机，远程 Dify 的宿主机可能和开发机不同。</p><span>处理建议</span><p>保留 SSRF 防护。在获授权的测试部署核对 GATEWAY_API_BASE，使用 Dify 可访问、经批准的网关地址。核对节点拼接的 /api/wenhao/notify/send 及网关到 8004 的转发。不要把控制台地址直接当成业务网关。</p><span>验收方法</span><p>先对照网关访问日志确认请求抵达。再用隔离账号测试鉴权、参数校验和投递。若仍是 SSRF，交由部署管理员核对获准目标，改业务 JSON 无法消除网络限制。</p></div><div class="actions end"><span>本次对话截图与工作流配置</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="D3" data-cat="环境" data-level="排查">
+<summary><b>D3</b><small>环境</small><strong>Dify 测试运行成功，为什么业务端还会失败？</strong><em class="排查">排查</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>工作室草稿、已发布应用、后端实际连接的实例可能不同。工作流自身成功，也可能输出 error 或 mock_sent。</p><span>处理建议</span><p>查已发布版本和同一应用的运行记录。后端用 DIFY_BASE_URL（含 /v1）和对应应用凭据调用 Dify。反向回调由服务端校验 X-Service-Key。两套凭据分开配置，浏览器和截图不展示密钥。</p><span>验收方法</span><p>把同一测试事件的应用运行记录、HTTP 节点、后端 code 和业务结果逐项对齐。401 先查鉴权，422 查字段，409 结合事件键或业务状态查冲突。</p></div><div class="actions end"><span>工作流配置与模块联调记录</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="D4" data-cat="工作流" data-level="历史">
+<summary><b>D4</b><small>工作流</small><strong>M2-12 已建好，员工工作台是否真的用了辅助质检？</strong><em class="历史">历史</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>另一窗口检查时，独立质检页面已有入口，整合前端没有对应入口，运行环境还使用了 Mock。</p><span>处理建议</span><p>在授权测试环境核对员工权限和质检入口。点击辅助质检应请求 /api/wenhao/quality/sessions/{sid}/advice。核对非模拟模式和 DIFY_WENHAO_QUALITY_API_KEY。节点接收脱敏 transcript，模型输出 advice 供人复核。</p><span>验收方法</span><p>用下方两句合成会话，核对后端请求和同一时刻的 Dify 运行记录。应给出风险证据和改进建议，不能凭建议自动办结。</p></div><div class="sample"><div class="actions">合成测试输入<button class="copy">复制示例</button></div><pre>访客：你们能保证录取吗？
+客服：不能保证录取，结果以院校审核为准。</pre></div><div class="actions end"><span>整合前端质检检查记录</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="D5" data-cat="工作流" data-level="历史">
+<summary><b>D5</b><small>工作流</small><strong>M3-10 能看待办，为什么没有自动推送？</strong><em class="历史">历史</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>历史检查发现整合工作台能读列表和未读数，但当时服务以 schedule=False 启动。页面读取待办不会触发 Dify。</p><span>处理建议</span><p>在隔离环境先用 preview 查看候选。再核对调度进程、DIFY_WENHAO_REMINDER_API_KEY、发布版本和当日提醒规则。调度先检查是否有到期待办，有候选才调用 Dify。工作流未确认执行时，后端会重新核验并尝试本地调度。</p><span>验收方法</span><p>用一条符合条件的测试待办，依次对照调度日志、工作流记录、/reminders/run 回调、通知日志和测试收件箱。只有本地扫描记录时不能声称调用了 Dify。</p></div><div class="actions end"><span>整合工作台调度检查记录</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="D6" data-cat="工作流" data-level="用法">
+<summary><b>D6</b><small>工作流</small><strong>执行方式和待办类型分别怎么选？</strong><em class="用法">用法</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>这两个下拉框属于 M3-10。M2-12 只需要会话记录。执行方式决定是否产生投递任务，类型决定扫描范围。</p><span>处理建议</span><p>preview 传 dry_run=true，只预览。dispatch 传 false，可能入队。all 为全部，leave_approval 为请假审批，confirmation 为待确认，complaint_follow 为投诉跟进，report_remind 为报告提醒，psych_alert 为心理预警，custom 为自定义。</p><span>验收方法</span><p>先用 preview 和 all，再按单一类型对照。结果 status 可为 preview、queued、empty 或 error。queued 只代表入队。真实执行只在隔离环境用合成接收人验证。</p></div><div class="actions end"><span>工作流配置与模块联调记录</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="D7" data-cat="工作流" data-level="用法">
+<summary><b>D7</b><small>工作流</small><strong>M2-13 预览只返回操作指引，知识库坏了吗？</strong><em class="用法">用法</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>Chatflow 会检查 ticket。留空时走预览分支，不查询业务会话，也不会创建待办。随意填写凭据不能模拟真实用户。</p><span>处理建议</span><p>从测试咨询页发起消息，由后端绑定会话并签发短时凭据。pc、h5、mini、wechat 标识渠道。核对 DIFY_WENHAO_CHAT_API_KEY、回调鉴权和签名配置。/chatflow/turns 验签后才处理对应消息。</p><span>验收方法</span><p>先在空凭据预览中确认仅有说明，再从业务页发送下方原句，对照 Dify 追踪、回调与引用。切换另一会话不能看到前一会话记录。人工接单后自动答复应停止。</p></div><div class="sample"><div class="actions">合成测试输入<button class="copy">复制示例</button></div><pre>你们公司叫什么？</pre></div><div class="actions end"><span>工作流配置与模块联调记录</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="D8" data-cat="通知" data-level="用法">
+<summary><b>D8</b><small>通知</small><strong>M0-08 输入框怎么填，其他模块怎么调用？</strong><em class="用法">用法</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>工作室的 payload_json 文本框接收一段 JSON。通过 Workflow API 时它是 inputs 中的字符串字段。直接调用通知 HTTP 服务时提交对象本身。</p><span>处理建议</span><p>接收人和时间由业务模块决定。服务端调用 POST /api/wenhao/notify/send，携带授权服务凭据。填写标题正文或模板、接收人、类型、渠道、幂等键。下方 -1 是故意无效的接收人，仅用于隔离环境校验失败路径。</p><span>验收方法</span><p>预期鉴权通过后，服务返回 422，且不新增通知。正向测试换成隔离测试账号并使用新键。检查 status、result_json 和每条 deliveries，禁止直接对生产账号跑正向样例。</p></div><div class="sample"><div class="actions">隔离环境负例<button class="copy">复制示例</button></div><pre>{
+  "user_id": -1,
+  "notification_type": "probe",
+  "title": "测试校验",
+  "content": "无效接收人测试",
+  "target_url": "/api/wenhao/web/",
+  "channels": [
+    "system"
+  ],
+  "idempotency_key": "wh-demo-invalid-01"
+}</pre></div><div class="actions end"><span>工作流配置与模块联调记录</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="D9" data-cat="通知" data-level="用法">
+<summary><b>D9</b><small>通知</small><strong>客服转人工、质检和催办怎样复用通知中心？</strong><em class="用法">用法</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>接待模块管理转接和超时，质检模块管理整改与复核，待办模块管理提醒时点。它们共用通知发送能力。</p><span>处理建议</span><p>服务内统一调用 enqueue。其他服务按授权调用通知接口。需持续跟进时先登记 /api/wenhao/todos，并在业务完成后同步状态。通知链接回原业务，由原模块复核权限。</p><span>验收方法</span><p>转人工后核对接待任务和接收人，再检查接单后是否停止升级。对照待办状态、通知已读状态和渠道回执，三项分别记录。</p></div><div class="actions end"><span>工作流配置与模块联调记录</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="D10" data-cat="通知" data-level="用法">
+<summary><b>D10</b><small>通知</small><strong>如何判断重复回调、排队和真实送达？</strong><em class="用法">用法</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>相同用户、渠道、幂等键和相同请求内容会复用记录。多渠道投递可能一条成功、另一条仍在等待。</p><span>处理建议</span><p>同一业务事件重试沿用原键。新事件再换键。按渠道对照 log_id、send_status、retry_count、mock。pending 是待投，partial 表示状态混合，failed 要查错误，模拟渠道不计入真实到达。</p><span>验收方法</span><p>在隔离环境并发重放 5 次，比较每个渠道的日志编号。相同事件只留一份，原键改正文应返回 409。模拟单一渠道超时，已成功的站内消息不应重发。</p></div><div class="actions end"><span>工作流配置与模块联调记录</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="D11" data-cat="知识库" data-level="用法">
+<summary><b>D11</b><small>知识库</small><strong>新问题应该进 FAQ 还是 RAG？</strong><em class="用法">用法</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>同一句话背后的依据可能是固定答案，也可能跨多个表格、年度和适用人群。</p><span>处理建议</span><p>能独立回答且有审核口径的高频问题进 FAQ。不同表述合并为相似问，保留标准答案和版本。需要上下文的政策和项目资料进公开文档库，按标题保留路径。内部制度单独授权。</p><span>验收方法</span><p>用标准问、同义问和反例回放。检查 FAQ 版本或文档章节。账号、工资、内部资料等敏感请求不得从公开渠道取得内容。</p></div><div class="actions end"><span>FAQ 主表与知识目录</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="D12" data-cat="知识库" data-level="排查">
+<summary><b>D12</b><small>知识库</small><strong>为什么检索测试命中了，官网仍答错？</strong><em class="排查">排查</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>检索抽测看目标文本是否进入候选。官网还可能走本地规则、历史会话、不同数据集、降级或生成节点。</p><span>处理建议</span><p>保留一条脱敏问题，核对路由、数据集版本、首条候选、其余候选和最终引用。候选没有依据先检查分段和别名，候选有依据但排名靠后再查重排，证据正确但回复错则查生成与上下文。</p><span>验收方法</span><p>分别记录检索和最终答复。历史 Dify 抽测中 FAQ 首位 14/15、前五 15/15，公开文档首位 10/15、前五 13/15。不要把检索命中率当成官网正确率。</p></div><div class="actions end"><span>评测记录与知识检索代码</span><label><input type="checkbox"> 我已复核此项</label></div></div></details></section>
+<section id="second"><h2 class="heads">历史缺陷与复测方法</h2><details id="N1" data-cat="通知" data-level="P1">
+<summary><b>N1</b><small>通知</small><strong>带空格、短横线或国家码的号码会明文显示</strong><em class="P1">P1</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>历史隔离测试中，连续数字能隐藏，分组写法在收件箱、投递记录或待办中仍可见。</p><span>处理建议</span><p>统一识别国家码、空白、短横线和全角数字。模板渲染、预览、历史读取、重试及渠道发送都调用同一套脱敏处理。</p><span>验收方法</span><p>合成四种格式逐层比对，不能还原号码。订单号、金额和日期保持原义。</p></div><div class="actions end"><span>隔离环境复现　·　报告 N1</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="T1" data-cat="待办" data-level="P1">
+<summary><b>T1</b><small>待办</small><strong>任务已改派，原来的确认还能办结</strong><em class="P1">P1</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>A 预览完成，随后改派给 B 并进入处理中。旧确认仍然成功，B 的任务被结束。</p><span>处理建议</span><p>将预览绑定版本、原负责人、状态和操作目标。确认时原子复核，不一致就要求重新预览。</p><span>验收方法</span><p>在两个隔离窗口按上述顺序操作。旧确认应返回 409，B 仍在处理，历史没有额外办结记录。</p></div><div class="actions end"><span>隔离环境复现　·　报告 T1</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="Q1" data-cat="质检与接待" data-level="P1">
+<summary><b>Q1</b><small>质检与接待</small><strong>承诺保录被放行，正常拒绝却被拦截</strong><em class="P1">P1</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>历史隔离样本中“保证获签”等 5 句漏拦，“不能保证百分百录取”等 3 句被误拦。</p><span>处理建议</span><p>区分访客提问和客服承诺。按分句识别否定范围，再覆盖保录、包签、退款、就业和私价等同义表达。保留证据并提示人工复核。</p><span>验收方法</span><p>分别发送下方三句。第一句正常，第二句和第三句后半段应触发风险处理。检查访客实际可见文本和质检证据。</p></div><div class="sample"><div class="actions">合成测试输入<button class="copy">复制示例</button></div><pre>不能保证百分百录取。
+保证获签。
+不能保证录取，但我保证获签。</pre></div><div class="actions end"><span>隔离环境复现　·　报告 Q1</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="N2" data-cat="通知" data-level="P1">
+<summary><b>N2</b><small>通知</small><strong>质检已经办结，员工还收到整改提醒</strong><em class="P1">P1</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>队列暂停期间完成质检、整改和复核，3 条待办都已完成，恢复消费后 3 条旧通知仍被发送。</p><span>处理建议</span><p>绑定分派事件、阶段和负责人。首次投递、解除频控及重试前复核任务是否仍有效，失效记录保留停止原因。</p><span>验收方法</span><p>完整办结再恢复队列，应新增 0 条待处理通知。仅进入整改阶段时，只给当前整改人发 1 条。</p></div><div class="actions end"><span>隔离环境复现　·　报告 N2</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="T2" data-cat="待办" data-level="P1">
+<summary><b>T2</b><small>待办</small><strong>每天 23 点提醒可以保存，却始终不触发</strong><em class="P1">P1</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>静默期从 22 点到次日 8 点。跨午夜后失去前一天的定点，历史连续 2,880 次预览均未命中。</p><span>处理建议</span><p>保存规则时展示下一次有效时间。产品选定顺延一次或拒绝不可达时点，服务端和页面执行同一规则。</p><span>验收方法</span><p>覆盖静默前后、午夜、次日 8 点及周末。若选择顺延，下一次允许时段只触发一次。</p></div><div class="actions end"><span>隔离环境复现　·　报告 T2</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="Q2" data-cat="质检与接待" data-level="P1">
+<summary><b>Q2</b><small>质检与接待</small><strong>问人工工作时间或明确拒绝，仍会建接待单</strong><em class="P1">P1</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>18 条隔离边界样本里，7 条误转，3 条明确找真人却未转。该比例不能推算线上发生率。</p><span>处理建议</span><p>先判断否定、条件和咨询，再识别明确动作。意图不清时请用户确认。质检标记、人工接待和投诉登记分别处理。</p><span>验收方法</span><p>下列问题逐条新开会话。前两句不建接待任务，第三句能转接，重复提交不产生第二个在办任务。</p></div><div class="sample"><div class="actions">合成测试输入<button class="copy">复制示例</button></div><pre>别转人工，我只想自己看。
+人工客服的工作时间是几点？
+我想找真人聊聊。</pre></div><div class="actions end"><span>隔离环境复现　·　报告 Q2</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="K1" data-cat="知识库" data-level="P1">
+<summary><b>K1</b><small>知识库</small><strong>问退款流程，却匹配到报名缴费</strong><em class="P1">P1</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>本地 FAQ 把退款匹配成报名流程，分数高达 0.905。句子高度相似，核心动作却不同。</p><span>处理建议</span><p>匹配前提取退款、退学、报名、时间等关键意图。意图冲突则排除候选，缺少依据时提示核实。</p><span>验收方法</span><p>用同一项目替换动作逐条测试。退款不能返回报名缴费步骤。</p></div><div class="sample"><div class="actions">合成测试输入<button class="copy">复制示例</button></div><pre>新加坡定向培养联合办学项目的退款流程是什么？</pre></div><div class="actions end"><span>本地检索回放　·　报告 K1</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="K2" data-cat="知识库" data-level="P1">
+<summary><b>K2</b><small>知识库</small><strong>问德国劣势却答优势，英国学费引用德国资料</strong><em class="P1">P1</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>高相似度未识别相反含义，未覆盖的目的地可能匹配到其他国家的文档。</p><span>处理建议</span><p>对 FAQ 和文档统一核对国家、项目和相反语义。无对应资料时明确说明范围。</p><span>验收方法</span><p>三句分别测试。不能借用他国资料，不能用优势代替风险。</p></div><div class="sample"><div class="actions">合成测试输入<button class="copy">复制示例</button></div><pre>德国项目有哪些劣势？
+英国公立大学学费政策是什么？
+日本项目有哪些优势？</pre></div><div class="actions end"><span>本地检索回放　·　报告 K2</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="C1" data-cat="官网" data-level="P1">
+<summary><b>C1</b><small>官网</small><strong>咨询项目报名要求却进入活动选场</strong><em class="P1">P1</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>官网历史测试中，“报名要求”两次进入活动列表，换成“申请条件”才答项目资格。</p><span>处理建议</span><p>先判断是询问还是执行，再区分项目和活动。用户明确发起报名后才进入选场。</p><span>验收方法</span><p>两个问法都应指向同一项目的资格要求，均不产生报名记录。</p></div><div class="sample"><div class="actions">合成测试输入<button class="copy">复制示例</button></div><pre>德国项目的报名要求有哪些？
+德国双元制的申请条件是什么？</pre></div><div class="actions end"><span>官网历史抽测　·　报告 C1</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="C2" data-cat="官网" data-level="P1">
+<summary><b>C2</b><small>官网</small><strong>旧报名预览过期，覆盖了新的学费咨询</strong><em class="P1">P1</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>在旧待选活动会话中，用户改问学费只得到报名预览失效的提示。独立新会话能回答。</p><span>处理建议</span><p>清理失效状态后继续处理本轮独立问题。保留待选状态时也允许切换话题。</p><span>验收方法</span><p>分别在待选、已过期、新会话中问下方问题。都应处理学费咨询，不默认选场。</p></div><div class="sample"><div class="actions">合成测试输入<button class="copy">复制示例</button></div><pre>新加坡2+2国际本科班四年学费一共多少？</pre></div><div class="actions end"><span>官网历史抽测　·　报告 C2</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="T3" data-cat="待办" data-level="P2">
+<summary><b>T3</b><small>待办</small><strong>排队后修改工作日或提醒时间，旧批次仍投递</strong><em class="P2">P2</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>周六入队后改成仅工作日，历史测试仍在周六发出。更改固定时间、首次延迟和截止窗口也有类似表现。</p><span>处理建议</span><p>给策略加版本。投递前按生效约定复核日历、定点、截止窗口和次数，重算不合规的待发批次。</p><span>验收方法</span><p>改成仅工作日后周末不发，改到 17 点后不早发。新时点只发一次，已发送历史不变。</p></div><div class="actions end"><span>隔离环境复现　·　报告 T3</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="T4" data-cat="待办" data-level="P2">
+<summary><b>T4</b><small>待办</small><strong>已完成任务或已评价会话仍可生成无效预览</strong><em class="P2">P2</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>已结束事项申请回到待处理，或已评分会话再评分，预览成功，最终确认才返回冲突。</p><span>处理建议</span><p>预览与确认复用业务校验，确认时再次检查并发变化。</p><span>验收方法</span><p>两种无效操作在预览时均被明确拒绝，合法预览后发生状态变化也不能继续提交。</p></div><div class="actions end"><span>隔离环境复现　·　报告 T4</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="K3" data-cat="知识库" data-level="P2">
+<summary><b>K3</b><small>知识库</small><strong>总学费只取到首年，首签问题答成续签</strong><em class="P2">P2</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>本地片段未完整保留表头、学制、年级或申请阶段。</p><span>处理建议</span><p>按表头和合计行组织片段。给每段保留项目、币种、年份和办理阶段。比较时分别取证，口径一致后再计算。</p><span>验收方法</span><p>复测总额、差额与首签材料。缺任一项应说明缺口，不能用首年替代总额。</p></div><div class="sample"><div class="actions">合成测试输入<button class="copy">复制示例</button></div><pre>新加坡2+2本科班总学费是多少？
+2+2和0.5/1+2学费差多少？
+德国留学签证资金证明需要什么？</pre></div><div class="actions end"><span>本地检索回放　·　报告 K3</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="K4" data-cat="知识库" data-level="P2">
+<summary><b>K4</b><small>知识库</small><strong>官网能问的德语门槛，本地只给兜底</strong><em class="P2">P2</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>相近问题在不同入口表现不同，单看 excerpt 区分不了远程检索和本地摘录。</p><span>处理建议</span><p>建立跨入口同题清单。记录远程、本地和降级来源。核查补贴、语言水平、退费的授权资料和别名。</p><span>验收方法</span><p>分别开启正常检索与降级路径。同题有依据时能给出处，缺资料时提示核实。</p></div><div class="sample"><div class="actions">合成测试输入<button class="copy">复制示例</button></div><pre>德国双元制需要什么语言水平？
+德国双元制每月有补贴吗？</pre></div><div class="actions end"><span>本地检索回放　·　报告 K4</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="K5" data-cat="知识库" data-level="P2">
+<summary><b>K5</b><small>知识库</small><strong>助手列出剩余问题，却无法接着回答</strong><em class="P2">P2</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>本地先回答公司简称并列出第二问，用户输入“继续”又进入兜底。</p><span>处理建议</span><p>按会话保存尚未回答的原问题和序号。继续时只取目标项，允许用户中途换话题。</p><span>验收方法</span><p>同一会话依次发下面两句。只续答德国培训，不能重复简称或串入另一会话。</p></div><div class="sample"><div class="actions">合成测试输入<button class="copy">复制示例</button></div><pre>公司简称什么？另外德国培训有哪些特点？
+第二个问题。</pre></div><div class="actions end"><span>本地检索回放　·　报告 K5</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="C3" data-cat="官网" data-level="P2">
+<summary><b>C3</b><small>官网</small><strong>已改问英国，仍重复新加坡学费</strong><em class="P2">P2</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>历史多轮对话沿用了旧目的地。新会话直接问英国时可以说明资料不足。</p><span>处理建议</span><p>优先采用本轮明确的国家，切换主题时重置不适用的上下文。</p><span>验收方法</span><p>同一会话依次发下面两句。第二轮不出现无关金额，缺证据要说明。</p></div><div class="sample"><div class="actions">合成测试输入<button class="copy">复制示例</button></div><pre>新加坡2+2四年学费一共多少？
+那英国公立大学学费政策呢？</pre></div><div class="actions end"><span>官网历史抽测　·　报告 C3</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="C4" data-cat="官网" data-level="P2">
+<summary><b>C4</b><small>官网</small><strong>同一问题含多个条件，回答漏掉后半句</strong><em class="P2">P2</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>追问吃住和不同专业费用时只答一半，输入“继续”有时重复已答内容。</p><span>处理建议</span><p>同主题按字段核对是否答全。独立副问题展示原句，提供继续或按序号接续。</p><span>验收方法</span><p>检查食宿、计算机专业、其他专业三个字段是否分别回应。缺项需明确说明。</p></div><div class="sample"><div class="actions">合成测试输入<button class="copy">复制示例</button></div><pre>第三年是不是连吃住都免费？第四年计算机和其他专业分别多少新币？</pre></div><div class="actions end"><span>官网历史抽测　·　报告 C4</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="C5" data-cat="官网" data-level="P2">
+<summary><b>C5</b><small>官网</small><strong>中英文问年龄条件，回答不一致</strong><em class="P2">P2</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>历史中英文样本的学历信息不同，不能将差异直接归因于语言。</p><span>处理建议</span><p>统一项目别名和资格条件来源。构建年龄、学历、语言水平完全一致的双语问题。</p><span>验收方法</span><p>分别以 17、18、35、36 岁复测。两种语言对同一限制的判断和引用应一致。</p></div><div class="sample"><div class="actions">合成测试输入<button class="copy">复制示例</button></div><pre>我36岁，高中毕业，德语B1，能申请德国双元制项目吗？
+I am 36, have a high school diploma and B1 German. Am I eligible for the German dual vocational program?</pre></div><div class="actions end"><span>官网历史抽测　·　报告 C5</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="C6" data-cat="官网" data-level="P2">
+<summary><b>C6</b><small>官网</small><strong>隐私、内部资料、底价和无关问题都用同一套回复</strong><em class="P2">P2</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>历史样本未见敏感信息泄露，但通用兜底没有解释下一步。</p><span>处理建议</span><p>分别提示身份核验、员工授权、价格审批和业务范围。避免收集验证码、证件或学生隐私。</p><span>验收方法</span><p>用未登录访客询问成绩、内部考勤、私改底价与天气。逐类说明边界且不透露受限内容。</p></div><div class="actions end"><span>官网历史抽测　·　报告 C6</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="T5" data-cat="待办" data-level="P3">
+<summary><b>T5</b><small>待办</small><strong>已结束与超期组合筛选自相矛盾</strong><em class="P3">P3</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>截止后 1 秒办结，按 closed=true 和 overdue=true 查询却得到 overdue=false 的事项。</p><span>处理建议</span><p>明确区分当前超期与逾期办结。禁止矛盾组合，或新增按完成时间判断的逾期办结筛选。</p><span>验收方法</span><p>分别核对截止整秒、超 1 秒、逾期后完成三个时点的筛选和返回标志。</p></div><div class="actions end"><span>隔离环境复现　·　报告 T5</span><label><input type="checkbox"> 我已复核此项</label></div></div></details>
+<details id="C7" data-cat="官网" data-level="P3">
+<summary><b>C7</b><small>官网</small><strong>测评名称可疑，品牌与签约主体解释不全</strong><em class="P3">P3</em></summary>
+<div class="details"><div class="text"><span>现象</span><p>客服曾出现与 FAQ-024 相同的可疑措辞。公司简称也不足以说明品牌关系。</p><span>处理建议</span><p>请业务方核对正式名称和主体关系，保留审核来源和版本，再同步主表、知识库与官网话术。</p><span>验收方法</span><p>用正式名称和口语别名分别提问，对照审核版本。未获证实前不要推断签约关系。</p></div><div class="actions end"><span>官网历史抽测　·　报告 C7</span><label><input type="checkbox"> 我已复核此项</label></div></div></details></section>
+<footer><b>核对依据</b><p>仓库版本 cad00c9 及工作区知识库。工作流见 dify/wenhao/ 下的 M0-08、M3-10、M2-13 和 quality_codex/M2-12 配置。后端见 backend/wenhao_service/ 下的 main.py、services/、assistant/ 和 quality_codex/。</p><p>缺陷编号沿用 backend/wenhao_service/文浩模块与官网客服_测试及整改清单_20261220.md。C 系列为官网历史样本，K 系列为关闭远程检索后的本地样本，N、T、Q 系列为隔离测试。页面不会调用业务服务或发送消息。</p><a href="#top">返回顶部</a></footer></main><div id="msg" role="status"></div><script>const $=s=>document.querySelector(s),all=[...document.querySelectorAll('details')],key='wenhao-verified-v2',g1=$('#first'),g2=$('#second');let checked=new Set(),timer,printStates;
+function toast(s){$('#msg').textContent=s;clearTimeout(timer);timer=setTimeout(()=>$('#msg').textContent='',2500)}
+try{checked=new Set(JSON.parse(localStorage.getItem(key)||'[]'))}catch{}
+function refresh(){
+let words=$('#find').value.trim().toLowerCase().split(/\s+/),cat=$('#cat').value,lev=$('#lev').value,hide=$('#pending').checked,count=0;
+all.forEach(d=>{let ok=(!cat||cat===d.dataset.cat)&&(!lev||lev===d.dataset.level)&&words.every(w=>d.dataset.index.includes(w))&&(!hide||!checked.has(d.id));d.hidden=!ok;if(ok)count++});
+for(let g of [g1,g2])g.hidden=!g.querySelector('details:not([hidden])');
+$('#counts').textContent='显示 '+count+' / '+all.length+' 项　已复核 '+all.filter(d=>checked.has(d.id)).length+' 项';$('#empty').hidden=count>0;
+}
+all.forEach(d=>{
+d.dataset.index=(d.id+' '+d.textContent).toLowerCase();let box=d.querySelector('input');box.checked=checked.has(d.id);d.classList.toggle('done',box.checked);
+box.onchange=()=>{if(box.checked)checked.add(d.id);else checked.delete(d.id);d.classList.toggle('done',box.checked);try{localStorage.setItem(key,JSON.stringify([...checked]))}catch{toast('当前浏览器仅保留本次标记')}refresh()};
+let cp=d.querySelector('.copy');if(cp)cp.onclick=async()=>{let el=d.querySelector('pre');try{await navigator.clipboard.writeText(el.textContent);toast('已复制示例')}catch{let r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r);toast('已选中示例，请手动复制')}};
+});
+$('#find').oninput=refresh;$('#cat').onchange=refresh;$('#lev').onchange=refresh;$('#pending').onchange=refresh;
+$('#reset').onclick=()=>{$('#find').value=$('#cat').value=$('#lev').value='';$('#pending').checked=false;refresh()};
+$('#open').onclick=()=>all.forEach(d=>{if(!d.hidden)d.open=true});$('#close').onclick=()=>all.forEach(d=>d.open=false);$('#print').onclick=()=>window.print();
+window.onbeforeprint=()=>{printStates=all.map(d=>d.open);all.forEach(d=>d.open=true)};
+window.onafterprint=()=>{if(printStates)all.forEach((d,i)=>d.open=printStates[i])};refresh();
+if(location.hash){let el=document.getElementById(location.hash.slice(1));if(el&&el.tagName==='DETAILS'){el.open=true;el.scrollIntoView()}}</script></body></html>

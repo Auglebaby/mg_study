@@ -8,7 +8,6 @@ import httpx
 import pytest
 import yaml
 from fastapi.testclient import TestClient
-
 from wenhao_service import main
 from wenhao_service.models import Log
 from wenhao_service.services import notifications
@@ -330,11 +329,11 @@ def test_dify_contract(env, notice):
     req = call(1, **start)
     http = nodes[2]["data"]
     envs = {v["name"]: v for v in workflow["environment_variables"]}
-    assert envs["GATEWAY_API_BASE"]["value"].startswith("http://host.docker.internal:8000")
+    assert envs["GATEWAY_API_BASE"]["value"].startswith(
+        "http://host.docker.internal:8000"
+    )
     assert ("WENHAO_NOTIFY_KEY" if notice else "WENHAO_REMINDER_KEY") in http["headers"]
-    assert http["url"].startswith(
-        "{{#env.GATEWAY_API_BASE#}}/api/wenhao/"
-    ), http["url"]
+    assert http["url"].startswith("{{#env.GATEWAY_API_BASE#}}/api/wenhao/"), http["url"]
     response = c.post(
         http["url"].split("}}", 1)[1],
         json=json.loads(req["request"]),
@@ -367,3 +366,74 @@ def test_admin_preview_and_scoped_users(env, monkeypatch):
     )
     assert not data(c.get(P + "todos", headers=USER))
     assert len(data(c.get(P + "todos", headers=ADMIN))) == 1
+
+
+def test_stale_todo(env):
+    c, _, k, _ = env
+    service = k["SERVICE"]
+    data(c.post(P + "todos", headers=service, json=TASK))
+    path = P + "todos/1"
+
+    def patch(**args):
+        return c.patch(path, headers=service, json=args)
+
+    old = data(patch(status="done"))["preview_version"]
+    data(patch(status="in_progress", assignee_id=1, confirmed=True))
+    assert patch(status="done", confirmed=True).status_code == 409
+    assert patch(status="done", confirmed=True, preview_version=old).status_code == 409
+    new = data(patch(status="done"))["preview_version"]
+    assert (
+        patch(status="cancelled", confirmed=True, preview_version=new).status_code
+        == 409
+    )
+    data(patch(status="done", confirmed=True, preview_version=new))
+    assert patch(status="pending").status_code == 409
+    assert c.get(P + "todos?closed=true&overdue=true", headers=ADMIN).status_code == 422
+
+
+@pytest.mark.parametrize("weekdays,days", [(False, 1), (True, 3)])
+def test_delayed_daily(env, weekdays, days):
+    c, store, k, clock = env
+    data(c.post(P + "todos", headers=k["SERVICE"], json=TASK))
+    cfg = RULE | {"mode": "daily", "at": "23:00", "weekdays_only": weekdays}
+    data(c.put(P + "rules?confirm=true", headers=ADMIN, json=cfg))
+    for t, expected in [
+        (START.replace(hour=23), 0),
+        (START.replace(hour=7, minute=59) + timedelta(days=days), 0),
+        (START.replace(hour=8) + timedelta(days=days), 1),
+        (START.replace(hour=9) + timedelta(days=days), 0),
+    ]:
+        clock[0] = t
+        result = data(c.post(P + "rules/run", headers=ADMIN, json={"dry_run": False}))
+        assert result["task_count"] == expected
+        store.drain(t)
+    assert len(data(c.get(P + "messages", headers=USER))) == 1
+
+
+@pytest.mark.parametrize(
+    "updates,hour",
+    [
+        ({"weekdays_only": True}, None),
+        ({"mode": "daily", "at": "17:00"}, 17),
+        ({"first_minutes": 180}, 12),
+        ({"mode": "deadline", "before_minutes": 0}, 15),
+    ],
+)
+def test_delivery_rechecks_window(env, updates, hour):
+    c, store, k, clock = env
+    clock[0] += timedelta(days=1)
+    task = TASK | {"due_time": "2026-12-19T15:00:00+08:00"}
+    data(c.post(P + "todos", headers=k["SERVICE"], json=task))
+    data(c.put(P + "rules?confirm=true", headers=ADMIN, json=RULE))
+    data(c.post(P + "rules/run", headers=ADMIN, json={"dry_run": False}))
+    data(c.put(P + "rules?confirm=true", headers=ADMIN, json=RULE | updates))
+    store.drain(clock[0] + timedelta(minutes=1))
+    assert not data(c.get(P + "messages", headers=USER))
+    if hour:
+        clock[0] = clock[0].replace(hour=hour)
+        store.drain(clock[0])
+        assert len(data(c.get(P + "messages", headers=USER))) == 1
+        if updates.get("mode") == "daily":
+            assert not data(c.post(P + "rules/run", headers=ADMIN, json={}))[
+                "task_count"
+            ]

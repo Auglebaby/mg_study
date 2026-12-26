@@ -6,7 +6,7 @@ from sqlalchemy import select
 
 from ..models import Delivery, History, Log, Setting, TaskInfo, Todo
 from ..schemas.contracts import Notice, Policy, Rule
-from .notifications import digest, enqueue, mask, quiet, read_setting
+from .notifications import daily_point, digest, enqueue, mask, quiet, read_setting
 
 LABELS = {
     "leave_approval": "请假审批",
@@ -72,16 +72,14 @@ def change(db, id, req, t):
     db.add(History(todo_id=id, assignee_id=who, action=req.status, event_time=t))
 
 
-def eligible(task, info, rule, t):
+def eligible(task, info, rule, t, policy):
     last = info.last_reminder
     if not rule.include_in_progress and task.status != "pending":
         return False
     if last and last.date() == t.date() and info.daily_count >= rule.daily_limit:
         return False
     if rule.mode == "daily":
-        point = t.replace(
-            hour=int(rule.at[:2]), minute=int(rule.at[3:]), second=0, microsecond=0
-        )
+        point = daily_point(rule, policy, t)
         return task.create_time <= point <= t and (not last or last < point)
     if rule.mode == "deadline":
         if (
@@ -122,7 +120,9 @@ def scan(db, run, t):
             .where(Todo.status.in_(OPEN), TaskInfo.kind.in_(rules))
             .order_by(Todo.id)
         ):
-            if task.id not in pending and eligible(task, info, rules[info.kind], t):
+            if task.id not in pending and eligible(
+                task, info, rules[info.kind], t, policy
+            ):
                 groups[task.assignee_id, info.kind].append(info)
     logs = []
     if not run.dry_run:
