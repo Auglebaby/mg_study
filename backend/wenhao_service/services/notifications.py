@@ -21,8 +21,15 @@ def digest(*parts):
     ).hexdigest()
 
 
+MOBILE = re.compile(
+    r"(?<!\d)(?:[+＋]?[8８][6６][ \t　－-]?)?"
+    r"([1１][ \t　－-]?[3-9３-９][ \t　－-]?\d)(?:[ \t　－-]?\d){4}"
+    r"[ \t　－-]?(\d(?:[ \t　－-]?\d){3})(?!\d)"
+)
+
+
 def mask(text):
-    text = re.sub(r"(?<!\d)(1\d{2})\d{4}(\d{4})(?!\d)", r"\1****\2", text or "")
+    text = MOBILE.sub(r"\1****\2", text or "")
     return re.sub(r"[\w.+-]+@[\w.-]+", "[邮箱已隐藏]", text)
 
 
@@ -117,7 +124,7 @@ def external(log, event):
     r = httpx.post(
         url,
         json={
-            k: getattr(log, k)
+            k: mask(getattr(log, k)) if k in ("title", "content") else getattr(log, k)
             for k in (
                 "channel",
                 "user_id",
@@ -143,6 +150,20 @@ def external(log, event):
     return False
 
 
+def daily_point(rule, policy, t):
+    point = t.replace(
+        hour=int(rule.at[:2]), minute=int(rule.at[3:]), second=0, microsecond=0
+    )
+    if point > t:
+        previous = point - timedelta(days=1)
+        if rule.weekdays_only:
+            while previous.weekday() > 4:
+                previous -= timedelta(days=1)
+        if quiet(rule, previous) or quiet(policy, previous):
+            return previous
+    return point
+
+
 def refresh_summary(db, log, d, t):
     rows = db.execute(
         select(Todo, TaskInfo)
@@ -159,16 +180,44 @@ def refresh_summary(db, log, d, t):
     if not cfg or not cfg["enabled"] or log.channel not in cfg["channels"]:
         return False
     rule = Rule(**cfg)
-    count = sum(
-        1 for task, _ in rows if rule.include_in_progress or task.status == "pending"
-    )
-    if not count or log.create_time.date() != t.date():
+    policy = Policy(**read_setting(db, "policy", {}))
+    if rule.weekdays_only and t.weekday() > 4:
         return False
+    if log.create_time.date() != t.date():
+        return False
+    ready = []
+    for task, info in rows:
+        if not rule.include_in_progress and task.status != "pending":
+            continue
+        if not info.last_reminder or info.last_reminder < log.create_time:
+            continue
+        if rule.mode == "daily":
+            point = daily_point(rule, policy, t)
+            if point < task.create_time:
+                continue
+        elif rule.mode == "deadline":
+            if not task.due_time:
+                continue
+            point = task.due_time - timedelta(minutes=rule.before_minutes)
+        else:
+            point = task.create_time + timedelta(minutes=rule.first_minutes)
+        ready.append(point)
+    count = len(ready)
+    if not count:
+        return False
+    latest = max(ready)
+    if latest > t:
+        log.next_retry_time = min(latest, t + timedelta(minutes=1))
+        return True
     log.content = (
         f"您有 {count} 条{log.title.removesuffix('提醒')}待处理，是否现在查看？"
     )
     if quiet(rule, t):
         log.next_retry_time = t + timedelta(minutes=1)
+    elif rule.mode == "daily":
+        for task, info in rows:
+            if info.last_reminder == log.create_time and info.last_reminder < latest:
+                info.last_reminder = latest
     return True
 
 
@@ -181,6 +230,27 @@ def attempt(db, log, d, t):
         if not task or task.status != "pending":
             log.status = "failed"
             log.error_message = "已停止：接待已结束或已接单"
+            return
+    if log.related_type == "quality" and log.notification_type == "quality":
+        from ..quality_codex.models import Annotation, Case
+
+        current = db.scalar(
+            select(Todo.id)
+            .join(Case, Case.todo_id == Todo.id)
+            .join(Annotation, Annotation.session_id == Case.session_id)
+            .where(
+                Annotation.id == log.related_id,
+                Annotation.action == "assigned_" + Case.stage,
+                Case.owner == log.user_id,
+                Todo.assignee_id == log.user_id,
+                Todo.related_type == "quality",
+                Todo.related_id == Annotation.id,
+                Todo.status.in_(["pending", "in_progress"]),
+            )
+        )
+        if current is None:
+            log.status = "failed"
+            log.error_message = "已停止：质检事项已处理或已改派"
             return
     if d.todo_ids:
         if not refresh_summary(db, log, d, t):

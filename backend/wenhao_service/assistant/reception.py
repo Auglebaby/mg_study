@@ -8,9 +8,8 @@ from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import Field, PositiveInt
-from sqlalchemy import Column, DateTime, Integer, String, select
-
 from shared.auth_client import verify_context
+from sqlalchemy import Column, DateTime, Integer, String, select
 
 from ..main import admin, can_manage, ok, trusted, user
 from ..models import Base, Setting, Todo, now
@@ -20,7 +19,7 @@ from ..quality_codex.service import clean, record, settings
 from ..schemas.contracts import Change, Channel, Input, NewTodo, Notice
 from ..services.notifications import enqueue, read_setting
 from ..services.reminders import OPEN, change, register
-from .knowledge import Faq, lookup
+from .knowledge import DESTINATION, Faq, lookup
 
 
 class Ticket(Base):
@@ -142,7 +141,7 @@ def follow_up(store, sid, mid, question):
     """Only carry a single prior destination from the same visitor session."""
     if (
         len(question) > 48
-        or re.search("德国|新加坡", question)
+        or DESTINATION.search(question)
         or not re.search(
             r"^(那|还有|这个|这里|当地|上面)|(?:学费|签证|费用|申请|住宿|入学|条件|材料).{0,5}呢",
             question,
@@ -157,7 +156,7 @@ def follow_up(store, sid, mid, question):
             .limit(5)
         )
         for text in previous:
-            destinations = set(re.findall("德国|新加坡", text))
+            destinations = set(DESTINATION.findall(text))
             if destinations:
                 return (
                     next(iter(destinations)) + question.lstrip("那")
@@ -167,6 +166,29 @@ def follow_up(store, sid, mid, question):
     return question
 
 
+TRANSFER = re.compile(
+    r"(?:并且|并|麻烦|请帮我|请|帮我|我要|我想|我需要)?"
+    r"(?:(?:转接?|找|接一下)?(?:人工(?:客服|服务|帮助)?|真人(?:客服)?)|联系顾问|投诉)"
+)
+
+
+def requests_agent(text):
+    compact = re.sub(r"\s", "", text)
+    if re.search(
+        r"别|不想|不要|无需|不用|取消|暂不|不转|不找|不需要|不联系|不投诉|不必|先不|"
+        r"如何|怎么|是否|可以|流程|渠道|工作时间|几点|哪里|如果|问问|收费|吗|么",
+        compact,
+    ):
+        return False
+    return bool(
+        re.search(
+            r"(?:转接?|找|接一下)(?:人工|真人)|联系顾问|"
+            r"(?:我要|我想|需要|请|麻烦)(?:人工|真人|投诉)|^(?:人工客服|人工服务|投诉)[。！!]*$",
+            compact,
+        )
+    )
+
+
 def answer(store, sid, mid, question, allowed):
     event = f"agent_{mid:08d}"
     parts = [
@@ -174,20 +196,14 @@ def answer(store, sid, mid, question, allowed):
         for s in re.split(r"[；;？?\n]|另外|还想问|同时", question)
         if s.strip()
     ]
-    transfer = re.compile(
-        r"(?:并且|并|请帮我|请|帮我|我要|我想)?(?:转人工|找人工|人工客服|人工服务|联系顾问|投诉)(?:客服)?"
-    )
-    explicit = any(
-        transfer.search(p)
-        and not re.search(
-            r"(?:不想|不要|无需|不用|取消|暂不|不|如何|怎么|是否|可以).{0,5}(?:人工|顾问|投诉)|(?:人工|顾问).{0,5}(?:吗|么)",
-            p,
-        )
-        for p in parts
-    )
-    extra = [text for p in parts if (text := transfer.sub("", p).strip("，,。 "))]
-    if not explicit:
-        extra = parts
+    explicit = False
+    extra = []
+    for part in parts:
+        if requests_agent(part):
+            explicit = True
+            part = TRANSFER.sub("", part).strip("，,。 ")
+        if part:
+            extra.append(part)
     if (
         not explicit
         and os.getenv("WENHAO_AGENT_URL")

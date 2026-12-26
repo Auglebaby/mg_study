@@ -1,4 +1,5 @@
 "use strict";
+const fromWorkbench = new URLSearchParams(location.search).get("from") === "workbench";
 const $ = (s) => document.querySelector(s);
 const panel = $("#panel"),
   list = $("#list"),
@@ -62,7 +63,7 @@ let me,
   filter = "open",
   offset = 0,
   rev = 0,
-  token = sessionStorage.whToken || "",
+  token = sessionStorage.getItem(fromWorkbench ? "workbench:session" : "whToken") || "",
   timer;
 function toast(message) {
   const el = $("#toast");
@@ -253,14 +254,14 @@ async function load() {
 async function connect() {
   const user = await api("me");
   me = user;
-  sessionStorage.whToken = token;
+  if (!fromWorkbench) sessionStorage.whToken = token;
   offset = 0;
   filter = "open";
   records = [];
   settings = null;
   for (const area of [list, tools, $("nav"), $("footer")])
     area.replaceChildren();
-  $("#account").textContent = user.name + " · 切换";
+  $("#account").textContent = user.name + (fromWorkbench ? " · 返回工作台" : " · 切换");
   if (!location.hash && menu().includes("reception"))
     history.replaceState(null, "", "#reception");
   panel.close();
@@ -488,11 +489,14 @@ document.addEventListener("click", async (e) => {
   const [action, v] = (el.dataset.action || el.id).split(":");
   try {
     if (el.tagName === "A" || action === "close") panel.close();
-    if (action === "account") login();
+    if (action === "account") {
+      if (fromWorkbench) return location.assign("/workbench/#today");
+      login();
+    }
     if (action === "refresh") await load();
     if (action === "nav") {
       if (v === "quality") {
-        location.href = "quality_codex/";
+        location.href = fromWorkbench ? "quality_codex/?from=workbench" : "quality_codex/";
         return;
       }
       offset = 0;
@@ -568,6 +572,11 @@ setInterval(() => {
   if (!panel.open && !document.hidden) load().catch((e) => toast(e.message));
 }, 60000);
 window.addEventListener("DOMContentLoaded", () => {
+  if (fromWorkbench) {
+    const back = () => location.replace("/workbench/#today");
+    if (!token) return back();
+    return connect().catch(back);
+  }
   if (token) connect().catch(login);
   else welcome();
 });

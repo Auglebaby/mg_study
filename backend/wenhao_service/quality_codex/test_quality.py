@@ -7,7 +7,6 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 from sqlalchemy import select
-
 from wenhao_service.models import Log, Setting, Todo, now
 from wenhao_service.quality_codex.app import create_app
 from wenhao_service.quality_codex.models import (
@@ -152,6 +151,7 @@ def test_screening_and_scores(env):
     )
     c.post(path + "/close" + KEY, headers=GUEST)
     assert c.post(path + "/ratings" + KEY, json=rating, headers=GUEST).is_success
+    assert c.post(path + "/ratings", json=rating, headers=GUEST).status_code == 409
     assert (
         c.post(path + "/ratings" + KEY, json=rating, headers=GUEST).status_code == 409
     )
@@ -211,6 +211,14 @@ def test_review_reminder_and_retention(env):
         assert scan(db, Run(), t)["task_count"] == 0
         assert all(task.status == "done" for task in db.scalars(select(Todo)))
         db.add(Chat(session_id="external", status="closed", close_time=now()))
+    store.drain(t)
+    with store.session() as db:
+        notices = db.scalars(select(Log).filter_by(notification_type="quality")).all()
+        assert len(notices) == 3
+        assert all(
+            n.status == "failed" and n.error_message.startswith("已停止")
+            for n in notices
+        )
     assert maintain(store, t)["timeout"] == 1
     assert maintain(store, t + timedelta(days=200))["expired"] == 0
     assert maintain(store, t + timedelta(days=370))["expired"] == 1
@@ -323,3 +331,13 @@ def test_agent_forward(env, monkeypatch, available):
         assert list(
             db.scalars(select(Evidence.source).order_by(Evidence.message_id))
         ) == ["user", "faq" if available else "fallback"]
+
+
+def test_active_review_notification(env):
+    c, store = env
+    sid = start(c)
+    send(c, sid, "请说明退款规则").raise_for_status()
+    store.drain((now() + timedelta(days=1)).replace(hour=12))
+    with store.session() as db:
+        notice = db.scalars(select(Log).filter_by(notification_type="quality")).one()
+        assert notice.status == "sent"

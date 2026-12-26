@@ -1,0 +1,514 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mg_study 技术架构与交互全景</title>
+<style>
+:root{
+  --bg:#f5f3ee;
+  --card:#fffdf9;
+  --fg:#1e293b;
+  --muted:#f0ede5;
+  --muted-fg:#647083;
+  --border:#ddd7cb;
+  --info:#1f6feb;
+  --info-bg:#e8f1ff;
+  --success:#177245;
+  --success-bg:#e6f4ea;
+  --warning:#8a5a00;
+  --warning-bg:#fff3d6;
+  --danger:#b42318;
+  --danger-bg:#fde8e7;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  --node-bg:var(--muted);
+  --node-border:var(--border);
+  --node-text:var(--fg);
+  --node-text-sub:var(--muted-fg);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--sans);font-size:13px;line-height:1.65;padding:24px 16px 48px}
+.page{max-width:1080px;margin:0 auto}
+h1{font-size:21px;font-weight:500;margin:2px 0 8px;line-height:1.35}
+h2{font-size:15px;font-weight:500;margin:0}
+h3{font-size:13px;font-weight:500;margin:0 0 6px}
+p{margin:0 0 8px}
+a{color:var(--info)}
+.mono{font-family:var(--mono);font-size:12px}
+.muted{color:var(--muted-fg)}
+.c-blue{--node-bg:#eef5ff;--node-border:#bcd5fb;--node-text:#173a6b;--node-text-sub:#3f5d86}
+.c-teal{--node-bg:#e9f7f4;--node-border:#b4e0d6;--node-text:#0f5148;--node-text-sub:#356c63}
+.c-amber{--node-bg:#fff6e0;--node-border:#f0d28f;--node-text:#6b4a05;--node-text-sub:#866728}
+.c-coral{--node-bg:#fff0e8;--node-border:#f5c3ad;--node-text:#7a3418;--node-text-sub:#93543b}
+.c-purple{--node-bg:#f2edff;--node-border:#d3c3fa;--node-text:#3f2a7a;--node-text-sub:#604d93}
+.c-green{--node-bg:#eaf6ee;--node-border:#b9dfc5;--node-text:#14532d;--node-text-sub:#356b49}
+.c-gray{--node-bg:#f1f2f4;--node-border:#d5d9df;--node-text:#343a40;--node-text-sub:#5d6570}
+.c-red{--node-bg:#fdeeee;--node-border:#f1b9b4;--node-text:#7a1f17;--node-text-sub:#964b43}
+.hero{background:var(--card);color:var(--fg);border:0.5px solid var(--border);border-radius:18px;padding:22px 24px;margin-bottom:12px}
+.eyebrow{font-size:12px;color:var(--info);margin-bottom:4px;letter-spacing:.02em}
+.lead{font-size:13px;color:var(--muted-fg);max-width:800px;margin-bottom:12px}
+.badges{display:flex;flex-wrap:wrap;gap:6px}
+.pill{display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:999px;background:var(--muted);border:0.5px solid var(--border);color:var(--muted-fg);font-size:12px;line-height:1.4}
+.pill b{font-weight:500;color:var(--fg)}
+.toolbar{display:flex;justify-content:flex-end;margin-bottom:8px}
+.print-btn{font-family:var(--sans);font-size:12px;padding:5px 12px;border-radius:999px;border:0.5px solid var(--border);background:var(--card);color:var(--muted-fg);cursor:pointer}
+.print-btn:hover{color:var(--fg);background:var(--muted)}
+.nav{position:sticky;top:8px;z-index:10;display:flex;flex-wrap:wrap;gap:6px;margin:0 0 16px;padding:8px 10px;border:0.5px solid var(--border);border-radius:14px;background:var(--card)}
+.nav a{color:var(--muted-fg);text-decoration:none;font-size:12px;padding:3px 9px;border-radius:999px;border:0.5px solid var(--border)}
+.nav a:hover,.nav a.on{color:var(--fg);background:var(--muted)}
+section{margin-bottom:24px;scroll-margin-top:64px}
+.sec-head{display:flex;align-items:center;gap:9px;margin:0 0 10px}
+.num{font-family:var(--mono);font-size:12px;color:var(--info);background:var(--info-bg);border-radius:6px;padding:1px 6px}
+.card{background:var(--card);color:var(--fg);border:0.5px solid var(--border);border-radius:14px;padding:14px 17px}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.grid4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.metric{background:var(--muted);border-radius:9px;padding:11px 13px}
+.metric .k{font-size:12px;color:var(--muted-fg);margin-bottom:3px}
+.metric .v{font-size:20px;font-weight:500;line-height:1.25}
+.metric .s{font-size:11px;color:var(--muted-fg);margin-top:2px}
+.node{border-radius:9px;border:0.5px solid var(--node-border);background:var(--node-bg);color:var(--node-text);padding:11px 14px}
+.node .sub{color:var(--node-text-sub);font-size:12px;line-height:1.5;margin-top:2px}
+.node strong{font-weight:500}
+.stack .node{padding:13px 15px;height:100%}
+.chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+.chip{font-family:var(--mono);font-size:11px;padding:1px 6px;border-radius:5px;background:var(--muted);border:0.5px solid var(--border);color:var(--fg);line-height:1.6}
+.callout{border-radius:9px;padding:12px 14px;border:0.5px solid var(--node-border);background:var(--node-bg);color:var(--node-text)}
+.callout .sub{color:var(--node-text-sub);font-size:12px;margin-top:3px}
+.callout strong{font-weight:500}
+.badge{display:inline-block;font-size:11px;padding:1px 6px;border-radius:999px;line-height:1.6;white-space:nowrap}
+.okb{background:var(--success-bg);color:var(--success)}
+.warnb{background:var(--warning-bg);color:var(--warning)}
+.dangerb{background:var(--danger-bg);color:var(--danger)}
+.infob{background:var(--info-bg);color:var(--info)}
+.tbl-wrap{overflow-x:auto;border:0.5px solid var(--border);border-radius:14px;background:var(--card)}
+.tbl-wrap.flush{border:none;border-radius:0;background:transparent}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th,td{text-align:left;padding:8px 10px;border-bottom:0.5px solid var(--border);vertical-align:top}
+th{font-weight:500;color:var(--muted-fg);background:var(--muted);white-space:nowrap}
+tr:last-child td{border-bottom:none}
+td code,li code,p code{font-family:var(--mono);font-size:11.5px;background:var(--muted);padding:1px 4px;border-radius:4px;border:0.5px solid var(--border)}
+.arch{background:var(--card);border:0.5px solid var(--border);border-radius:14px;padding:16px}
+.arch-row{display:grid;gap:8px}
+.arch-row.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+.arch-row.six{grid-template-columns:repeat(6,minmax(0,1fr))}
+.arch-row.lower{grid-template-columns:1.2fr 1fr 1fr;gap:8px}
+.flow-label{text-align:center;font-size:11px;color:var(--muted-fg);margin:6px 0 2px;font-family:var(--mono)}
+.down{text-align:center;color:var(--muted-fg);font-size:14px;line-height:1;margin:2px 0}
+.arch .node{padding:10px 10px;text-align:center}
+.arch .node .sub{font-size:11px}
+.gateway{padding:11px 16px !important;text-align:center;border-radius:14px}
+.hint{font-size:11.5px;color:var(--muted-fg);margin-top:6px}
+.steps{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+.step{background:var(--card);border:0.5px solid var(--border);border-radius:9px;padding:10px 12px}
+.step .sn{width:20px;height:20px;border-radius:50%;background:var(--info-bg);color:var(--info);font-size:11px;display:flex;align-items:center;justify-content:center;margin-bottom:5px;font-weight:500}
+.step .st{font-weight:500;font-size:12px;margin-bottom:2px}
+.step .sd{font-size:11.5px;color:var(--muted-fg);line-height:1.5}
+.tabs{display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap}
+.tab-btn{font-family:var(--sans);font-size:12px;padding:3px 10px;border-radius:999px;border:0.5px solid var(--border);background:var(--muted);color:var(--muted-fg);cursor:pointer}
+.tab-btn.active{background:var(--info-bg);color:var(--info);border-color:var(--info)}
+.tab-panel{display:none}
+.tab-panel.active{display:block}
+pre{margin:0;background:var(--muted);border:0.5px solid var(--border);border-radius:9px;padding:12px 14px;overflow-x:auto;font-family:var(--mono);font-size:11.5px;line-height:1.65;color:var(--fg)}
+ul{margin:4px 0 0;padding-left:18px}
+li{margin-bottom:3px}
+.foot{font-size:11.5px;color:var(--muted-fg);border-top:0.5px solid var(--border);padding-top:12px;margin-top:20px}
+@media (max-width:760px){
+  body{padding:14px 10px 32px}
+  .grid4,.grid2{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .arch-row.six{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .arch-row.three,.arch-row.lower{grid-template-columns:1fr}
+  .steps{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .nav{position:static}
+}
+@media (max-width:480px){
+  .grid4,.grid2{grid-template-columns:1fr}
+}
+@media print{
+  body{background:#fff;padding:0;font-size:11px}
+  .nav,.toolbar{display:none}
+  .card,.hero,.tbl-wrap,.arch{break-inside:avoid}
+  .tab-panel{display:block !important;margin-bottom:8px}
+  pre{white-space:pre-wrap}
+}
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="toolbar"><button class="print-btn" onclick="window.print()">打印 / 导出 PDF</button></div>
+
+  <div class="hero">
+    <div class="eyebrow">mg_study · 技术架构总览 · 2026-12-22</div>
+    <h1>留学服务机构 AI 系统 · 技术栈与端到端交互全景</h1>
+    <p class="lead">单仓库多成员协作的微服务架构：统一网关聚合 6 个独立 FastAPI 服务，前端以静态原生页面为主（仅俊杰模块使用 React + TypeScript + Vite），MySQL 8.0 承载 35 张业务表，Dify 承载 AI 工作流并通过 HTTP 回调网关。本页基于当前本地仓库与最新 <span class="mono">git fetch</span> 结果整理。</p>
+    <div class="badges">
+      <span class="pill"><b>当前分支</b> feat/wenhao</span>
+      <span class="pill"><b>后端</b> FastAPI + Python 3.11+</span>
+      <span class="pill"><b>数据库</b> MySQL 8.0 · 35 表</span>
+      <span class="pill"><b>AI</b> Dify Workflow 29 个 YAML</span>
+      <span class="pill"><b>网关</b> :8000</span>
+      <span class="pill"><b>仓库</b> gitee.com/yang-shengya/mg_study</span>
+    </div>
+  </div>
+
+  <div class="nav" id="nav">
+    <a href="#s1" class="on">01 远端同步状态</a>
+    <a href="#s2">02 技术栈总览</a>
+    <a href="#s3">03 架构与端口</a>
+    <a href="#s4">04 服务与前端入口</a>
+    <a href="#s5">05 交互链路</a>
+    <a href="#s6">06 接口调用</a>
+    <a href="#s7">07 Dify 与数据库</a>
+    <a href="#s8">08 文件与启动</a>
+    <a href="#s9">09 边界与待办</a>
+  </div>
+
+  <section id="s1">
+    <div class="sec-head"><span class="num">01</span><h2>远端数据是否已全部拉到本地</h2></div>
+    <div class="callout c-green" style="margin-bottom:10px">
+      <strong>结论：远端对象已全部 fetch 到本地 .git，但当前工作区不是“所有远端分支的最新内容”。</strong>
+      <div class="sub">已执行 <span class="mono">git fetch --all --prune</span>，所有远端分支引用与提交对象都在本地对象库中；但当前检出的是 <span class="mono">feat/wenhao</span>，远端还有 5 个分支包含未合入当前工作区的提交（其中 zenan、lvqing、junqin、junjie-summary-guardrails 等）。本地另有 18 个已修改文件和 20 项未跟踪内容尚未提交推送。</div>
+    </div>
+    <div class="grid4" style="margin-bottom:10px">
+      <div class="metric"><div class="k">远端分支总数</div><div class="v">14</div><div class="s">refs/remotes/origin/*</div></div>
+      <div class="metric"><div class="k">当前分支领先远端同名</div><div class="v">48</div><div class="s">feat/wenhao ahead of origin</div></div>
+      <div class="metric"><div class="k">已修改未提交文件</div><div class="v">18</div><div class="s">+550 / -76 行，集中于文浩模块</div></div>
+      <div class="metric"><div class="k">未跟踪项</div><div class="v">20</div><div class="s">含新代码、Dify 文档、.workbuddy</div></div>
+    </div>
+    <div class="tbl-wrap" style="margin-bottom:10px">
+      <table>
+        <thead><tr><th>远端分支</th><th>相对当前 HEAD</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td><span class="mono">origin/dev</span></td><td><span class="badge okb">完全同步 0 / 0</span></td><td>与当前 HEAD 同一提交 a815a51</td></tr>
+          <tr><td><span class="mono">origin/feat/wenhao</span></td><td><span class="badge infob">本地独有 48 / 远端独有 0</span></td><td>当前分支领先自身远端 48 个提交</td></tr>
+          <tr><td><span class="mono">origin/feat/zenan</span></td><td><span class="badge warnb">本地独有 4 / 远端独有 8</span></td><td>远端有 8 个新提交未合入当前工作区</td></tr>
+          <tr><td><span class="mono">origin/feat/lvqing</span></td><td><span class="badge warnb">本地独有 41 / 远端独有 15</span></td><td>远端有 15 个新提交未合入</td></tr>
+          <tr><td><span class="mono">origin/feat/junqin</span></td><td><span class="badge warnb">本地独有 5 / 远端独有 5</span></td><td>双方分叉，各有 5 个提交</td></tr>
+          <tr><td><span class="mono">origin/feat/junjie-summary-guardrails</span></td><td><span class="badge dangerb">本地独有 0 / 远端独有 21</span></td><td>远端独有分支，本地无同名分支</td></tr>
+          <tr><td><span class="mono">origin/audit/agent-text-cleanup</span></td><td><span class="badge dangerb">本地独有 49 / 远端独有 4</span></td><td>远端有 4 个未合入提交</td></tr>
+          <tr><td><span class="mono">feat/qimei · feat/junjie · master</span></td><td><span class="badge okb">远端独有 0</span></td><td>远端内容已全部包含在当前 HEAD 历史中</td></tr>
+          <tr><td><span class="mono">fix/* · feat/junjie</span></td><td><span class="badge okb">远端独有 0</span></td><td>fix/qimei-integration、fix/zenan-post-merge-review 等均已包含</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="grid2">
+      <div class="card"><h3>已拉取到本地的内容</h3><ul><li>远端所有分支的 commit 对象、树、标签引用已进入本地 <span class="mono">.git</span>（约 7.2 MB）。</li><li>远端已删除的 <span class="mono">origin/fix/junjie-merge-hardening</span> 已被 prune 清理。</li><li>无 Git LFS、无 submodule，不存在额外大文件下载缺口。</li><li>若需要其他成员分支，可直接本地检出或合并，无需再次联网。</li></ul></div>
+      <div class="card"><h3>尚未进入当前工作区的内容</h3><ul><li>其他成员分支最新提交：zenan 8、lvqing 15、junqin 5、junjie-summary-guardrails 21、audit 分支 4。</li><li>本地 <span class="mono">master</span> 分支落后 <span class="mono">origin/master</span> 3 个提交（但 HEAD 已领先于它）。</li><li>本地文浩模块未提交改动与未跟踪文件尚未推送远端。</li><li><span class="mono">frontend/zenan_web</span> 在当前分支只有 .gitkeep，泽楠前端最新内容需看其分支。</li></ul></div>
+    </div>
+  </section>
+
+  <section id="s2">
+    <div class="sec-head"><span class="num">02</span><h2>项目技术栈总览</h2></div>
+    <div class="grid2 stack" style="margin-bottom:10px">
+      <div class="node c-blue"><strong>前端 Web 与微信端</strong><div class="sub">除俊杰外均为原生静态页面：HTML5 + CSS3 + 原生 ES Modules + Fetch API，无打包构建、无 UI 框架，直接由网关或服务托管。</div><div class="chips"><span class="chip">HTML/CSS/JS</span><span class="chip">ES Modules</span><span class="chip">Fetch API</span><span class="chip">React 19</span><span class="chip">TypeScript 5.8</span><span class="chip">Vite 6</span><span class="chip">Vitest 3</span></div></div>
+      <div class="node c-teal"><strong>后端服务</strong><div class="sub">Python 3.11+ 微服务：6 个独立 FastAPI 应用 + 1 个统一网关；路由层 / services 业务层 / schemas Pydantic 模型分层。</div><div class="chips"><span class="chip">Python 3.11+</span><span class="chip">FastAPI</span><span class="chip">Uvicorn</span><span class="chip">Pydantic v2</span><span class="chip">httpx</span><span class="chip">APScheduler</span><span class="chip">pytest</span></div></div>
+      <div class="node c-amber"><strong>数据库与存储</strong><div class="sub">单一 MySQL 8.0 实例 <span class="mono">education_service</span>，InnoDB + utf8mb4_unicode_ci，全库 35 张表；仅逻辑关联，严禁物理外键。</div><div class="chips"><span class="chip">MySQL 8.0</span><span class="chip">SQLAlchemy 2.0</span><span class="chip">PyMySQL</span><span class="chip">Docker Compose</span><span class="chip">utf8mb4</span></div></div>
+      <div class="node c-coral"><strong>AI 编排与模型</strong><div class="sub">团队共享 Dify 实例，按成员导出 DSL 至 <span class="mono">dify/&lt;name&gt;/</span>；Python 通过 Dify REST API 调用工作流，Dify 再经 HTTP 节点回调网关。</div><div class="chips"><span class="chip">Dify DSL 0.7.0</span><span class="chip">workflow 24</span><span class="chip">advanced-chat 5</span><span class="chip">DeepSeek</span><span class="chip">通义千问</span><span class="chip">GTE rerank</span></div></div>
+    </div>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>层次</th><th>具体框架 / 库</th><th>版本与使用位置</th></tr></thead>
+        <tbody>
+          <tr><td>网关</td><td>FastAPI · httpx · Uvicorn · StaticFiles · python-dotenv</td><td><span class="mono">backend/gateway</span>，端口 8000，反向代理 + 静态托管</td></tr>
+          <tr><td>后端框架</td><td>FastAPI ≥ 0.110 / 0.115 · Uvicorn ≥ 0.27 / 0.30 · Pydantic 2.x</td><td>6 个成员服务统一使用，统一响应体与异常处理</td></tr>
+          <tr><td>数据访问</td><td>SQLAlchemy 2.0（zenan / lvqing / wenhao / qimei）· PyMySQL（junqin / junjie 等）</td><td>连接 <span class="mono">education_service</span>；junqin 含 <span class="mono">pydantic-settings</span></td></tr>
+          <tr><td>HTTP 客户端</td><td>httpx</td><td>网关转发、跨服务调用、Dify API 调用</td></tr>
+          <tr><td>调度与任务</td><td>APScheduler 3.x</td><td>通知重试、待办扫描、报告定时生成、提醒调度</td></tr>
+          <tr><td>文档 / AI 扩展</td><td>pypdf · openpyxl · reportlab · numpy · sentence-transformers · PyYAML</td><td>PDF 解析、Excel/PDF 导出、向量/重排、YAML 校验与 Dify DSL 处理</td></tr>
+          <tr><td>测试与质量</td><td>pytest 8 · ruff · vitest 3 · playwright-core</td><td>后端服务单测、前端单测与验收脚本</td></tr>
+          <tr><td>前端工程化</td><td>React 19.1 · TypeScript 5.8 · Vite 6.3 · @vitejs/plugin-react</td><td>仅 <span class="mono">frontend/junjie_web</span>；其余前端为纯静态无构建</td></tr>
+          <tr><td>数据库环境</td><td>MySQL 8.0 Docker 镜像，自动执行 db_init.sql + db_seed.sql</td><td>根目录 <span class="mono">docker-compose.yml</span>，端口 3306</td></tr>
+          <tr><td>Dify 节点</td><td>code · llm · http-request · knowledge-retrieval · if-else · template-transform · variable-aggregator · tool</td><td>29 个工作流 YAML，分布在 6 个成员目录</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="s3">
+    <div class="sec-head"><span class="num">03</span><h2>系统架构与端口</h2></div>
+    <div class="arch">
+      <div class="arch-row three">
+        <div class="node c-blue"><strong>Web 浏览器端</strong><div class="sub">官网 /portal/ · 员工工作台 /workbench/ · 架构全景 /arch/</div></div>
+        <div class="node c-blue"><strong>微信端</strong><div class="sub">/wechat_app/ 模拟器 · H5 表单 · 小程序页面 · 公众号</div></div>
+        <div class="node c-blue"><strong>成员独立前端</strong><div class="sub">/web/ · /qimei/ · /api/wenhao/web/ · junjie Vite :5178</div></div>
+      </div>
+      <div class="flow-label">浏览器 / 微信内 H5 · fetch + X-Session-Token · 统一走同源 /api/&lt;member&gt;/...</div>
+      <div class="down">↓</div>
+      <div class="node c-purple gateway"><strong>统一网关 backend/gateway · 127.0.0.1:8000</strong><div class="sub">CORS 放行 localhost/127.0.0.1 · /health 聚合上游状态 · /api/{member}/* 透传方法/查询/请求体/响应头 · 上游不可达返回 502 + code 5000 · 静态托管 portal / workbench / arch / junqin_web / wechat_app</div></div>
+      <div class="flow-label">按 member 路由到 127.0.0.1:8001–8006 · 50s 超时 · 过滤 hop-by-hop 头</div>
+      <div class="down">↓</div>
+      <div class="arch-row six">
+        <div class="node c-teal"><strong>junqin</strong><div class="sub">:8001<br>鉴权/门户/学工</div></div>
+        <div class="node c-teal"><strong>zenan</strong><div class="sub">:8002<br>研判/CRM/写安全</div></div>
+        <div class="node c-teal"><strong>lvqing</strong><div class="sub">:8003<br>模型/客服/活动</div></div>
+        <div class="node c-teal"><strong>wenhao</strong><div class="sub">:8004<br>通知/待办/质检</div></div>
+        <div class="node c-teal"><strong>junjie</strong><div class="sub">:8005<br>审计/报告看板</div></div>
+        <div class="node c-teal"><strong>qimei</strong><div class="sub">:8006<br>心理/学业/进度</div></div>
+      </div>
+      <div class="flow-label">业务读写 / 跨服务基类调用 / REST API</div>
+      <div class="down">↓</div>
+      <div class="arch-row lower">
+        <div class="node c-amber"><strong>MySQL 8.0 · :3306</strong><div class="sub">education_service · 35 张表 · InnoDB · 无物理外键 · 行级权限由各服务自行复核</div></div>
+        <div class="node c-coral"><strong>共享 Dify 实例</strong><div class="sub">/v1/workflows/run · /v1/chat-messages · /v1/files/upload · Bearer app-****</div></div>
+        <div class="node c-gray"><strong>跨服务基类接口</strong><div class="sub">鉴权 :8001 · 审计 :8005 · 通知 :8004 · 模型降级 :8003<br>MOCK_BASE_SERVICES=true 时走契约 Mock</div></div>
+      </div>
+      <div class="hint">反向链路：Dify 工作流内的 HTTP 工具节点通过 <span class="mono">GATEWAY_API_BASE</span>（默认 <span class="mono">http://host.docker.internal:8000</span>）回调网关，例如 <span class="mono">/api/junqin/internal/dify/verify-session</span>、<span class="mono">/api/junqin/internal/dify/execute</span>、<span class="mono">/api/wenhao/notify/send</span>、<span class="mono">/api/wenhao/reminders/run</span>、<span class="mono">/api/qimei/chat/dify/messages</span>。</div>
+    </div>
+  </section>
+
+  <section id="s4">
+    <div class="sec-head"><span class="num">04</span><h2>六个后端服务与前端入口</h2></div>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>成员 / 端口</th><th>核心模块职责</th><th>路由前缀（经网关）</th><th>前端与访问入口</th></tr></thead>
+        <tbody>
+          <tr><td><strong>junqin</strong><br><span class="mono">:8001</span></td><td>M0-05 统一鉴权与集成适配层、门户官网与学生 AI 管家、员工工作台、学工业务（请假 / 反馈工单 / 成绩 / 待办 / 通知聚合）、企微与微信 OAuth、内部 Dify 代理、定时任务。</td><td><span class="mono">/api/junqin/auth/*</span><br><span class="mono">/api/junqin/portal/*</span><br><span class="mono">/api/junqin/leave/*</span><br><span class="mono">/api/junqin/feedback/*</span><br><span class="mono">/api/junqin/internal/dify/*</span></td><td>原生静态页，由网关托管：<span class="mono">/portal/</span>（官网/学生/监护人）、<span class="mono">/workbench/</span>（员工）、<span class="mono">/arch/</span>（架构全景）、<span class="mono">/junqin_web/</span>（旧版）、<span class="mono">/wechat_app/</span>（微信模拟器与 H5）。</td></tr>
+          <tr><td><strong>zenan</strong><br><span class="mono">:8002</span></td><td>M1 客户研判全套：多格式输入预处理、信息抽取、14 维画像规则引擎、产品匹配推荐、人工复核、结果输出、查重归并、合规脱敏、效果统计、批量任务；M3-01~03 意向客户与 M3-12 写操作安全（preview → confirm → 审计 → 事务写库）。</td><td><span class="mono">/api/zenan/profile/*</span><br><span class="mono">/api/zenan/extraction/*</span><br><span class="mono">/api/zenan/recommendation/*</span><br><span class="mono">/api/zenan/leads/*</span><br><span class="mono">/api/zenan/write-ops/*</span><br><span class="mono">/api/zenan/audit/*</span></td><td><span class="mono">frontend/zenan_web</span> 在当前分支仅有 <span class="mono">.gitkeep</span>（无页面文件）；前端最新内容需查看 <span class="mono">feat/zenan</span> 分支。</td></tr>
+          <tr><td><strong>lvqing</strong><br><span class="mono">:8003</span></td><td>M0-06/10 模型调用与降级配置、监控告警；M2 客服核心：知识库入库与检索、FAQ/RAG、多意图识别、闲聊兜底、转人工、项目推荐、活动与讲座报名、报名登记与渠道对接。</td><td><span class="mono">/api/lvqing/llm/invoke</span><br><span class="mono">/api/lvqing/chat/*</span><br><span class="mono">/api/lvqing/knowledge/*</span><br><span class="mono">/api/lvqing/intents/*</span><br><span class="mono">/api/lvqing/events/*</span><br><span class="mono">/api/lvqing/projects/*</span></td><td>原生静态页，服务自托管于 <span class="mono">http://127.0.0.1:8003/web/</span>（经网关仅代理 <span class="mono">/api/lvqing/...</span> 接口；页面直接访问 8003 或由反代托管）。</td></tr>
+          <tr><td><strong>wenhao</strong><br><span class="mono">:8004</span></td><td>M0-08 通知中心（站内/微信/企微、免打扰、频控、失败重试 3 次）、M3-10 待办与主动提醒；M2-02/07/08 FAQ 与文档型 RAG；M2-12 会话质检；M2-13 多渠道接待与官网客服台。</td><td><span class="mono">/api/wenhao/notify/send</span><br><span class="mono">/api/wenhao/messages/*</span><br><span class="mono">/api/wenhao/todos/*</span><br><span class="mono">/api/wenhao/reminders/run</span><br><span class="mono">/api/wenhao/chatflow/*</span></td><td>原生静态页，由服务挂载于 <span class="mono">/api/wenhao/web/</span>（网关转发到 8004），含官网客服与质检工作台、企微/公众号接入页。</td></tr>
+          <tr><td><strong>junjie</strong><br><span class="mono">:8005</span></td><td>M0-04 独立审计模型校验与 <span class="mono">ai_audit_log</span>、AI 日志；M3-06 组织架构；M3-04/05/07 日报、管理日报、新人入职；M5 智能报告全套（数据底座、通用报告、定时 / PDF / Excel、指标注册表与看板）。</td><td><span class="mono">/api/junjie/audit/check</span><br><span class="mono">/api/junjie/org/*</span><br><span class="mono">/api/junjie/report/*</span></td><td><span class="mono">frontend/junjie_web</span>：React 19 + TypeScript + Vite 6，开发端口 5178，<span class="mono">/api</span> 代理到 127.0.0.1:8005；生产构建为静态 dist 交网关/反代。</td></tr>
+          <tr><td><strong>qimei</strong><br><span class="mono">:8006</span></td><td>M4 学生服务：心理关怀与高危预警、学业考务与 DDL、留学进度追踪、海外生活支持、增值转化与老带新、监护人视图、费用/合同、文书 AI、学生助手对话。</td><td><span class="mono">/api/qimei/psych/*</span><br><span class="mono">/api/qimei/academic/*</span><br><span class="mono">/api/qimei/progress/*</span><br><span class="mono">/api/qimei/life/*</span><br><span class="mono">/api/qimei/chat/*</span><br><span class="mono">/api/qimei/guardian/*</span></td><td>原生静态页，由服务自托管于 <span class="mono">http://127.0.0.1:8006/qimei/</span>，纯原生 JS、无构建依赖，API 基址 <span class="mono">/api/qimei</span>。</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="s5">
+    <div class="sec-head"><span class="num">05</span><h2>不同端之间如何交互</h2></div>
+    <div class="grid2" style="margin-bottom:10px">
+      <div class="card"><h3>1. 浏览器 / 微信端 → 统一网关 → 成员服务</h3><ul><li>前端页面与网关同源，统一请求 <span class="mono">/api/&lt;member&gt;/&lt;resource&gt;</span>，浏览器不直接访问 8001–8006。</li><li>鉴权令牌通过请求头 <span class="mono">X-Session-Token</span> 传递；门户 <span class="mono">portal/api.js</span> 还按方法维护路由白名单，默认拒绝未知路径。</li><li>网关校验 member 合法性，剔除 hop-by-hop 头后转发到对应端口；每请求独立 httpx 客户端避免 cookie 串用。</li><li>上游故障返回 HTTP 502 与 <span class="mono">{"code":5000,"message":"upstream unavailable"}</span>；成员服务自行完成身份校验与行级授权。</li></ul></div>
+      <div class="card"><h3>2. 统一身份上下文（M0-05）</h3><ul><li>入口：<span class="mono">POST /api/junqin/auth/verify-context</span>，入参含 <span class="mono">session_token</span>、<span class="mono">required_permission</span>、<span class="mono">include_profile</span>。</li><li>返回 <span class="mono">identity</span>、<span class="mono">visible_modules</span>、<span class="mono">capabilities</span>、脱敏 <span class="mono">basic_profile</span> 与安全 <span class="mono">profile_summary</span>。</li><li>前端按 <span class="mono">visible_modules</span> / <span class="mono">capabilities</span> 隐藏入口与按钮，做到“隐藏接口而非仅拒绝访问”。</li><li>队友通过 <span class="mono">backend/shared/auth_client.py</span> 的 <span class="mono">verify_context</span> / <span class="mono">require_context</span> 复用；服务端必须再用 <span class="mono">identity</span> 限制可读写记录。</li><li>双不可见：绝不向普通销售或客户透传心理预警、客户研判原始权重评分与负向标签。</li></ul></div>
+      <div class="card"><h3>3. 跨服务基类调用与 Mock 降级</h3><div class="tbl-wrap flush">
+        <table><thead><tr><th>能力</th><th>提供方</th><th>调用接口</th></tr></thead><tbody>
+        <tr><td>统一鉴权</td><td>junqin :8001</td><td><span class="mono">/api/junqin/auth/verify-context</span></td></tr>
+        <tr><td>独立审计</td><td>junjie :8005</td><td><span class="mono">/api/junjie/audit/check</span></td></tr>
+        <tr><td>通知中心</td><td>wenhao :8004</td><td><span class="mono">/api/wenhao/notify/send</span></td></tr>
+        <tr><td>模型降级</td><td>lvqing :8003</td><td><span class="mono">/api/lvqing/llm/invoke</span></td></tr>
+        </tbody></table></div><p class="hint">跨服务调用通过 httpx 发往 <span class="mono">http://127.0.0.1:&lt;port&gt;</span>；<span class="mono">MOCK_BASE_SERVICES=true</span> 时连接失败自动返回契约 Mock 并打印 <span class="mono">[MOCK]</span>；真实鉴权拒绝不会降级。</p></div>
+      <div class="card"><h3>4. 后端 ↔ Dify 双向调用</h3><ul><li><b>正向：</b>各服务用 httpx 调共享 Dify 的 <span class="mono">/v1/workflows/run</span>、<span class="mono">/v1/chat-messages</span>、<span class="mono">/v1/files/upload</span>，Bearer 使用各自的 <span class="mono">DIFY_API_KEY_&lt;NAME&gt;</span>。</li><li><b>反向：</b>Dify 工作流 HTTP 节点调用 <span class="mono">GATEWAY_API_BASE</span> → 网关 → 业务接口，例如实名上下文校验、内部执行、通知、待办扫描、齐镁对话写入。</li><li>工作流内另有 code 节点做参数清洗/拼装、if-else 做分支、knowledge-retrieval 做知识库检索与重排。</li></ul></div>
+    </div>
+    <div class="card" style="margin-bottom:10px"><h3>5. 写操作安全链路（M3-12 示例）</h3>
+      <div class="steps" style="margin-top:8px">
+        <div class="step"><div class="sn">1</div><div class="st">Preview 预案</div><div class="sd">只读生成变更预览与一次性确认令牌，不写库</div></div>
+        <div class="step"><div class="sn">2</div><div class="st">显性二次确认</div><div class="sd">用户在前端确认后携带 token 调 confirm</div></div>
+        <div class="step"><div class="sn">3</div><div class="st">独立模型审计</div><div class="sd">调 <span class="mono">junjie/audit/check</span>，与主模型不同的审计模型复核</div></div>
+        <div class="step"><div class="sn">4</div><div class="st">事务写库</div><div class="sd">只有 approved 且 audit_log_id 有效才允许写库</div></div>
+        <div class="step"><div class="sn">5</div><div class="st">留痕与补偿</div><div class="sd">写 <span class="mono">ai_audit_log</span> 操作日志，可选补偿动作</div></div>
+      </div>
+      <p class="hint">规则：AI / 助手只能生成预案，不能直接写库；享受优惠与价格不可由 AI 口头承诺底价，仅能依据配置输出券/权益建议。</p>
+    </div>
+    <div class="card"><h3>6. 微信生态接入</h3><ul><li><b>公众号 / H5：</b><span class="mono">frontend/wechat_app/</span> 作为模拟器与移动表单，经网关 <span class="mono">/wechat_app/</span> 打开；实际公众号菜单通过 wenhao 微信目录页进入。</li><li><b>企微：</b>junqin 的 <span class="mono">app/adapters/wecom.py</span>、<span class="mono">wechat.py</span> 处理 OAuth 回调、免密 H5 票据、消息与媒体上传；回调路径如 <span class="mono">/api/junqin/wechat/oauth/callback</span>。</li><li><b>小程序：</b>宿主传入 <span class="mono">gateway</span> 根地址与 <span class="mono">sessionToken</span>，页面直接请求网关 HTTPS 域名，不硬编码令牌。</li><li><b>内部回调鉴权：</b>通知/提醒等内部接口使用 <span class="mono">X-Service-Key</span>（如 <span class="mono">WENHAO_SERVICE_KEY</span>、<span class="mono">WENHAO_NOTIFY_KEY</span>、<span class="mono">WENHAO_REMINDER_KEY</span>），不是用户令牌。</li></ul></div>
+  </section>
+
+  <section id="s6">
+    <div class="sec-head"><span class="num">06</span><h2>接口调用规范与可复制示例</h2></div>
+    <div class="grid2" style="margin-bottom:10px">
+      <div class="card"><h3>统一约定</h3><ul><li><b>Base URL：</b><span class="mono">http://127.0.0.1:8000</span>（统一网关）；健康检查 <span class="mono">GET /health</span>。</li><li><b>路径规则：</b><span class="mono">/api/&lt;member&gt;/&lt;resource&gt;</span>，member ∈ {junqin, zenan, lvqing, wenhao, junjie, qimei}。</li><li><b>请求头：</b>JSON 用 <span class="mono">Content-Type: application/json</span>；用户会话用 <span class="mono">X-Session-Token</span>；内部服务间用 <span class="mono">X-Service-Key</span>。</li><li><b>响应体：</b><span class="mono">{"code":0,"message":"ok","data":...}</span>，<span class="mono">code=0</span> 为成功。</li><li><b>参数校验：</b>FastAPI 的 422 / 400 映射为 <span class="mono">code=4001</span>；未登录/无权限为 <span class="mono">4003</span>（HTTP 401/403）；服务内部或上游异常为 <span class="mono">5000</span>。</li></ul></div>
+      <div class="card"><h3>常用返回码</h3><div class="tbl-wrap flush"><table><thead><tr><th>code</th><th>含义</th></tr></thead><tbody>
+        <tr><td><span class="mono">0</span></td><td>成功，data 为业务数据</td></tr>
+        <tr><td><span class="mono">4001</span></td><td>参数校验失败 / 业务参数错误</td></tr>
+        <tr><td><span class="mono">4003</span></td><td>未登录、无权限或审计驳回</td></tr>
+        <tr><td><span class="mono">4010 / 4030 / 4040</span></td><td>部分服务（如 lvqing）细分：未认证 / 禁止 / 不存在</td></tr>
+        <tr><td><span class="mono">5000</span></td><td>服务内部异常、模型降级失败、网关上游不可达</td></tr>
+        </tbody></table></div></div>
+    </div>
+    <div class="card">
+      <h3>调用示例</h3>
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="curl">cURL</button>
+        <button class="tab-btn" data-tab="js">JavaScript fetch</button>
+        <button class="tab-btn" data-tab="py">Python httpx</button>
+      </div>
+      <div class="tab-panel active" id="tab-curl"><pre><code># 1. 健康检查（含各上游状态）
+curl http://127.0.0.1:8000/health
+
+# 2. 统一身份上下文校验
+curl -X POST http://127.0.0.1:8000/api/junqin/auth/verify-context \
+  -H "Content-Type: application/json" \
+  -d '{"session_token":"&lt;your-session-token&gt;","required_permission":"leave.view","include_profile":true}'
+
+# 3. 学生查询本人请假（携带会话头）
+curl http://127.0.0.1:8000/api/junqin/leave/requests \
+  -H "X-Session-Token: &lt;your-session-token&gt;"
+
+# 4. 独立审计模型校验（内部调用，服务凭证由调用方配置）
+curl -X POST http://127.0.0.1:8000/api/junjie/audit/check \
+  -H "Content-Type: application/json" \
+  -d '{"module_name":"M1_profile","operator_id":4,"action_type":"db_write","target_table":"crm_lead","primary_model":"qwen-plus","payload":{"lead_id":1}}'
+
+# 5. 通知中心发送
+curl -X POST http://127.0.0.1:8000/api/wenhao/notify/send \
+  -H "Content-Type: application/json" \
+  -H "X-Service-Key: &lt;wenhao-service-key&gt;" \
+  -d '{"user_id":3,"notification_type":"psych_alert","title":"待处理预警","content":"请及时查看","target_url":"/student-manage/alerts/1","channels":["system","wechat"]}'
+
+# 6. 统一模型调用（经 lvqing 的主备降级）
+curl -X POST http://127.0.0.1:8000/api/lvqing/llm/invoke \
+  -H "Content-Type: application/json" \
+  -H "X-Session-Token: &lt;your-session-token&gt;" \
+  -d '{"scene":"customer_service","prompt":"你好","messages":[],"allow_fallback":true}'</code></pre></div>
+      <div class="tab-panel" id="tab-js"><pre><code>async function callGateway(path, { body, token } = {}) {
+  const res = await fetch(path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: {
+      Accept: "application/json",
+      "X-Session-Token": token ?? "",
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    cache: "no-store",
+  });
+  const payload = await res.json().catch(() =&gt; null);
+  if (!res.ok || payload?.code !== 0) {
+    throw new Error(payload?.message || "请求失败");
+  }
+  return payload.data;
+}
+
+const ctx = await callGateway("/api/junqin/auth/verify-context", {
+  body: { session_token: token, required_permission: "leave.view", include_profile: true },
+});
+console.log(ctx.identity, ctx.visible_modules, ctx.capabilities);</code></pre></div>
+      <div class="tab-panel" id="tab-py"><pre><code>import httpx
+
+BASE = "http://127.0.0.1:8000"
+TOKEN = "&lt;your-session-token&gt;"
+
+with httpx.Client(base_url=BASE, timeout=30, trust_env=False) as client:
+    ctx = client.post(
+        "/api/junqin/auth/verify-context",
+        json={
+            "session_token": TOKEN,
+            "required_permission": "leave.view",
+            "include_profile": True,
+        },
+    ).json()["data"]
+
+    pending = client.get(
+        "/api/junqin/leave/requests",
+        headers={"X-Session-Token": TOKEN},
+    ).json()
+
+print(ctx["identity"]["role_code"], pending["code"])</code></pre></div>
+      <p class="hint">示例仅展示可运行调用骨架：真实令牌、服务 Key、Dify App Key 均来自根目录 .env（模板见 .env.example），文档与页面中一律使用占位符。</p>
+    </div>
+  </section>
+
+  <section id="s7">
+    <div class="sec-head"><span class="num">07</span><h2>Dify 工作流与数据库结构</h2></div>
+    <div class="grid2" style="margin-bottom:10px">
+      <div class="card">
+        <h3>Dify 导出清单（29 个 YAML）</h3>
+        <div class="tbl-wrap flush"><table><thead><tr><th>成员目录</th><th>数量</th><th>代表工作流</th></tr></thead><tbody>
+          <tr><td><span class="mono">dify/junjie/</span></td><td>9</td><td>M0-04 独立审计、M3-04 口述日报、M3-05 管理日报、M3-07 入职指引、M5-01~05 经营/职业/周报/心理/投诉报告</td></tr>
+          <tr><td><span class="mono">dify/zenan/</span></td><td>8</td><td>EX-01 审计、EX-02 画像抽取、EX-04 规则修改、EX-05 报告润色、EX-06 报告生成、EX-07/08 线索解析录入、EX-09 维度判断</td></tr>
+          <tr><td><span class="mono">dify/junqin/</span></td><td>5</td><td>M0-05 鉴权工具与预鉴权路由、M3-08 企业工作流、M4-01 学生工作流、M4-03 投诉摘要</td></tr>
+          <tr><td><span class="mono">dify/wenhao/</span></td><td>4</td><td>M0-08 通知中心、M2-13 渠道接待、M3-10 待办提醒及知识库/质检相关流程</td></tr>
+          <tr><td><span class="mono">dify/lvqing/</span></td><td>2</td><td>M0-06 模型降级基类、M2-04 客服意图识别与知识</td></tr>
+          <tr><td><span class="mono">dify/qimei/</span></td><td>1</td><td>学生助手综合工作流（含心理/学业/生活等场景路由）</td></tr>
+        </tbody></table></div>
+        <p class="hint">模式分布：workflow 24 个、advanced-chat 5 个；模型供应商主要为 <span class="mono">langgenius/deepseek/deepseek</span>、<span class="mono">langgenius/tongyi/tongyi</span>，另有 <span class="mono">gte-rerank-v2</span> 重排和兼容性 <span class="mono">openai</span> 配置。</p>
+      </div>
+      <div class="card">
+        <h3>数据库：35 张表，按业务域划分</h3>
+        <div class="chips" style="margin-bottom:8px">
+          <span class="chip">基础底座 6</span><span class="chip">客户研判 4</span><span class="chip">CRM 线索 2</span><span class="chip">客服 Agent 8</span><span class="chip">学生业务 10</span><span class="chip">员工与报告 5</span>
+        </div>
+        <ul>
+          <li><b>基础底座（6）：</b><span class="mono">sys_role, sys_user, sys_organization, ai_audit_log, llm_model_config, notification_log</span>。</li>
+          <li><b>客户研判（4）：</b><span class="mono">profile_rule, customer_source, customer_profile, potential_customer_profile</span>。</li>
+          <li><b>CRM 线索（2）：</b><span class="mono">crm_lead, crm_follow_up</span>。</li>
+          <li><b>客服 Agent（8）：</b><span class="mono">knowledge_base, faq_item, chat_session, chat_message, intent_config, course_project, event_lecture, event_registration</span>。</li>
+          <li><b>学生业务（10）：</b><span class="mono">student_info, student_score, student_admin_service, academic_deadline, student_psych_profile, student_psych_record, student_psych_alert, student_feedback_ticket, application_progress, overseas_life_knowledge</span>。</li>
+          <li><b>员工与报告（5）：</b><span class="mono">employee_daily_report, onboarding_guide, todo_item, report_generation, report_schedule</span>。</li>
+        </ul>
+        <p class="hint">完整 DDL 见 <span class="mono">docs/db_init.sql</span> 与种子数据 <span class="mono">docs/db_seed.sql</span>；成员增量脚本按所属域拆在 <span class="mono">sql/</span>。每类表只有 Owner 成员服务可写，其他成员仅 SELECT 或调用 Owner API。</p>
+      </div>
+    </div>
+    <div class="callout c-blue"><strong>数据红线：</strong><div class="sub">全库禁止物理外键，统一用普通索引与逻辑关联；公共字段含 <span class="mono">id</span>、<span class="mono">create_time</span>，有更新语义的表加 <span class="mono">update_time</span>；写入一律使用参数化 SQL / ORM，手机号、邮箱等输出按掩码脱敏；心理预警与客户研判原始评分遵循“双不可见”。</div></div>
+  </section>
+
+  <section id="s8">
+    <div class="sec-head"><span class="num">08</span><h2>关键文件与本地启动方式</h2></div>
+    <div class="grid2" style="margin-bottom:10px">
+      <div class="card"><h3>关键文件索引</h3><div class="tbl-wrap flush"><table><thead><tr><th>内容</th><th>路径</th></tr></thead><tbody>
+        <tr><td>总网关</td><td><span class="mono">backend/gateway/main.py</span></td></tr>
+        <tr><td>共享鉴权客户端</td><td><span class="mono">backend/shared/auth_client.py</span></td></tr>
+        <tr><td>六个成员服务</td><td><span class="mono">backend/{junqin,zenan,lvqing,wenhao,junjie,qimei}_service/</span></td></tr>
+        <tr><td>前端模块</td><td><span class="mono">frontend/{junqin,zenan,lvqing,wenhao,junjie,qimei}_web/ · frontend/wechat_app/</span></td></tr>
+        <tr><td>Dify DSL</td><td><span class="mono">dify/&lt;member&gt;/*.yml · dify/knowledge/</span></td></tr>
+        <tr><td>建表与种子</td><td><span class="mono">docs/db_init.sql · docs/db_seed.sql</span></td></tr>
+        <tr><td>环境变量模板</td><td><span class="mono">.env.example</span>（真实 .env 不提交）</td></tr>
+        <tr><td>容器编排</td><td><span class="mono">docker-compose.yml</span></td></tr>
+        <tr><td>团队规范</td><td><span class="mono">AGENTS.md · docs/TEAM_DEV_GUIDE.md</span></td></tr>
+        </tbody></table></div></div>
+      <div class="card"><h3>最小启动路径</h3>
+        <pre><code># 1) 配置环境变量
+cp .env.example .env
+
+# 2) 启动 MySQL 8.0（自动执行建表 + 种子）
+docker compose up -d
+
+# 3) 启动网关（端口 8000）
+cd backend/gateway
+python main.py
+
+# 4) 启动各成员服务（端口 8001-8006）
+cd backend/junqin_service && python main.py
+cd backend/zenan_service && python -m uvicorn main:app --port 8002
+cd backend/lvqing_service && python -m uvicorn main:app --port 8003
+cd backend/wenhao_service && python -m uvicorn main:app --port 8004
+cd backend/junjie_service && python -m uvicorn main:app --port 8005
+cd backend/qimei_service && python main.py
+
+# 5) 俊杰前端（可选）
+cd frontend/junjie_web && npm install && npm run dev
+# 打开 http://127.0.0.1:5178，/api 已代理到 8005</code></pre>
+        <p class="hint">也可在仓库根目录执行 <span class="mono">.\backend\junqin_service\scripts\start_all_services.ps1</span> 或 <span class="mono">python backend/junqin_service/scripts/dev_stack.py start</span> 一键拉起 6 服务 + 网关 + 可选隧道。</p>
+      </div>
+    </div>
+    <div class="card"><h3>访问入口速查</h3><div class="chips"><span class="chip">官网 http://127.0.0.1:8000/portal/</span><span class="chip">员工工作台 http://127.0.0.1:8000/workbench/</span><span class="chip">架构全景 /arch/</span><span class="chip">微信模拟器 /wechat_app/</span><span class="chip">吕庆客服 :8003/web/</span><span class="chip">文浩客服台 /api/wenhao/web/</span><span class="chip">齐镁前端 :8006/qimei/</span><span class="chip">俊杰看板 :5178</span><span class="chip">健康检查 :8000/health</span></div></div>
+  </section>
+
+  <section id="s9">
+    <div class="sec-head"><span class="num">09</span><h2>现状边界与待处理事项</h2></div>
+    <div class="grid2">
+      <div class="callout c-amber"><strong>仓库同步层面</strong><div class="sub" style="margin-top:4px">远端对象已全部在本地，但工作区尚未合并 zenan、lvqing、junqin、junjie-summary-guardrails、audit 分支的新提交；本地文浩目录有 18 个未提交修改与多项未跟踪文件。若要查看/联调其他成员最新版本，需先提交或暂存本地改动，再检出/合并目标分支。<span class="mono">git stash -u</span> → <span class="mono">git checkout feat/&lt;name&gt;</span> 或合并到 dev。</div></div>
+      <div class="callout c-red"><strong>运行与安全边界</strong><div class="sub" style="margin-top:4px">密钥仅放本地 .env（MYSQL_PASSWORD、DIFY_API_KEY_*、PRIMARY/AUDIT/FALLBACK_LLM_API_KEY、JWT_SECRET 等），严禁硬编码或提交。未启动其他基类服务时可用 <span class="mono">MOCK_BASE_SERVICES=true</span> 降级，但 Mock 仅限本地联调，不代表真实审计/通知/模型已联调通过；真实鉴权拒绝不会降级。</div></div>
+      <div class="callout c-blue"><strong>前端交付边界</strong><div class="sub" style="margin-top:4px">zenan 前端在当前分支为空目录，需以 <span class="mono">feat/zenan</span> 为准；junjie 前端需 Node.js 20+ 构建；lvqing、wenhao、qimei 前端由各自服务自托管，是否经网关统一反代取决于部署反代规则。</div></div>
+      <div class="callout c-gray"><strong>后续建议</strong><div class="sub" style="margin-top:4px">1）先决定文浩未提交改动是提交到 <span class="mono">feat/wenhao</span> 还是合并入 <span class="mono">dev</span>；2）同步远端其他成员分支并解决冲突；3）对 Dify 工作流与 MySQL 做端到端联调；4）补齐功能使用说明文档与回归测试后发起 PR。</div></div>
+    </div>
+  </section>
+
+  <div class="foot">文档依据：本地仓库 <span class="mono">mg_study</span> 的 git 状态与 fetch 结果、<span class="mono">README.md</span>、<span class="mono">AGENTS.md</span>、<span class="mono">docs/TEAM_DEV_GUIDE.md</span>、<span class="mono">docker-compose.yml</span>、各服务 <span class="mono">main.py / requirements.txt</span>、<span class="mono">frontend</span> 与 <span class="mono">dify</span> 目录结构。生成日期：2026-12-22。</div>
+</div>
+<script>
+(function(){
+  var root=document.querySelector('.page');
+  if(!root) return;
+  var btns=root.querySelectorAll('.tab-btn');
+  btns.forEach(function(btn){
+    btn.addEventListener('click',function(){
+      var card=btn.closest('.card');
+      card.querySelectorAll('.tab-btn').forEach(function(b){b.classList.remove('active');});
+      card.querySelectorAll('.tab-panel').forEach(function(p){p.classList.remove('active');});
+      btn.classList.add('active');
+      var panel=card.querySelector('#tab-'+btn.getAttribute('data-tab'));
+      if(panel) panel.classList.add('active');
+    });
+  });
+  var links=root.querySelectorAll('#nav a');
+  links.forEach(function(a){
+    a.addEventListener('click',function(e){
+      var id=a.getAttribute('href');
+      var el=root.querySelector(id);
+      if(el){e.preventDefault();el.scrollIntoView({behavior:'smooth',block:'start'});}
+      links.forEach(function(x){x.classList.remove('on');});
+      a.classList.add('on');
+    });
+  });
+})();
+</script>
+</body>
+</html>
